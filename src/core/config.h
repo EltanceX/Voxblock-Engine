@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace voxel {
+
+struct EngineConfig {
+    uint32_t    windowWidth      = 1280;
+    uint32_t    windowHeight     = 720;
+    std::string windowTitle      = "Voxel Engine (Vulkan 1.3)";
+    std::string resourcePackPath = R"(C:\VD\CProjects\1.21.4-Quadral v.6.3.01.zip)";
+    std::string shaderDir        = VOXEL_SHADER_DIR;
+
+#ifndef NDEBUG
+    bool enableValidation = true;
+#else
+    bool enableValidation = false;
+#endif
+    bool vsync = true;
+
+    // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
+    uint32_t smokeTestFrames = 0;
+};
+
+} // namespace voxel

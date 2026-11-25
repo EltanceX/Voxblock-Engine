@@ -40,7 +40,7 @@ cmake --preset windows-debug
 cmake --build --preset windows-debug
 
 :: 4. 运行
-.\build\debug\voxel_engine.exe --pack "C:\VD\CProjects\1.21.4-Quadral v.6.3.01.zip"
+.\build\windows-debug\voxel_engine.exe --pack "C:\VD\CProjects\1.21.4-Quadral v.6.3.01.zip"
 ```
 
 > **提示**：Release 性能测试使用 `--preset windows-release` 或 `windows-relwithdebinfo`，体素 Meshing 和噪声生成在 Debug 模式下比 Release 慢 5–15 倍，测试多线程吞吐量时务必使用 `RelWithDebInfo` 或 `Release`。
