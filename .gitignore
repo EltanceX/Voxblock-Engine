@@ -1,0 +1,52 @@
+# Build outputs
+/build/
+/out/
+/bin/
+/lib/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.ninja
+.ninja_deps
+.ninja_log
+
+# Compiled shaders (generated into build dir, ignore if emitted locally)
+*.spv
+
+# vcpkg
+/vcpkg_installed/
+/vcpkg/
+
+# Visual Studio / MSVC
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.pdb
+*.ilk
+*.obj
+*.exp
+*.lib
+*.exe
+*.dll
+x64/
+Debug/
+Release/
+RelWithDebInfo/
+
+# Editors / IDEs
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+
+# ImGui runtime layout & logs
+imgui.ini
+*.log
+*.dmp
+
+# Local resource packs (do not commit third-party copyrighted packs)
+/assets/packs/*.zip
+*.zip
