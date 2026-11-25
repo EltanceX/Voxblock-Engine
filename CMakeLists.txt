@@ -23,6 +23,9 @@ file(MAKE_DIRECTORY "${SHADER_OUT_DIR}")
 set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/sky.vert"
     "${SHADER_SRC_DIR}/sky.frag"
+    "${SHADER_SRC_DIR}/voxel.vert"
+    "${SHADER_SRC_DIR}/voxel_opaque.frag"
+    "${SHADER_SRC_DIR}/voxel_water.frag"
 )
 
 set(SHADER_SPV_OUTPUTS "")
@@ -49,10 +52,18 @@ add_custom_target(compile_shaders ALL DEPENDS ${SHADER_SPV_OUTPUTS})
 add_executable(voxel_engine
     src/main.cpp
     src/app/window.cpp
+    src/app/camera.cpp
     src/app/application.cpp
+    src/assets/zip_reader.cpp
+    src/assets/block_registry.cpp
+    src/assets/texture_pack.cpp
+    src/voxel/chunk.cpp
+    src/voxel/chunk_mesher.cpp
     src/render/vk_context.cpp
     src/render/vk_swapchain.cpp
+    src/render/vk_buffer.cpp
     src/render/vk_pipeline.cpp
+    src/render/texture_array.cpp
     src/render/renderer.cpp
     src/ui/debug_ui.cpp
 )
@@ -84,7 +95,9 @@ target_compile_definitions(voxel_engine PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(voxel_engine PRIVATE /W4 /permissive- /utf-8)
+    # Use /source-charset:utf-8 instead of /utf-8 so MSVC /showIncludes output
+    # stays in the same codepage CMake probed for Ninja header dependency tracking.
+    target_compile_options(voxel_engine PRIVATE /W4 /permissive- /source-charset:utf-8)
 else()
     target_compile_options(voxel_engine PRIVATE -Wall -Wextra -Wpedantic)
 endif()

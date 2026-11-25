@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace voxel {
+
+class ZipReader {
+public:
+    ZipReader() = default;
+    ~ZipReader();
+
+    ZipReader(const ZipReader&) = delete;
+    ZipReader& operator=(const ZipReader&) = delete;
+
+    bool open(const std::string& zipPath);
+    void close();
+
+    bool isOpen() const { return m_archive != nullptr; }
+    bool extractFile(const std::string& internalPath, std::vector<uint8_t>& outBytes) const;
+
+private:
+    void* m_archive = nullptr;
+};
+
+} // namespace voxel

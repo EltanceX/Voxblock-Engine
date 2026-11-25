@@ -1,8 +1,13 @@
 #pragma once
 
+#include "core/types.h"
+#include "render/texture_array.h"
+#include "render/vk_buffer.h"
 #include "render/vk_context.h"
 #include "render/vk_swapchain.h"
 
+#include <glm/mat4x4.hpp>
+#include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 #include <vulkan/vulkan.h>
 
@@ -10,11 +15,14 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace voxel {
 
 class Window;
+struct TexturePackData;
+struct ChunkMeshData;
 
 struct SkySettings {
     glm::vec4 zenithColor      = { 0.16f, 0.43f, 0.85f, 1.0f };
@@ -23,10 +31,25 @@ struct SkySettings {
     float     horizonSharpness = 0.65f;
 };
 
+struct RenderSettings {
+    bool  wireframe       = false;
+    bool  enableAO        = true;
+    float aoStrength      = 1.0f;
+    bool  renderWater     = true;
+    bool  enableFog       = false; // Off by default for M1 single chunk; enabled in M2+
+    float fogStart        = 96.0f;
+    float fogEnd          = 256.0f;
+    float sunAzimuthDeg   = 42.0f;
+    float sunElevationDeg = 56.0f;
+    float ambientStrength = 0.32f;
+};
+
 struct RenderFrameStats {
-    uint64_t frameIndex = 0;
-    uint32_t drawCalls  = 0;
-    uint32_t triangles  = 0;
+    uint64_t frameIndex       = 0;
+    uint32_t gpuChunks        = 0;
+    uint32_t drawCalls        = 0;
+    uint32_t opaqueTriangles  = 0;
+    uint32_t waterTriangles   = 0;
 };
 
 class Renderer {
@@ -42,46 +65,86 @@ public:
     bool init(Window& window, const std::string& shaderDir, bool enableValidation, bool vsync);
     void shutdown();
 
+    bool uploadTexturePack(const TexturePackData& packData);
+    bool uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData);
+    void removeChunkMesh(const ChunkCoord& coord);
+    void clearChunkMeshes();
+
     void setVsync(bool enabled);
     bool vsync() const { return m_vsync; }
 
-    // Renders one frame and invokes overlayDraw inside the active Dynamic Rendering pass (for ImGui)
     bool renderFrame(float elapsedSeconds,
+                     const glm::mat4& viewProj,
+                     const glm::vec3& cameraPos,
                      const SkySettings& sky,
+                     const RenderSettings& renderSettings,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
 
-    const VulkanContext&   context() const { return m_context; }
-    const VulkanSwapchain& swapchain() const { return m_swapchain; }
+    const VulkanContext&    context() const { return m_context; }
+    const VulkanSwapchain&  swapchain() const { return m_swapchain; }
+    const TextureArray&     textureArray() const { return m_textureArray; }
     const RenderFrameStats& stats() const { return m_stats; }
 
 private:
     struct FrameData {
-        VkCommandPool   commandPool             = VK_NULL_HANDLE;
-        VkCommandBuffer commandBuffer           = VK_NULL_HANDLE;
-        VkSemaphore     imageAvailableSemaphore = VK_NULL_HANDLE;
-        VkFence         inFlightFence           = VK_NULL_HANDLE;
+        VkCommandPool                commandPool             = VK_NULL_HANDLE;
+        VkCommandBuffer              commandBuffer           = VK_NULL_HANDLE;
+        VkSemaphore                  imageAvailableSemaphore = VK_NULL_HANDLE;
+        VkFence                      inFlightFence           = VK_NULL_HANDLE;
+        AllocatedBuffer              frameUbo{};
+        VkDescriptorSet              descriptorSet           = VK_NULL_HANDLE;
+        std::vector<AllocatedBuffer> pendingDestroys;
+    };
+
+    struct ChunkGpuMesh {
+        AllocatedBuffer opaqueVertexBuffer{};
+        uint32_t        opaqueQuadCount = 0;
+        AllocatedBuffer waterVertexBuffer{};
+        uint32_t        waterQuadCount  = 0;
     };
 
     bool createFrameSyncObjects();
     void destroyFrameSyncObjects();
     bool createPresentSemaphores();
     void destroyPresentSemaphores();
+    bool createDescriptors();
+    void destroyDescriptors();
+    bool createSharedIndexBuffer();
     bool createSkyPipeline(const std::string& shaderDir);
     void destroySkyPipeline();
+    bool createVoxelPipelines(const std::string& shaderDir);
+    void destroyVoxelPipelines();
     bool handleSwapchainRecreate();
+    void updateDescriptorTextureBindings();
+    void deferDestroyBuffer(AllocatedBuffer& buf);
 
-    Window*         m_window = nullptr;
-    VulkanContext   m_context;
-    VulkanSwapchain m_swapchain;
-    std::string     m_shaderDir;
-    bool            m_vsync              = true;
-    bool            m_swapchainDirty     = false;
+    Window*           m_window = nullptr;
+    VulkanContext     m_context;
+    VulkanSwapchain   m_swapchain;
+    ImmediateUploader m_uploader;
+    TextureArray      m_textureArray;
+    std::string       m_shaderDir;
+    bool              m_vsync          = true;
+    bool              m_swapchainDirty = false;
 
     std::array<FrameData, MAX_FRAMES_IN_FLIGHT> m_frames{};
     std::vector<VkSemaphore>                    m_renderFinishedSemaphores;
 
-    VkPipelineLayout m_skyPipelineLayout = VK_NULL_HANDLE;
-    VkPipeline       m_skyPipeline       = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_globalSetLayout      = VK_NULL_HANDLE;
+    VkDescriptorPool      m_globalDescriptorPool = VK_NULL_HANDLE;
+
+    AllocatedBuffer m_sharedIndexBuffer{};
+    uint32_t        m_maxIndexedQuads = 0;
+
+    VkPipelineLayout m_skyPipelineLayout      = VK_NULL_HANDLE;
+    VkPipeline       m_skyPipeline            = VK_NULL_HANDLE;
+
+    VkPipelineLayout m_voxelPipelineLayout    = VK_NULL_HANDLE;
+    VkPipeline       m_voxelOpaquePipeline    = VK_NULL_HANDLE;
+    VkPipeline       m_voxelWireframePipeline = VK_NULL_HANDLE;
+    VkPipeline       m_voxelWaterPipeline     = VK_NULL_HANDLE;
+
+    std::unordered_map<ChunkCoord, ChunkGpuMesh, ChunkCoordHash> m_chunkMeshes;
 
     uint32_t         m_currentFrame = 0;
     RenderFrameStats m_stats{};

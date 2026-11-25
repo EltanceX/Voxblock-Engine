@@ -1,13 +1,15 @@
 #include "ui/debug_ui.h"
-#include "render/renderer.h"
+#include "app/camera.h"
+#include "assets/block_registry.h"
 #include "core/log.h"
+#include "render/renderer.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
-#include <filesystem>
+#include <cmath>
 
 namespace voxel {
 
@@ -81,7 +83,6 @@ bool DebugUi::init(GLFWwindow* window, const Renderer& renderer) {
     initInfo.ImageCount          = swapchain.imageCount();
     initInfo.UseDynamicRendering = true;
 
-    // Compatible with both ImGui 1.91 (flat fields) and ImGui 1.92+ (PipelineInfoMain)
     auto configurePipelineInfo = [&](auto& info) {
         if constexpr (requires { info.PipelineInfoMain; }) {
             info.PipelineInfoMain.PipelineRenderingCreateInfo = pipelineRendering;
@@ -122,6 +123,14 @@ void DebugUi::shutdown() {
     m_device = VK_NULL_HANDLE;
 }
 
+bool DebugUi::wantsMouse() const {
+    return m_initialized && m_visible && ImGui::GetIO().WantCaptureMouse;
+}
+
+bool DebugUi::wantsKeyboard() const {
+    return m_initialized && m_visible && ImGui::GetIO().WantCaptureKeyboard;
+}
+
 void DebugUi::beginFrame() {
     if (!m_initialized) return;
     ImGui_ImplVulkan_NewFrame();
@@ -129,7 +138,11 @@ void DebugUi::beginFrame() {
     ImGui::NewFrame();
 }
 
-void DebugUi::buildWidgets(Renderer& renderer, SkySettings& sky, const DebugUiContext& uiCtx) {
+void DebugUi::buildWidgets(Renderer& renderer,
+                           Camera& camera,
+                           SkySettings& sky,
+                           RenderSettings& renderSettings,
+                           const DebugUiContext& uiCtx) {
     if (!m_initialized) return;
 
     const float frameMs = uiCtx.deltaSeconds * 1000.0f;
@@ -146,9 +159,9 @@ void DebugUi::buildWidgets(Renderer& renderer, SkySettings& sky, const DebugUiCo
     const auto  memStats  = vkCtx.queryDeviceLocalMemory();
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(370.0f, 440.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(380.0f, 560.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M0)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M1)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
@@ -156,48 +169,89 @@ void DebugUi::buildWidgets(Renderer& renderer, SkySettings& sky, const DebugUiCo
                              m_frameTimesMs.data(),
                              static_cast<int>(FRAME_HISTORY_SIZE),
                              static_cast<int>(m_historyOffset),
-                             nullptr, 0.0f, 33.3f, ImVec2(0.0f, 52.0f));
-            ImGui::Text("Frame #: %llu | Draw Calls: %u | Tris: %u",
-                        static_cast<unsigned long long>(stats.frameIndex),
-                        stats.drawCalls,
-                        stats.triangles);
+                             nullptr, 0.0f, 33.3f, ImVec2(0.0f, 48.0f));
+            ImGui::Text("Chunks: %u | Draw Calls: %u", stats.gpuChunks, stats.drawCalls);
+            ImGui::Text("Tris: %u opaque + %u water", stats.opaqueTriangles, stats.waterTriangles);
 
             const double usedMB   = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
             const double budgetMB = static_cast<double>(memStats.budgetBytes) / (1024.0 * 1024.0);
             ImGui::Text("VRAM (VMA): %.1f MB / %.1f MB", usedMB, budgetMB);
-        }
-
-        if (ImGui::CollapsingHeader("Vulkan Device", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::TextWrapped("GPU: %s", vkCtx.gpuName().c_str());
-            ImGui::Text("API: Vulkan %u.%u.%u (Target 1.3)",
-                        VK_API_VERSION_MAJOR(vkCtx.apiVersion()),
-                        VK_API_VERSION_MINOR(vkCtx.apiVersion()),
-                        VK_API_VERSION_PATCH(vkCtx.apiVersion()));
-            ImGui::Text("Swapchain: %ux%u (%u images)",
-                        swapchain.extent().width, swapchain.extent().height, swapchain.imageCount());
-            ImGui::Text("Validation: %s (Errors: %u, Warnings: %u)",
+            ImGui::Text("Validation: %s (E:%u W:%u)",
                         vkCtx.validationEnabled() ? "ON" : "OFF",
                         vkCtx.validationErrorCount(),
                         vkCtx.validationWarningCount());
+        }
 
+        if (ImGui::CollapsingHeader("Camera & Controls", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const glm::vec3 pos = camera.position();
+            const int cx = static_cast<int>(std::floor(pos.x / CHUNK_SIZE));
+            const int cy = static_cast<int>(std::floor(pos.y / CHUNK_SIZE));
+            const int cz = static_cast<int>(std::floor(pos.z / CHUNK_SIZE));
+            ImGui::Text("Pos: (%.1f, %.1f, %.1f) | Chunk: (%d, %d, %d)", pos.x, pos.y, pos.z, cx, cy, cz);
+            ImGui::Text("Yaw: %.1f  Pitch: %.1f  CursorLock: %s",
+                        camera.yawDeg(), camera.pitchDeg(),
+                        camera.isCursorLocked() ? "ON [Tab]" : "OFF [RMB/Tab]");
+            ImGui::SliderFloat("FOV", &camera.fovDeg(), 45.0f, 110.0f);
+            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 4.0f, 80.0f);
+            if (ImGui::Button("Reset Demo View")) {
+                camera.setPosition({ -10.0f, 26.0f, -10.0f });
+                camera.lookAt({ 16.0f, 13.0f, 16.0f });
+            }
+            ImGui::TextDisabled("WASD: Move | Space/Shift: Up/Down | Ctrl: Boost");
+        }
+
+        if (ImGui::CollapsingHeader("Render Debug", ImGuiTreeNodeFlags_DefaultOpen)) {
             bool vsync = renderer.vsync();
             if (ImGui::Checkbox("VSync (FIFO)", &vsync)) {
                 renderer.setVsync(vsync);
             }
+            if (vkCtx.supportsWireframe()) {
+                ImGui::SameLine();
+                ImGui::Checkbox("Wireframe", &renderSettings.wireframe);
+            }
+            ImGui::Checkbox("Enable AO", &renderSettings.enableAO);
+            ImGui::SameLine();
+            ImGui::Checkbox("Render Water", &renderSettings.renderWater);
+            ImGui::SliderFloat("AO Strength", &renderSettings.aoStrength, 0.0f, 1.5f);
+            ImGui::SliderFloat("Sun Azimuth", &renderSettings.sunAzimuthDeg, -180.0f, 180.0f);
+            ImGui::SliderFloat("Sun Elevation", &renderSettings.sunElevationDeg, 5.0f, 88.0f);
+            ImGui::SliderFloat("Ambient", &renderSettings.ambientStrength, 0.05f, 0.8f);
+            ImGui::Checkbox("Enable Distance Fog", &renderSettings.enableFog);
+            if (renderSettings.enableFog) {
+                ImGui::SliderFloat("Fog Start", &renderSettings.fogStart, 16.0f, 256.0f);
+                ImGui::SliderFloat("Fog End", &renderSettings.fogEnd, 32.0f, 512.0f);
+            }
         }
 
-        if (ImGui::CollapsingHeader("Sky Shader Test (GLSL)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Sky Colors")) {
             ImGui::ColorEdit3("Zenith", &sky.zenithColor.x);
             ImGui::ColorEdit3("Horizon", &sky.horizonColor.x);
             ImGui::ColorEdit3("Ground", &sky.groundColor.x);
             ImGui::SliderFloat("Sharpness", &sky.horizonSharpness, 0.15f, 2.5f);
         }
 
-        if (ImGui::CollapsingHeader("Assets (M1 Ready)")) {
-            const bool packExists = std::filesystem::exists(uiCtx.resourcePackPath);
+        if (ImGui::CollapsingHeader("Quadral Resource Pack")) {
             ImGui::TextWrapped("Pack: %s", uiCtx.resourcePackPath.c_str());
-            ImGui::TextColored(packExists ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
-                               "Status: %s", packExists ? "Found on disk" : "Not found");
+            ImGui::TextColored(uiCtx.resourcePackLoaded ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
+                               "Status: %s | Texture2DArray: %u layers (%u mips)",
+                               uiCtx.resourcePackLoaded ? "Loaded" : "Fallback",
+                               renderer.textureArray().layerCount(),
+                               renderer.textureArray().mipLevels());
+            if (uiCtx.textureLayerNames && ImGui::TreeNode("Loaded Texture Layers")) {
+                for (size_t i = 0; i < uiCtx.textureLayerNames->size(); ++i) {
+                    ImGui::Text("[%2zu] %s", i, (*uiCtx.textureLayerNames)[i].c_str());
+                }
+                ImGui::TreePop();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Vulkan Device")) {
+            ImGui::TextWrapped("GPU: %s", vkCtx.gpuName().c_str());
+            ImGui::Text("API: Vulkan %u.%u.%u | Swapchain: %ux%u (%u imgs)",
+                        VK_API_VERSION_MAJOR(vkCtx.apiVersion()),
+                        VK_API_VERSION_MINOR(vkCtx.apiVersion()),
+                        VK_API_VERSION_PATCH(vkCtx.apiVersion()),
+                        swapchain.extent().width, swapchain.extent().height, swapchain.imageCount());
         }
 
         ImGui::Separator();

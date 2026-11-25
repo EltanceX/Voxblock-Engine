@@ -5,17 +5,24 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 
 namespace voxel {
 
 class Renderer;
+class Camera;
+class BlockRegistry;
 struct SkySettings;
+struct RenderSettings;
 
 struct DebugUiContext {
-    float       deltaSeconds = 0.0f;
-    std::string resourcePackPath;
+    float                          deltaSeconds = 0.0f;
+    std::string                    resourcePackPath;
+    bool                           resourcePackLoaded = false;
+    const std::vector<std::string>* textureLayerNames = nullptr;
+    const BlockRegistry*           blockRegistry      = nullptr;
 };
 
 class DebugUi {
@@ -31,9 +38,15 @@ public:
 
     void toggleVisible() { m_visible = !m_visible; }
     bool isVisible() const { return m_visible; }
+    bool wantsMouse() const;
+    bool wantsKeyboard() const;
 
     void beginFrame();
-    void buildWidgets(Renderer& renderer, SkySettings& sky, const DebugUiContext& ctx);
+    void buildWidgets(Renderer& renderer,
+                      Camera& camera,
+                      SkySettings& sky,
+                      RenderSettings& renderSettings,
+                      const DebugUiContext& ctx);
     void endFrameAndRender(VkCommandBuffer cmd);
 
 private:
