@@ -596,7 +596,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                             (terrainParams.maxChunkY + 1) * CHUNK_SIZE - 1);
             }
 
-            ImGui::SliderInt("Render Distance", &streamingSettings.renderDistance, 3, 16);
+            ImGui::SliderInt("Render Distance", &streamingSettings.renderDistance, 3, 24);
             ImGui::SliderInt("Max Uploads / Frame", &streamingSettings.maxUploadsPerFrame, 1, 32);
             ImGui::SliderFloat("Upload Budget (ms)", &streamingSettings.uploadBudgetMs, 0.5f, 8.0f, "%.1f");
             ImGui::Checkbox("Freeze Streaming", &streamingSettings.freezeStreaming);

@@ -94,6 +94,7 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
     vkb::PhysicalDeviceSelector selector{ m_vkbInstance };
     auto physRet = selector
         .set_minimum_version(1, 3)
+        .prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
         .set_required_features_11(features11)
         .set_required_features_12(features12)
         .set_required_features_13(features13)
@@ -107,6 +108,7 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
         features10.fillModeNonSolid = VK_FALSE;
         physRet = selector
             .set_minimum_version(1, 3)
+            .prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
             .set_required_features_11(features11)
             .set_required_features_12(features12)
             .set_required_features_13(features13)

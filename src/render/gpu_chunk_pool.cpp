@@ -15,7 +15,7 @@ bool GpuChunkPool::init(const VulkanContext& ctx, const ImmediateUploader& uploa
     shutdown();
     m_ctx = &ctx;
 
-    const uint32_t clampedMB = std::clamp(poolSizeMB, 32u, 1024u);
+    const uint32_t clampedMB = std::clamp(poolSizeMB, 32u, 2048u);
     VkDeviceSize   tryBytes  = static_cast<VkDeviceSize>(clampedMB) * 1024u * 1024u;
 
     // Attempt requested VRAM size; step down gracefully on constrained iGPUs

@@ -3,6 +3,7 @@
 #include "app/window.h"
 #include "assets/texture_pack.h"
 #include "core/log.h"
+#include "io/world_codec.h"
 #include "voxel/chunk_mesher.h"
 
 #include <glm/trigonometric.hpp>
@@ -719,9 +720,9 @@ bool Renderer::createSharedIndexBuffer() {
 }
 
 bool Renderer::createSkyPipeline(const std::string& shaderDir) {
-    const std::filesystem::path dir(shaderDir);
-    VkShaderModule vert = loadShaderModule(m_context.device(), (dir / "sky.vert.spv").string());
-    VkShaderModule frag = loadShaderModule(m_context.device(), (dir / "sky.frag.spv").string());
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule vert = loadShaderModule(m_context.device(), pathToUtf8(dir / "sky.vert.spv"));
+    VkShaderModule frag = loadShaderModule(m_context.device(), pathToUtf8(dir / "sky.frag.spv"));
     if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
         if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
         if (frag != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), frag, nullptr);
@@ -778,10 +779,10 @@ void Renderer::destroySkyPipeline() {
 }
 
 bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
-    const std::filesystem::path dir(shaderDir);
-    VkShaderModule vert       = loadShaderModule(m_context.device(), (dir / "voxel.vert.spv").string());
-    VkShaderModule opaqueFrag = loadShaderModule(m_context.device(), (dir / "voxel_opaque.frag.spv").string());
-    VkShaderModule waterFrag  = loadShaderModule(m_context.device(), (dir / "voxel_water.frag.spv").string());
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule vert       = loadShaderModule(m_context.device(), pathToUtf8(dir / "voxel.vert.spv"));
+    VkShaderModule opaqueFrag = loadShaderModule(m_context.device(), pathToUtf8(dir / "voxel_opaque.frag.spv"));
+    VkShaderModule waterFrag  = loadShaderModule(m_context.device(), pathToUtf8(dir / "voxel_water.frag.spv"));
 
     auto cleanupModules = [&]() {
         if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
@@ -894,8 +895,8 @@ void Renderer::destroyVoxelPipelines() {
 }
 
 bool Renderer::createCullPipeline(const std::string& shaderDir) {
-    const std::filesystem::path dir(shaderDir);
-    VkShaderModule comp = loadShaderModule(m_context.device(), (dir / "cull_chunks.comp.spv").string());
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule comp = loadShaderModule(m_context.device(), pathToUtf8(dir / "cull_chunks.comp.spv"));
     if (comp == VK_NULL_HANDLE) {
         return false;
     }
@@ -945,9 +946,9 @@ void Renderer::destroyCullPipeline() {
 }
 
 bool Renderer::createDebugLinePipeline(const std::string& shaderDir) {
-    const std::filesystem::path dir(shaderDir);
-    VkShaderModule vert = loadShaderModule(m_context.device(), (dir / "debug_line.vert.spv").string());
-    VkShaderModule frag = loadShaderModule(m_context.device(), (dir / "debug_line.frag.spv").string());
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule vert = loadShaderModule(m_context.device(), pathToUtf8(dir / "debug_line.vert.spv"));
+    VkShaderModule frag = loadShaderModule(m_context.device(), pathToUtf8(dir / "debug_line.frag.spv"));
     if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
         if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
         if (frag != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), frag, nullptr);

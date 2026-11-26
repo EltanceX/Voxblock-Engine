@@ -21,7 +21,8 @@ public:
     bool extractFile(const std::string& internalPath, std::vector<uint8_t>& outBytes) const;
 
 private:
-    void* m_archive = nullptr;
+    void*                m_archive = nullptr;
+    std::vector<uint8_t> m_archiveBytes;
 };
 
 } // namespace voxel

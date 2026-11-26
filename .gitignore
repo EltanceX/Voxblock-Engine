@@ -3,6 +3,7 @@
 /out/
 /bin/
 /lib/
+/dist/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake

@@ -1,12 +1,13 @@
 #include "render/vk_pipeline.h"
 #include "core/log.h"
+#include "io/world_codec.h"
 
 #include <fstream>
 
 namespace voxel {
 
 VkShaderModule loadShaderModule(VkDevice device, const std::string& spvPath) {
-    std::ifstream file(spvPath, std::ios::ate | std::ios::binary);
+    std::ifstream file(pathFromUtf8(spvPath), std::ios::ate | std::ios::binary);
     if (!file.is_open()) {
         log::error("Failed to open SPIR-V shader file: %s", spvPath.c_str());
         return VK_NULL_HANDLE;

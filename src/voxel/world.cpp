@@ -464,7 +464,7 @@ void World::processBudgetedUploads(const StreamingSettings& settings) {
 }
 
 void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettings& settings) {
-    const int renderDist   = std::clamp(settings.renderDistance, 2, 20);
+    const int renderDist   = std::clamp(settings.renderDistance, 2, 24);
     const int genRadius    = renderDist + 1;
     const int unloadDist   = genRadius + std::max(1, settings.unloadMargin);
 
