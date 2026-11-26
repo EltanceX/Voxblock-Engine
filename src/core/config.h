@@ -30,8 +30,9 @@ struct EngineConfig {
     bool        disablePersistence = false;
 
     // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
-    uint32_t smokeTestFrames   = 0;
-    bool     smokeVerifyLoaded = false;
+    uint32_t    smokeTestFrames   = 0;
+    bool        smokeVerifyLoaded = false;
+    std::string smokeExportMcDir; // Optional M9 automated export + round-trip verification target dir
 };
 
 } // namespace voxel

@@ -84,6 +84,24 @@ void World::waitForWorkersIdle() {
     m_threadPool.waitIdle();
 }
 
+std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkVoxelData>>> World::snapshotLoadedChunks() const {
+    std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkVoxelData>>> out;
+    out.reserve(m_slots.size());
+    for (const auto& [coord, slot] : m_slots) {
+        if (slot.voxels && slot.voxels->nonAirCount > 0) {
+            out.emplace_back(coord, slot.voxels);
+        }
+    }
+    return out;
+}
+
+void World::setEditedChunks(std::vector<ChunkCoord> coords) {
+    m_editedChunks.clear();
+    for (const auto& c : coords) {
+        m_editedChunks.insert(c);
+    }
+}
+
 void World::clearWorldState() {
     m_worldEpoch++;
     m_threadPool.clearPending();
@@ -238,6 +256,7 @@ bool World::setBlock(const glm::ivec3& worldPos, BlockId newId) {
     nextVoxels->set(local.x, local.y, local.z, newId);
     it->second.voxels      = std::move(nextVoxels);
     it->second.dirtyOnDisk = true;
+    m_editedChunks.insert(coord);
 
     // 0-frame-latency immediate remesh of the edited chunk
     remeshChunkImmediate(coord, it->second);

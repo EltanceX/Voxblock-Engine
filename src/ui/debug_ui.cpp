@@ -307,7 +307,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M8)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (v2 Complete / M9)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
@@ -338,7 +338,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationWarningCount());
         }
 
-        if (ImGui::CollapsingHeader("World, Saves & MC Import (M7/M8)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("World, Saves & MC Import/Export (M7-M9)", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (uiCtx.persistence && uiCtx.persistence->isOpen()) {
                 const auto pStats = uiCtx.persistence->stats();
                 const auto& meta  = uiCtx.persistence->metadata();
@@ -416,7 +416,45 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                 f.capabilities.canWrite ? 1 : 0,
                                 f.capabilities.supportsPatch ? 1 : 0);
                 }
-                ImGui::TextDisabled("Extensible via WorldCodecRegistry (M9: MC Export; v3: Luanti/.vox)");
+                ImGui::TextDisabled("Extensible via WorldCodecRegistry (v3: Luanti, MagicaVoxel .vox, Litematica)");
+                ImGui::TreePop();
+            }
+
+            ImGui::Separator();
+            if (ImGui::TreeNodeEx("Minecraft 1.20.1 Export (M9)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                ImGui::SetNextItemWidth(210.0f);
+                ImGui::InputText("Export Folder Name", m_exportMcName, sizeof(m_exportMcName));
+                ImGui::TextDisabled("Output: %s\\%s", uiCtx.mcSavesRootUtf8.c_str(), m_exportMcName);
+
+                if (ImGui::Button("Export New MC Save (Standalone)") && m_exportMcName[0] != '\0') {
+                    actions.exportMcStandalone = true;
+                    actions.exportMcName       = m_exportMcName;
+                }
+
+                if (uiCtx.canPatchExport) {
+                    char patchBtnLabel[96];
+                    std::snprintf(patchBtnLabel, sizeof(patchBtnLabel),
+                                  "Patch Export to MC 1.20.1 (%u edited chunks)", uiCtx.editedChunksCount);
+                    if (ImGui::Button(patchBtnLabel) && m_exportMcName[0] != '\0') {
+                        actions.exportMcPatch = true;
+                        actions.exportMcName  = m_exportMcName;
+                    }
+                    ImGui::TextDisabled("Non-destructive: copies original MC save & diffs only edited blocks.");
+                } else {
+                    ImGui::TextDisabled("Patch Export available when playing an imported MC world.");
+                }
+
+                if (uiCtx.hasExportReport && uiCtx.lastExportStats) {
+                    const auto& st = *uiCtx.lastExportStats;
+                    ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f),
+                                       "%s Export OK in %.0f ms: %u MC cols, %llu %s",
+                                       uiCtx.lastExportWasPatch ? "Patch" : "Standalone",
+                                       st.elapsedMs,
+                                       st.chunksProcessed,
+                                       static_cast<unsigned long long>(st.blocksMapped),
+                                       uiCtx.lastExportWasPatch ? "voxel edits" : "blocks");
+                    ImGui::TextWrapped("Saved to: %s", uiCtx.lastExportPathUtf8.c_str());
+                }
                 ImGui::TreePop();
             }
 

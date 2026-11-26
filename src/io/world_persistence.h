@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace voxel {
@@ -63,6 +64,11 @@ public:
 
     bool saveMetadataNow(const WorldMetadata& meta);
     void flushAllSync();
+    std::vector<ChunkCoord> listStoredChunks();
+
+    static std::vector<ChunkCoord> loadEditedChunkList(const std::filesystem::path& worldDir);
+    static bool saveEditedChunkList(const std::filesystem::path&                        worldDir,
+                                    const std::unordered_set<ChunkCoord, ChunkCoordHash>& edited);
 
     bool                         isOpen() const noexcept { return m_isOpen.load(std::memory_order_acquire); }
     const std::filesystem::path& worldDir() const noexcept { return m_worldDir; }

@@ -47,6 +47,9 @@ private:
     void          refreshMinecraftSavesList();
     bool          importAndOpenMinecraftSave(const std::filesystem::path& mcSaveDir);
     bool          openMinecraftSaveReadOnly(const std::filesystem::path& mcSaveDir);
+    bool          exportCurrentWorldToMc(const std::filesystem::path& dstMcSaveDir,
+                                         const std::string&           exportLevelName,
+                                         bool                         patchMode);
 
     EngineConfig                m_config;
     Window                      m_window;
@@ -71,6 +74,10 @@ private:
     bool                         m_hasImportReport = false;
     std::string                  m_lastImportWorldName;
     ImportExportStats            m_lastImportStats{};
+    bool                         m_hasExportReport = false;
+    bool                         m_lastExportWasPatch = false;
+    std::string                  m_lastExportPathUtf8;
+    ImportExportStats            m_lastExportStats{};
     World                        m_world;
 
     float             m_autoSaveAccumSec   = 0.0f;

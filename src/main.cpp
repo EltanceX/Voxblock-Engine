@@ -70,6 +70,8 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
             cfg.disablePersistence = true;
         } else if (arg == "--smoke-verify-loaded") {
             cfg.smokeVerifyLoaded = true;
+        } else if (arg == "--smoke-export-mc" && i + 1 < args.size()) {
+            cfg.smokeExportMcDir = args[++i];
         } else if (arg == "--smoke-frames" && i + 1 < args.size()) {
             cfg.smokeTestFrames = static_cast<uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
         } else if (arg == "--width" && i + 1 < args.size()) {

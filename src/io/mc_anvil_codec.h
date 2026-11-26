@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,10 +26,11 @@ struct MinecraftSaveInfo {
 };
 
 // Minecraft Java Edition 1.18 - 1.21 Anvil (.mca + level.dat) codec.
-// M8 implements read/probe/direct-streaming + fast parallel bulk import to native .vxr.
-// M9 will extend this class with standalone & non-destructive patch export.
+// Supports reading/importing (M8) as well as standalone & non-destructive patch export (M9).
 class MinecraftAnvilCodec final : public IVoxelWorldCodec {
 public:
+    using ChunkLookupFn = std::function<bool(const ChunkCoord&, ChunkVoxelData&)>;
+
     static constexpr int32_t MC_1_20_1_DATA_VERSION = 3465;
     static constexpr int32_t MC_ANVIL_VERSION       = 19133;
     static constexpr int     MC_REGION_CHUNKS       = 32; // 32x32 16-wide MC columns = 512x512 blocks
@@ -40,7 +42,7 @@ public:
 
     std::string       formatId() const override { return "minecraft_anvil"; }
     std::string       displayName() const override { return "Minecraft Java Anvil 1.18-1.21 (.mca)"; }
-    CodecCapabilities capabilities() const override { return { true, false, false, true }; }
+    CodecCapabilities capabilities() const override { return { true, true, true, true }; }
 
     bool probePath(const std::filesystem::path& path) const override;
 
@@ -78,6 +80,25 @@ public:
                                    const BlockRegistry&         registry,
                                    WorldMetadata&               outMeta,
                                    ImportExportStats&           outStats);
+
+    // M9 Mode A: Standalone new MC 1.20.1 save export (DataVersion=3465, Status="minecraft:full", isLightOn=0).
+    static bool exportStandaloneSave(const std::vector<ChunkCoord>& chunkCoords,
+                                     const ChunkLookupFn&           readChunk,
+                                     const BlockRegistry&           registry,
+                                     const WorldMetadata&           meta,
+                                     const std::string&             exportLevelName,
+                                     const std::filesystem::path&   dstMcSaveDir,
+                                     ImportExportStats&             outStats);
+
+    // M9 Mode B: Non-destructive patch export. Copies srcMcSaveDir -> dstMcSaveDir (never modifies source!),
+    // performs voxel-level diff patching on edited chunks to preserve original stairs/chests/entities/biomes.
+    static bool exportPatchSave(const std::filesystem::path&   srcMcSaveDir,
+                                const std::filesystem::path&   dstMcSaveDir,
+                                const std::vector<ChunkCoord>& editedChunks,
+                                const ChunkLookupFn&           readChunk,
+                                const BlockRegistry&           registry,
+                                const std::string&             exportLevelName,
+                                ImportExportStats&             outStats);
 
 private:
     struct RegionKey {

@@ -115,6 +115,88 @@ bool Application::openMinecraftSaveReadOnly(const std::filesystem::path& mcSaveD
     return openOrCreateWorld(mcSaveDir, pathToUtf8(mcSaveDir.filename()), false, nullptr);
 }
 
+bool Application::exportCurrentWorldToMc(const std::filesystem::path& dstMcSaveDir,
+                                         const std::string&           exportLevelName,
+                                         bool                         patchMode) {
+    if (m_world.isDemoMode()) {
+        log::warn("Export to MC is not supported in M1 Demo mode");
+        return false;
+    }
+
+    // Flush any unsaved dirty chunks to disk first so .vxr and edited_chunks.txt are up to date
+    if (!m_config.disablePersistence && m_persistence.isOpen() &&
+        m_persistence.activeFormatId() == "voxel_native") {
+        saveCurrentWorld(true);
+    }
+
+    // Snapshot currently loaded chunks in RAM so fresh edits & unmodified procedural terrain are included
+    const auto loadedSnap = m_world.snapshotLoadedChunks();
+    std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkVoxelData>, ChunkCoordHash> loadedMap;
+    loadedMap.reserve(loadedSnap.size());
+    for (const auto& [coord, ptr] : loadedSnap) {
+        loadedMap.emplace(coord, ptr);
+    }
+
+    auto readChunk = [&](const ChunkCoord& coord, ChunkVoxelData& outChunk) -> bool {
+        auto it = loadedMap.find(coord);
+        if (it != loadedMap.end() && it->second) {
+            outChunk = *it->second;
+            return true;
+        }
+        return m_persistence.tryLoadChunk(coord, outChunk);
+    };
+
+    ImportExportStats stats{};
+    bool ok = false;
+
+    if (patchMode) {
+        if (m_activeWorldMeta.sourceArchiveDir.empty()) {
+            log::error("Patch Export requires an imported MC world with sourceArchiveDir");
+            return false;
+        }
+        std::vector<ChunkCoord> editedList(m_world.editedChunks().begin(), m_world.editedChunks().end());
+        ok = MinecraftAnvilCodec::exportPatchSave(
+            m_activeWorldMeta.sourceArchiveDir,
+            dstMcSaveDir,
+            editedList,
+            readChunk,
+            m_blockRegistry,
+            exportLevelName,
+            stats);
+    } else {
+        // Standalone export: union of all currently loaded chunks + all stored .vxr chunks on disk
+        std::unordered_set<ChunkCoord, ChunkCoordHash> coordSet;
+        coordSet.reserve(loadedSnap.size() + 256);
+        for (const auto& [coord, ptr] : loadedSnap) {
+            coordSet.insert(coord);
+        }
+        if (m_persistence.isOpen()) {
+            for (const auto& c : m_persistence.listStoredChunks()) {
+                coordSet.insert(c);
+            }
+        }
+        std::vector<ChunkCoord> allCoords(coordSet.begin(), coordSet.end());
+        const WorldMetadata curMeta = buildCurrentWorldMetadata();
+        ok = MinecraftAnvilCodec::exportStandaloneSave(
+            allCoords,
+            readChunk,
+            m_blockRegistry,
+            curMeta,
+            exportLevelName,
+            dstMcSaveDir,
+            stats);
+    }
+
+    if (ok) {
+        m_hasExportReport    = true;
+        m_lastExportWasPatch = patchMode;
+        m_lastExportPathUtf8 = pathToUtf8(dstMcSaveDir);
+        m_lastExportStats    = stats;
+        refreshMinecraftSavesList();
+    }
+    return ok;
+}
+
 void Application::saveCurrentWorld(bool syncFlush) {
     if (m_config.disablePersistence || !m_persistence.isOpen() || m_world.isDemoMode() ||
         m_persistence.activeFormatId() != "voxel_native") {
@@ -124,6 +206,7 @@ void Application::saveCurrentWorld(bool syncFlush) {
     const uint32_t dirtyQueued = m_world.flushDirtyChunksToDisk();
     m_activeWorldMeta = buildCurrentWorldMetadata();
     m_persistence.saveMetadataNow(m_activeWorldMeta);
+    WorldPersistence::saveEditedChunkList(m_persistence.worldDir(), m_world.editedChunks());
     if (syncFlush) {
         m_persistence.flushAllSync();
     }
@@ -178,6 +261,11 @@ bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
     m_terrainParams   = meta.terrainParams;
     m_world.setAllowProceduralFallback(meta.allowProceduralFallback);
     m_world.resetTerrain(m_terrainParams);
+    if (m_persistence.activeFormatId() == "voxel_native") {
+        m_world.setEditedChunks(WorldPersistence::loadEditedChunkList(worldDir));
+    } else {
+        m_world.clearEditedChunks();
+    }
     m_renderSettings.enableFog = true;
     syncFogToRenderDistance();
 
@@ -208,6 +296,8 @@ void Application::regenerateCurrentWorld() {
         std::error_code ec;
         std::filesystem::remove_all(dir / "regions", ec);
         std::filesystem::remove(dir / "world.meta", ec);
+        std::filesystem::remove(dir / "edited_chunks.txt", ec);
+        m_world.clearEditedChunks();
 
         TerrainParams nextParams = m_terrainParams;
         openOrCreateWorld(dir, wname, true, &nextParams);
@@ -379,7 +469,7 @@ bool Application::init(const EngineConfig& config) {
     m_debugUi.setMcSavesRootInput(m_config.mcSavesRootDir);
 
     m_initialized = true;
-    log::info("M8 initialization complete (Pure C++20 NBT + MC 1.20.1 Anvil Importer + Native .vxr + GPU Indirect)");
+    log::info("M9 initialization complete (MC 1.20.1 Import + Standalone/Patch Export + Native .vxr + GPU Indirect)");
     return true;
 }
 
@@ -391,11 +481,19 @@ int Application::run() {
     uint32_t renderedFrames    = 0;
     bool     smokeEditedTested = false;
     bool     smokeLoadedOk     = false;
+    bool     smokeExportedOk   = true;
 
-    // Deterministic world-space block coordinate near spawn for M7 round-trip verification
+    // Deterministic world-space block coordinate near spawn for M7/M9 round-trip verification
     const ColumnSample spawnCol = m_world.generator().sampleColumn(16, 16);
-    const glm::ivec3   smokeBreakPos(16, spawnCol.surfaceY, 16);
-    const glm::ivec3   smokePlacePos(16, spawnCol.surfaceY + 1, 16);
+    glm::ivec3         smokeBreakPos(16, spawnCol.surfaceY, 16);
+    glm::ivec3         smokePlacePos(16, spawnCol.surfaceY + 1, 16);
+    if (!m_config.importMcSavePath.empty()) {
+        const glm::vec3 p = m_camera.position();
+        smokeBreakPos = glm::ivec3(static_cast<int>(std::floor(p.x)),
+                                   std::clamp(static_cast<int>(std::floor(p.y)) - 2, -60, 300),
+                                   static_cast<int>(std::floor(p.z)));
+        smokePlacePos = smokeBreakPos + glm::ivec3(0, 1, 0);
+    }
 
     while (!m_window.shouldClose()) {
         m_window.pollEvents();
@@ -440,14 +538,23 @@ int Application::run() {
             }
         }
 
-        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2; skip edits on imported MC worlds)
-        if (m_config.smokeTestFrames > 0 && m_config.importMcSavePath.empty()) {
-            if (!m_config.smokeVerifyLoaded && !smokeEditedTested && renderedFrames >= 25) {
-                if (m_world.setBlock(smokeBreakPos, Block::Air) &&
-                    m_world.setBlock(smokePlacePos, Block::Glowstone)) {
-                    smokeEditedTested = true;
-                    log::info("Smoke test verified live CoW block break/place at (%d, %d, %d)",
-                              smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
+        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2; M9 patch edit when exporting)
+        if (m_config.smokeTestFrames > 0) {
+            if (!m_config.smokeVerifyLoaded && !smokeEditedTested && renderedFrames >= 25 &&
+                (m_config.importMcSavePath.empty() || !m_config.smokeExportMcDir.empty())) {
+                if (m_config.importMcSavePath.empty()) {
+                    if (m_world.setBlock(smokeBreakPos, Block::Air) &&
+                        m_world.setBlock(smokePlacePos, Block::Glowstone)) {
+                        smokeEditedTested = true;
+                        log::info("Smoke test verified live CoW block break/place at (%d, %d, %d)",
+                                  smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
+                    }
+                } else {
+                    if (m_world.setBlock(smokePlacePos, Block::Glowstone)) {
+                        smokeEditedTested = true;
+                        log::info("Smoke test placed Glowstone marker in imported MC world at (%d, %d, %d)",
+                                  smokePlacePos.x, smokePlacePos.y, smokePlacePos.z);
+                    }
                 }
             } else if (m_config.smokeVerifyLoaded && !smokeLoadedOk && renderedFrames >= 15) {
                 const BlockId bBreak = m_world.getBlock(smokeBreakPos);
@@ -472,10 +579,17 @@ int Application::run() {
         uiCtx.persistence         = &m_persistence;
         uiCtx.codecRegistry       = &m_codecRegistry;
         uiCtx.savedWorlds         = &m_savedWorlds;
-        uiCtx.mcSaves             = &m_mcSaves;
-        uiCtx.hasImportReport     = m_hasImportReport;
-        uiCtx.lastImportWorldName = m_lastImportWorldName;
-        uiCtx.lastImportStats     = &m_lastImportStats;
+        uiCtx.mcSaves              = &m_mcSaves;
+        uiCtx.mcSavesRootUtf8      = pathToUtf8(m_mcSavesRootDir);
+        uiCtx.hasImportReport      = m_hasImportReport;
+        uiCtx.lastImportWorldName  = m_lastImportWorldName;
+        uiCtx.lastImportStats      = &m_lastImportStats;
+        uiCtx.hasExportReport      = m_hasExportReport;
+        uiCtx.lastExportWasPatch   = m_lastExportWasPatch;
+        uiCtx.lastExportPathUtf8   = m_lastExportPathUtf8;
+        uiCtx.lastExportStats      = &m_lastExportStats;
+        uiCtx.canPatchExport       = !m_activeWorldMeta.sourceArchiveDir.empty();
+        uiCtx.editedChunksCount    = static_cast<uint32_t>(m_world.editedChunks().size());
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
@@ -497,6 +611,10 @@ int Application::run() {
             importAndOpenMinecraftSave(actions.targetMcSaveDir);
         } else if (actions.openMcSaveDirect && !actions.targetMcSaveDir.empty()) {
             openMinecraftSaveReadOnly(actions.targetMcSaveDir);
+        } else if ((actions.exportMcStandalone || actions.exportMcPatch) && !actions.exportMcName.empty()) {
+            const std::string safeExportFolder = sanitizeWorldFolderName(actions.exportMcName);
+            const std::filesystem::path dstDir = m_mcSavesRootDir / pathFromUtf8(safeExportFolder);
+            exportCurrentWorldToMc(dstDir, actions.exportMcName, actions.exportMcPatch);
         } else if (actions.createNewWorld && !actions.newWorldName.empty()) {
             const std::string safeFolder = sanitizeWorldFolderName(actions.newWorldName);
             const std::filesystem::path newDir = m_savesRootDir / pathFromUtf8(safeFolder);
@@ -547,6 +665,39 @@ int Application::run() {
 
         renderedFrames++;
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
+            // M9 automated MC 1.20.1 export + round-trip verification when --smoke-export-mc is specified
+            if (!m_config.smokeExportMcDir.empty()) {
+                const std::filesystem::path exportDir = pathFromUtf8(m_config.smokeExportMcDir);
+                const bool usePatch = !m_activeWorldMeta.sourceArchiveDir.empty();
+                const std::string levelName = usePatch ? "VoxelEngine_Patched_MC" : "VoxelEngine_Standalone_MC";
+                smokeExportedOk = exportCurrentWorldToMc(exportDir, levelName, usePatch);
+
+                if (smokeExportedOk) {
+                    MinecraftAnvilCodec verifyCodec;
+                    WorldMetadata       verifyMeta{};
+                    int32_t             verifyDV = 0;
+                    const bool metaOk = MinecraftAnvilCodec::readLevelDatMetadata(exportDir, verifyMeta, &verifyDV);
+                    const bool openOk = verifyCodec.open(exportDir, m_blockRegistry, verifyMeta, false);
+                    ChunkVoxelData verifyChunk{};
+                    const ChunkCoord placeCoord = worldToChunkCoord(smokePlacePos);
+                    const glm::ivec3 placeLocal = worldToLocalCoord(smokePlacePos);
+                    const bool readOk = openOk && verifyCodec.readChunk32(placeCoord, verifyChunk);
+                    const BlockId readBack = readOk ? verifyChunk.get(placeLocal.x, placeLocal.y, placeLocal.z) : Block::Air;
+                    verifyCodec.close();
+
+                    smokeExportedOk = metaOk && openOk && readOk &&
+                                      (verifyDV == MinecraftAnvilCodec::MC_1_20_1_DATA_VERSION) &&
+                                      (readBack == Block::Glowstone);
+                    log::info("M9 export round-trip verify (%s): DV=%d, LevelName='%s', markerAt(%d,%d,%d)=%s => %s",
+                              usePatch ? "PATCH" : "STANDALONE",
+                              verifyDV,
+                              verifyMeta.worldName.c_str(),
+                              smokePlacePos.x, smokePlacePos.y, smokePlacePos.z,
+                              m_blockRegistry.get(readBack).namespacedId.c_str(),
+                              smokeExportedOk ? "PASS" : "FAIL");
+                }
+            }
+
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
             const auto  ps = m_persistence.stats();
@@ -578,6 +729,10 @@ int Application::run() {
                    smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
         return 3;
     }
+    if (m_config.smokeTestFrames > 0 && !m_config.smokeExportMcDir.empty() && !smokeExportedOk) {
+        log::error("Smoke test failed: M9 MC 1.20.1 export round-trip verification failed!");
+        return 4;
+    }
     return 0;
 }
 
@@ -591,6 +746,7 @@ void Application::shutdown() {
         m_persistence.activeFormatId() == "voxel_native") {
         const uint32_t flushed = m_world.flushDirtyChunksToDisk();
         const WorldMetadata finalMeta = buildCurrentWorldMetadata();
+        WorldPersistence::saveEditedChunkList(m_persistence.worldDir(), m_world.editedChunks());
         m_world.shutdown();
         m_persistence.closeWorld(&finalMeta);
         log::info("World persistence closed cleanly (finalDirtyFlushed=%u)", flushed);

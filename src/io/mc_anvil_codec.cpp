@@ -939,4 +939,903 @@ bool MinecraftAnvilCodec::importSaveToNative(const std::filesystem::path& mcSave
     return true;
 }
 
+namespace {
+
+inline void writeBE32(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+std::vector<int64_t> packMc116LongArray(const uint32_t* values, size_t count, int bitsPerEntry) {
+    const int      entriesPerLong = 64 / bitsPerEntry;
+    const size_t   longCount      = (count + static_cast<size_t>(entriesPerLong) - 1u) /
+                                    static_cast<size_t>(entriesPerLong);
+    const uint64_t mask           = (1ULL << bitsPerEntry) - 1ULL;
+
+    std::vector<int64_t> out(longCount, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t longIdx = i / static_cast<size_t>(entriesPerLong);
+        const int    shift   = static_cast<int>(i % static_cast<size_t>(entriesPerLong)) * bitsPerEntry;
+        const uint64_t bits  = (static_cast<uint64_t>(values[i]) & mask) << shift;
+        out[longIdx] = static_cast<int64_t>(static_cast<uint64_t>(out[longIdx]) | bits);
+    }
+    return out;
+}
+
+NbtValue makeMcBlockStateNbt(BlockId id, const BlockRegistry& registry) {
+    NbtCompound state;
+    NbtCompound props;
+
+    // MC 1.20.1 (DataVersion 3465) canonical blockstate names & essential default properties
+    if (id == Block::ShortGrass) {
+        state["Name"] = NbtValue::makeString("minecraft:grass"); // Renamed to short_grass only in 1.20.3+
+    } else if (id == Block::SnowGrass) {
+        state["Name"]  = NbtValue::makeString("minecraft:grass_block");
+        props["snowy"] = NbtValue::makeString("true");
+    } else if (id == Block::Water) {
+        state["Name"]  = NbtValue::makeString("minecraft:water");
+        props["level"] = NbtValue::makeString("0");
+    } else if (id == Block::Lava) {
+        state["Name"]  = NbtValue::makeString("minecraft:lava");
+        props["level"] = NbtValue::makeString("0");
+    } else if (id == Block::OakLeaves || id == Block::BirchLeaves || id == Block::SpruceLeaves ||
+               id == Block::JungleLeaves || id == Block::AcaciaLeaves || id == Block::DarkOakLeaves) {
+        state["Name"]       = NbtValue::makeString(registry.get(id).namespacedId);
+        props["persistent"] = NbtValue::makeString("true");
+        props["distance"]   = NbtValue::makeString("1");
+    } else if (id == Block::OakLog || id == Block::BirchLog || id == Block::SpruceLog ||
+               id == Block::JungleLog || id == Block::AcaciaLog || id == Block::DarkOakLog) {
+        state["Name"] = NbtValue::makeString(registry.get(id).namespacedId);
+        props["axis"] = NbtValue::makeString("y");
+    } else {
+        const std::string& ns = registry.get(id).namespacedId;
+        state["Name"] = NbtValue::makeString(ns.empty() ? "minecraft:air" : ns);
+    }
+
+    if (!props.empty()) {
+        state["Properties"] = NbtValue::makeCompound(std::move(props));
+    }
+    return NbtValue::makeCompound(std::move(state));
+}
+
+bool isAirBlockName(std::string_view name) noexcept {
+    return name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air";
+}
+
+bool isNonMotionBlockingName(std::string_view name) noexcept {
+    if (isAirBlockName(name)) return true;
+    return name == "minecraft:grass" || name == "minecraft:short_grass" ||
+           name == "minecraft:tall_grass" || name == "minecraft:fern" ||
+           name == "minecraft:poppy" || name == "minecraft:dandelion" ||
+           name == "minecraft:blue_orchid" || name == "minecraft:oxeye_daisy" ||
+           name == "minecraft:sugar_cane" || name == "minecraft:torch" ||
+           name == "minecraft:wall_torch";
+}
+
+NbtValue makeDefaultPlainsBiomesNbt() {
+    NbtCompound biomes;
+    std::vector<NbtValue> pal;
+    pal.push_back(NbtValue::makeString("minecraft:plains"));
+    biomes["palette"] = NbtValue::makeList(NbtTagType::String, std::move(pal));
+    return NbtValue::makeCompound(std::move(biomes));
+}
+
+NbtValue buildStandaloneSectionNbt(int                   secY,
+                                   const ChunkVoxelData* chunk32,
+                                   int                   sx,
+                                   int                   sy,
+                                   int                   sz,
+                                   const BlockRegistry&  registry,
+                                   uint64_t&             outNonAirCount) {
+    NbtCompound sec;
+    sec["Y"]      = NbtValue::makeByte(static_cast<int8_t>(secY));
+    sec["biomes"] = makeDefaultPlainsBiomesNbt();
+
+    NbtCompound blockStates;
+    if (!chunk32 || chunk32->nonAirCount == 0) {
+        std::vector<NbtValue> pal;
+        pal.push_back(makeMcBlockStateNbt(Block::Air, registry));
+        blockStates["palette"] = NbtValue::makeList(NbtTagType::Compound, std::move(pal));
+        sec["block_states"]    = NbtValue::makeCompound(std::move(blockStates));
+        return NbtValue::makeCompound(std::move(sec));
+    }
+
+    const int baseX = sx * 16;
+    const int baseY = sy * 16;
+    const int baseZ = sz * 16;
+
+    std::vector<uint32_t> idToPal(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
+    std::vector<BlockId>  paletteIds;
+    paletteIds.reserve(16);
+    std::array<uint32_t, 4096> indices{};
+
+    for (int ly = 0; ly < 16; ++ly) {
+        for (int lz = 0; lz < 16; ++lz) {
+            for (int lx = 0; lx < 16; ++lx) {
+                const BlockId bid = chunk32->get(baseX + lx, baseY + ly, baseZ + lz);
+                if (bid != Block::Air) outNonAirCount++;
+
+                uint32_t pIdx = (bid < idToPal.size()) ? idToPal[bid] : UINT32_MAX;
+                if (pIdx == UINT32_MAX) {
+                    pIdx = static_cast<uint32_t>(paletteIds.size());
+                    paletteIds.push_back(bid);
+                    if (bid < idToPal.size()) idToPal[bid] = pIdx;
+                }
+                const size_t mcIdx = static_cast<size_t>((ly << 8) | (lz << 4) | lx);
+                indices[mcIdx] = pIdx;
+            }
+        }
+    }
+
+    std::vector<NbtValue> palNbt;
+    palNbt.reserve(paletteIds.size());
+    for (BlockId bid : paletteIds) {
+        palNbt.push_back(makeMcBlockStateNbt(bid, registry));
+    }
+    blockStates["palette"] = NbtValue::makeList(NbtTagType::Compound, std::move(palNbt));
+
+    if (paletteIds.size() > 1u) {
+        int bits = 4;
+        while ((1ULL << bits) < paletteIds.size() && bits < 16) bits++;
+        blockStates["data"] = NbtValue::makeLongArray(packMc116LongArray(indices.data(), 4096u, bits));
+    }
+
+    sec["block_states"] = NbtValue::makeCompound(std::move(blockStates));
+    return NbtValue::makeCompound(std::move(sec));
+}
+
+// Voxel-level diff patcher: preserves every original MC blockstate verbatim (stairs orientation,
+// beds, chests, rails, unmapped blocks) wherever engine BlockId matches the original mapped BlockId!
+void patchMcSectionNbt(NbtValue&             sectionTag,
+                       const ChunkVoxelData& chunk32,
+                       int                   sx,
+                       int                   sy,
+                       int                   sz,
+                       const BlockRegistry&  registry,
+                       uint64_t&             outChangedVoxels) {
+    NbtCompound* secComp = sectionTag.asCompound();
+    if (!secComp) return;
+
+    // Decode original section palette & voxel indices (if present)
+    std::vector<NbtValue>      origPalette;
+    std::vector<BlockId>       origMappedId;
+    std::array<uint32_t, 4096> origIndices{};
+    bool                       hasOriginal = false;
+
+    if (const NbtValue* bs = sectionTag.find("block_states")) {
+        if (const NbtValue* palTag = bs->find("palette")) {
+            if (const NbtList* palList = palTag->asList(); palList && !palList->elements.empty()) {
+                origPalette = palList->elements;
+                origMappedId.resize(origPalette.size(), Block::Air);
+                for (size_t p = 0; p < origPalette.size(); ++p) {
+                    const std::string name = origPalette[p].getString("Name", "minecraft:air");
+                    origMappedId[p] = MinecraftAnvilCodec::mapMinecraftBlockState(
+                        name, origPalette[p].find("Properties"), registry, nullptr);
+                }
+
+                if (origPalette.size() == 1u) {
+                    origIndices.fill(0u);
+                    hasOriginal = true;
+                } else if (const NbtValue* dataTag = bs->find("data"); dataTag && dataTag->isLongArray()) {
+                    const auto* longs = dataTag->asLongArray();
+                    if (longs && !longs->empty()) {
+                        int bits = 4;
+                        while ((1ULL << bits) < origPalette.size() && bits < 16) bits++;
+                        const int      perLong = 64 / bits;
+                        const uint64_t mask    = (1ULL << bits) - 1ULL;
+                        for (int i = 0; i < 4096; ++i) {
+                            const size_t lIdx = static_cast<size_t>(i / perLong);
+                            if (lIdx >= longs->size()) break;
+                            const int shift = (i % perLong) * bits;
+                            const uint32_t pIdx = static_cast<uint32_t>(
+                                (static_cast<uint64_t>((*longs)[lIdx]) >> shift) & mask);
+                            origIndices[static_cast<size_t>(i)] = (pIdx < origPalette.size()) ? pIdx : 0u;
+                        }
+                        hasOriginal = true;
+                    }
+                }
+            }
+        }
+    }
+
+    const int baseX = sx * 16;
+    const int baseY = sy * 16;
+    const int baseZ = sz * 16;
+
+    std::vector<NbtValue>      newPalette;
+    std::vector<uint32_t>      origToNew(origPalette.size(), UINT32_MAX);
+    std::vector<uint32_t>      engineToNew(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
+    std::array<uint32_t, 4096> newIndices{};
+
+    for (int ly = 0; ly < 16; ++ly) {
+        for (int lz = 0; lz < 16; ++lz) {
+            for (int lx = 0; lx < 16; ++lx) {
+                const size_t  mcIdx  = static_cast<size_t>((ly << 8) | (lz << 4) | lx);
+                const BlockId newBid = chunk32.get(baseX + lx, baseY + ly, baseZ + lz);
+
+                if (hasOriginal) {
+                    const uint32_t oIdx = origIndices[mcIdx];
+                    if (newBid == origMappedId[oIdx]) {
+                        uint32_t dstIdx = origToNew[oIdx];
+                        if (dstIdx == UINT32_MAX) {
+                            dstIdx = static_cast<uint32_t>(newPalette.size());
+                            newPalette.push_back(origPalette[oIdx]);
+                            origToNew[oIdx] = dstIdx;
+                        }
+                        newIndices[mcIdx] = dstIdx;
+                        continue;
+                    }
+                }
+
+                outChangedVoxels++;
+                uint32_t dstIdx = (newBid < engineToNew.size()) ? engineToNew[newBid] : UINT32_MAX;
+                if (dstIdx == UINT32_MAX) {
+                    dstIdx = static_cast<uint32_t>(newPalette.size());
+                    newPalette.push_back(makeMcBlockStateNbt(newBid, registry));
+                    if (newBid < engineToNew.size()) engineToNew[newBid] = dstIdx;
+                }
+                newIndices[mcIdx] = dstIdx;
+            }
+        }
+    }
+
+    NbtCompound newBlockStates;
+    newBlockStates["palette"] = NbtValue::makeList(NbtTagType::Compound, newPalette);
+    if (newPalette.size() > 1u) {
+        int bits = 4;
+        while ((1ULL << bits) < newPalette.size() && bits < 16) bits++;
+        newBlockStates["data"] = NbtValue::makeLongArray(packMc116LongArray(newIndices.data(), 4096u, bits));
+    }
+
+    (*secComp)["block_states"] = NbtValue::makeCompound(std::move(newBlockStates));
+    if (secComp->find("biomes") == secComp->end()) {
+        (*secComp)["biomes"] = makeDefaultPlainsBiomesNbt();
+    }
+}
+
+void recomputeChunkHeightmapsFromSections(NbtCompound& chunkComp) {
+    std::array<uint32_t, 256> worldSurface{};
+    std::array<uint32_t, 256> motionBlocking{};
+
+    auto secIt = chunkComp.find("sections");
+    if (secIt != chunkComp.end() && secIt->second.isList()) {
+        for (const NbtValue& sec : secIt->second.asList()->elements) {
+            const int secY = static_cast<int>(sec.getByte("Y", -128));
+            if (secY < -4 || secY > 19) continue;
+
+            const NbtValue* bs = sec.find("block_states");
+            if (!bs) continue;
+            const NbtValue* palTag = bs->find("palette");
+            if (!palTag || !palTag->isList()) continue;
+            const auto& pal = palTag->asList()->elements;
+            if (pal.empty()) continue;
+
+            std::vector<uint8_t> isAir(pal.size(), 0);
+            std::vector<uint8_t> isBlocking(pal.size(), 1);
+            bool anyNonAir = false;
+            for (size_t p = 0; p < pal.size(); ++p) {
+                const std::string name = pal[p].getString("Name", "minecraft:air");
+                isAir[p]      = isAirBlockName(name) ? 1 : 0;
+                isBlocking[p] = isNonMotionBlockingName(name) ? 0 : 1;
+                if (!isAir[p]) anyNonAir = true;
+            }
+            if (!anyNonAir) continue;
+
+            const int baseWorldY = secY * 16;
+            if (pal.size() == 1u) {
+                const uint32_t hVal = static_cast<uint32_t>((baseWorldY + 15) + 65);
+                for (size_t col = 0; col < 256; ++col) {
+                    if (hVal > worldSurface[col]) worldSurface[col] = hVal;
+                    if (isBlocking[0] && hVal > motionBlocking[col]) motionBlocking[col] = hVal;
+                }
+                continue;
+            }
+
+            const NbtValue* dataTag = bs->find("data");
+            if (!dataTag || !dataTag->isLongArray()) continue;
+            const auto* longs = dataTag->asLongArray();
+            if (!longs || longs->empty()) continue;
+
+            int bits = 4;
+            while ((1ULL << bits) < pal.size() && bits < 16) bits++;
+            const int      perLong = 64 / bits;
+            const uint64_t mask    = (1ULL << bits) - 1ULL;
+
+            for (int i = 0; i < 4096; ++i) {
+                const size_t lIdx = static_cast<size_t>(i / perLong);
+                if (lIdx >= longs->size()) break;
+                const int      shift = (i % perLong) * bits;
+                const uint32_t pIdx  = static_cast<uint32_t>((static_cast<uint64_t>((*longs)[lIdx]) >> shift) & mask);
+                if (pIdx >= pal.size() || isAir[pIdx]) continue;
+
+                const int      lx   = i & 15;
+                const int      lz   = (i >> 4) & 15;
+                const int      ly   = (i >> 8) & 15;
+                const size_t   col  = static_cast<size_t>(lx + lz * 16);
+                const uint32_t hVal = static_cast<uint32_t>((baseWorldY + ly) + 65);
+                if (hVal > worldSurface[col]) worldSurface[col] = hVal;
+                if (isBlocking[pIdx] && hVal > motionBlocking[col]) motionBlocking[col] = hVal;
+            }
+        }
+    }
+
+    NbtCompound heightmaps;
+    heightmaps["WORLD_SURFACE"]   = NbtValue::makeLongArray(packMc116LongArray(worldSurface.data(), 256u, 9));
+    heightmaps["MOTION_BLOCKING"] = NbtValue::makeLongArray(packMc116LongArray(motionBlocking.data(), 256u, 9));
+    chunkComp["Heightmaps"]       = NbtValue::makeCompound(std::move(heightmaps));
+}
+
+NbtValue buildStandaloneChunkNbt(int                                           mcX,
+                                 int                                           mcZ,
+                                 const std::array<const ChunkVoxelData*, 12>&  layers,
+                                 int                                           sx,
+                                 int                                           sz,
+                                 const BlockRegistry&                          registry,
+                                 uint64_t&                                     outNonAirCount) {
+    NbtCompound chunk;
+    chunk["DataVersion"]    = NbtValue::makeInt(MinecraftAnvilCodec::MC_1_20_1_DATA_VERSION);
+    chunk["xPos"]           = NbtValue::makeInt(mcX);
+    chunk["zPos"]           = NbtValue::makeInt(mcZ);
+    chunk["yPos"]           = NbtValue::makeInt(-4);
+    chunk["Status"]         = NbtValue::makeString("minecraft:full");
+    chunk["LastUpdate"]     = NbtValue::makeLong(0);
+    chunk["InhabitedTime"]  = NbtValue::makeLong(0);
+    chunk["isLightOn"]      = NbtValue::makeByte(0); // Force MC 1.20.1 lighting engine to relight cleanly
+    chunk["block_entities"] = NbtValue::makeList(NbtTagType::Compound);
+    chunk["block_ticks"]    = NbtValue::makeList(NbtTagType::Compound);
+    chunk["fluid_ticks"]    = NbtValue::makeList(NbtTagType::Compound);
+
+    NbtCompound structures;
+    structures["starts"]     = NbtValue::makeCompound();
+    structures["references"] = NbtValue::makeCompound();
+    chunk["structures"]      = NbtValue::makeCompound(std::move(structures));
+
+    std::vector<NbtValue> sections;
+    sections.reserve(24);
+    for (int secY = -4; secY <= 19; ++secY) {
+        const int cy       = floorDiv(secY, 2);
+        const int layerIdx = cy - MinecraftAnvilCodec::ENGINE_MIN_CY;
+        const int sy       = floorMod(secY, 2);
+        const ChunkVoxelData* ch = (layerIdx >= 0 && layerIdx < 12)
+            ? layers[static_cast<size_t>(layerIdx)]
+            : nullptr;
+        sections.push_back(buildStandaloneSectionNbt(secY, ch, sx, sy, sz, registry, outNonAirCount));
+    }
+    chunk["sections"] = NbtValue::makeList(NbtTagType::Compound, std::move(sections));
+
+    recomputeChunkHeightmapsFromSections(chunk);
+    return NbtValue::makeCompound(std::move(chunk));
+}
+
+NbtValue buildStandaloneLevelDatNbt(const std::string& levelName, const WorldMetadata& meta) {
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    NbtCompound versionTag;
+    versionTag["Id"]       = NbtValue::makeInt(MinecraftAnvilCodec::MC_1_20_1_DATA_VERSION);
+    versionTag["Name"]     = NbtValue::makeString("1.20.1");
+    versionTag["Series"]   = NbtValue::makeString("main");
+    versionTag["Snapshot"] = NbtValue::makeByte(0);
+
+    NbtCompound biomeSource;
+    biomeSource["type"]   = NbtValue::makeString("minecraft:multi_noise");
+    biomeSource["preset"] = NbtValue::makeString("minecraft:overworld");
+
+    NbtCompound generator;
+    generator["type"]         = NbtValue::makeString("minecraft:noise");
+    generator["settings"]     = NbtValue::makeString("minecraft:overworld");
+    generator["biome_source"] = NbtValue::makeCompound(std::move(biomeSource));
+
+    NbtCompound overworld;
+    overworld["type"]      = NbtValue::makeString("minecraft:overworld");
+    overworld["generator"] = NbtValue::makeCompound(std::move(generator));
+
+    NbtCompound dimensions;
+    dimensions["minecraft:overworld"] = NbtValue::makeCompound(std::move(overworld));
+
+    NbtCompound wgs;
+    wgs["bonus_chest"]       = NbtValue::makeByte(0);
+    wgs["generate_features"] = NbtValue::makeByte(1);
+    wgs["seed"]              = NbtValue::makeLong(static_cast<int64_t>(meta.terrainParams.seed));
+    wgs["dimensions"]        = NbtValue::makeCompound(std::move(dimensions));
+
+    NbtCompound dataPacks;
+    std::vector<NbtValue> enabledPacks;
+    enabledPacks.push_back(NbtValue::makeString("vanilla"));
+    dataPacks["Enabled"]  = NbtValue::makeList(NbtTagType::String, std::move(enabledPacks));
+    dataPacks["Disabled"] = NbtValue::makeList(NbtTagType::String);
+
+    const glm::vec3 sp = meta.hasPlayerTransform ? meta.playerPos : meta.spawnPos;
+    const int32_t spawnX = static_cast<int32_t>(std::floor(sp.x));
+    const int32_t spawnY = std::clamp(static_cast<int32_t>(std::floor(sp.y)), -60, 310);
+    const int32_t spawnZ = static_cast<int32_t>(std::floor(sp.z));
+
+    NbtCompound data;
+    data["DataVersion"]      = NbtValue::makeInt(MinecraftAnvilCodec::MC_1_20_1_DATA_VERSION);
+    data["Version"]          = NbtValue::makeCompound(std::move(versionTag));
+    data["version"]          = NbtValue::makeInt(MinecraftAnvilCodec::MC_ANVIL_VERSION);
+    data["LevelName"]        = NbtValue::makeString(levelName);
+    data["GameType"]         = NbtValue::makeInt(1); // Creative mode for immediate inspection
+    data["allowCommands"]    = NbtValue::makeByte(1);
+    data["Difficulty"]       = NbtValue::makeByte(2);
+    data["DifficultyLocked"] = NbtValue::makeByte(0);
+    data["hardcore"]         = NbtValue::makeByte(0);
+    data["initialized"]      = NbtValue::makeByte(1);
+    data["Time"]             = NbtValue::makeLong(6000);
+    data["DayTime"]          = NbtValue::makeLong(6000);
+    data["LastPlayed"]       = NbtValue::makeLong(nowMs);
+    data["SpawnX"]           = NbtValue::makeInt(spawnX);
+    data["SpawnY"]           = NbtValue::makeInt(spawnY);
+    data["SpawnZ"]           = NbtValue::makeInt(spawnZ);
+    data["SpawnAngle"]       = NbtValue::makeFloat(0.0f);
+    data["raining"]          = NbtValue::makeByte(0);
+    data["thundering"]       = NbtValue::makeByte(0);
+    data["clearWeatherTime"] = NbtValue::makeInt(0);
+    data["rainTime"]         = NbtValue::makeInt(120000);
+    data["thunderTime"]      = NbtValue::makeInt(120000);
+    data["WorldGenSettings"] = NbtValue::makeCompound(std::move(wgs));
+    data["DataPacks"]        = NbtValue::makeCompound(std::move(dataPacks));
+
+    NbtCompound root;
+    root["Data"] = NbtValue::makeCompound(std::move(data));
+    return NbtValue::makeCompound(std::move(root));
+}
+
+struct McaColumnBlob {
+    uint8_t              compType  = 2;
+    uint32_t             timestamp = 0;
+    std::vector<uint8_t> payload; // compressed bytes (empty => column absent)
+};
+
+void extractRawMcaColumns(const std::vector<uint8_t>& raw, std::array<McaColumnBlob, 1024>& outCols) {
+    for (auto& c : outCols) c = {};
+    if (raw.size() < MCA_HEADER_BYTES) return;
+
+    for (size_t i = 0; i < 1024u; ++i) {
+        const uint32_t loc = readBE32(raw.data() + i * 4u);
+        const uint32_t ts  = readBE32(raw.data() + 4096u + i * 4u);
+        const uint32_t sectorOffset = loc >> 8;
+        const uint32_t sectorCount  = loc & 0xFFu;
+        if (sectorOffset < 2u || sectorCount == 0u) continue;
+
+        const size_t byteOff = static_cast<size_t>(sectorOffset) * MCA_SECTOR_BYTES;
+        if (byteOff + 5u > raw.size()) continue;
+        const uint32_t length = readBE32(raw.data() + byteOff);
+        if (length < 2u || byteOff + 4u + static_cast<size_t>(length) > raw.size()) continue;
+
+        outCols[i].compType  = raw[byteOff + 4u];
+        outCols[i].timestamp = ts;
+        outCols[i].payload.assign(raw.data() + byteOff + 5u,
+                                  raw.data() + byteOff + 4u + static_cast<size_t>(length));
+    }
+}
+
+bool writeMcaRegionFile(const std::filesystem::path&          mcaPath,
+                        const std::array<McaColumnBlob, 1024>& cols) {
+    std::error_code ec;
+    if (mcaPath.has_parent_path()) {
+        std::filesystem::create_directories(mcaPath.parent_path(), ec);
+    }
+
+    std::array<uint8_t, MCA_HEADER_BYTES> header{};
+    std::vector<uint8_t> body;
+    body.reserve(1024u * 1024u);
+
+    uint32_t nextSector = 2u; // Sectors 0 and 1 are the 8192-byte header
+    for (size_t i = 0; i < 1024u; ++i) {
+        const auto& col = cols[i];
+        if (col.payload.empty()) continue;
+
+        const uint32_t lengthField = static_cast<uint32_t>(col.payload.size() + 1u);
+        const size_t   totalBytes  = 4u + static_cast<size_t>(lengthField);
+        const uint32_t sectorCount = static_cast<uint32_t>((totalBytes + MCA_SECTOR_BYTES - 1u) / MCA_SECTOR_BYTES);
+        if (sectorCount == 0u || sectorCount > 255u || nextSector > 0xFFFFFFu) {
+            log::warn("writeMcaRegionFile: column %zu exceeds .mca sector limits; skipping", i);
+            continue;
+        }
+
+        const uint32_t loc = (nextSector << 8) | (sectorCount & 0xFFu);
+        writeBE32(header.data() + i * 4u, loc);
+        writeBE32(header.data() + 4096u + i * 4u, col.timestamp);
+
+        const size_t start = body.size();
+        body.resize(start + static_cast<size_t>(sectorCount) * MCA_SECTOR_BYTES, 0);
+        writeBE32(body.data() + start, lengthField);
+        body[start + 4u] = col.compType;
+        std::memcpy(body.data() + start + 5u, col.payload.data(), col.payload.size());
+
+        nextSector += sectorCount;
+    }
+
+    const std::filesystem::path tmpPath = mcaPath.parent_path() / (mcaPath.filename().wstring() + L".tmp");
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            log::error("writeMcaRegionFile: failed to open %s", pathToUtf8(tmpPath).c_str());
+            return false;
+        }
+        out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+        if (!body.empty()) {
+            out.write(reinterpret_cast<const char*>(body.data()), static_cast<std::streamsize>(body.size()));
+        }
+        out.flush();
+        if (!out.good()) return false;
+    }
+
+    std::filesystem::rename(tmpPath, mcaPath, ec);
+    if (ec) {
+        std::error_code rmEc;
+        std::filesystem::remove(mcaPath, rmEc);
+        ec.clear();
+        std::filesystem::rename(tmpPath, mcaPath, ec);
+        if (ec) {
+            log::error("writeMcaRegionFile: failed to rename %s: %s",
+                       pathToUtf8(mcaPath).c_str(), ec.message().c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+bool pathsReferToSameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec1, ec2;
+    const auto ca = std::filesystem::weakly_canonical(a, ec1);
+    const auto cb = std::filesystem::weakly_canonical(b, ec2);
+    if (!ec1 && !ec2) {
+        return ca == cb;
+    }
+    return a == b;
+}
+
+} // namespace
+
+bool MinecraftAnvilCodec::exportStandaloneSave(const std::vector<ChunkCoord>& chunkCoords,
+                                               const ChunkLookupFn&           readChunk,
+                                               const BlockRegistry&           registry,
+                                               const WorldMetadata&           meta,
+                                               const std::string&             exportLevelName,
+                                               const std::filesystem::path&   dstMcSaveDir,
+                                               ImportExportStats&             outStats) {
+    using Clock = std::chrono::steady_clock;
+    const auto tStart = Clock::now();
+    outStats = {};
+
+    if (!meta.sourceArchiveDir.empty() && pathsReferToSameDirectory(meta.sourceArchiveDir, dstMcSaveDir)) {
+        log::error("exportStandaloneSave: refusing to overwrite original source archive directory!");
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path regionDir = dstMcSaveDir / "region";
+    std::filesystem::create_directories(regionDir, ec);
+    if (ec) {
+        log::error("exportStandaloneSave: failed to create %s: %s",
+                   pathToUtf8(regionDir).c_str(), ec.message().c_str());
+        return false;
+    }
+
+    // Group engine ChunkCoords by region (rx, rz) -> horizontal column (cx, cz) -> vertical cy list
+    struct ColKey {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        bool operator==(const ColKey& o) const noexcept { return cx == o.cx && cz == o.cz; }
+    };
+    struct ColKeyHash {
+        size_t operator()(const ColKey& k) const noexcept {
+            return (static_cast<size_t>(static_cast<uint32_t>(k.cx)) << 32) ^
+                    static_cast<size_t>(static_cast<uint32_t>(k.cz));
+        }
+    };
+
+    std::unordered_map<RegionKey,
+                       std::unordered_map<ColKey, std::vector<int32_t>, ColKeyHash>,
+                       RegionKeyHash> regionMap;
+
+    for (const ChunkCoord& c : chunkCoords) {
+        if (c.y < ENGINE_MIN_CY || c.y > ENGINE_MAX_CY) continue;
+        const RegionKey rKey{ floorDiv(c.x, 16), floorDiv(c.z, 16) };
+        const ColKey    cKey{ c.x, c.z };
+        regionMap[rKey][cKey].push_back(c.y);
+    }
+
+    const uint32_t nowSec = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+
+    uint32_t mcColumnsExported = 0;
+    uint64_t totalNonAirBlocks = 0;
+
+    for (const auto& [rKey, colMap] : regionMap) {
+        std::array<McaColumnBlob, 1024> mcaCols{};
+        bool anyWrittenInRegion = false;
+
+        for (const auto& [cKey, cyList] : colMap) {
+            std::array<std::unique_ptr<ChunkVoxelData>, 12> loadedLayers;
+            std::array<const ChunkVoxelData*, 12>           layerPtrs{};
+            bool anyLayerNonEmpty = false;
+
+            for (int32_t cy : cyList) {
+                const int li = cy - ENGINE_MIN_CY;
+                if (li < 0 || li >= 12 || loadedLayers[static_cast<size_t>(li)]) continue;
+                auto ch = std::make_unique<ChunkVoxelData>();
+                if (readChunk(ChunkCoord{ cKey.cx, cy, cKey.cz }, *ch) && ch->nonAirCount > 0) {
+                    layerPtrs[static_cast<size_t>(li)]    = ch.get();
+                    loadedLayers[static_cast<size_t>(li)] = std::move(ch);
+                    anyLayerNonEmpty                      = true;
+                }
+            }
+            if (!anyLayerNonEmpty) continue;
+
+            const int localBaseX = floorMod(cKey.cx, 16) * 2;
+            const int localBaseZ = floorMod(cKey.cz, 16) * 2;
+
+            for (int sz = 0; sz < 2; ++sz) {
+                for (int sx = 0; sx < 2; ++sx) {
+                    const int mcX = cKey.cx * 2 + sx;
+                    const int mcZ = cKey.cz * 2 + sz;
+                    uint64_t colBlocks = 0;
+                    NbtValue chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, layerPtrs, sx, sz, registry, colBlocks);
+
+                    std::vector<uint8_t> rawNbt;
+                    std::vector<uint8_t> compressed;
+                    if (!writeNbt(chunkNbt, rawNbt, "") ||
+                        !zlibCompress(rawNbt.data(), rawNbt.size(), compressed, 6)) {
+                        continue;
+                    }
+
+                    const size_t idx = static_cast<size_t>((localBaseX + sx) + (localBaseZ + sz) * 32);
+                    mcaCols[idx].compType  = 2;
+                    mcaCols[idx].timestamp = nowSec;
+                    mcaCols[idx].payload   = std::move(compressed);
+                    mcColumnsExported++;
+                    totalNonAirBlocks += colBlocks;
+                    anyWrittenInRegion = true;
+                }
+            }
+        }
+
+        if (anyWrittenInRegion) {
+            const std::filesystem::path mcaPath =
+                regionDir / ("r." + std::to_string(rKey.rx) + "." + std::to_string(rKey.rz) + ".mca");
+            if (!writeMcaRegionFile(mcaPath, mcaCols)) {
+                return false;
+            }
+        }
+    }
+
+    const NbtValue levelDat = buildStandaloneLevelDatNbt(exportLevelName, meta);
+    if (!saveNbtFileGzip(dstMcSaveDir / "level.dat", levelDat, "")) {
+        log::error("exportStandaloneSave: failed to write level.dat");
+        return false;
+    }
+
+    outStats.chunksProcessed = mcColumnsExported;
+    outStats.blocksMapped    = totalNonAirBlocks;
+    outStats.elapsedMs       = std::chrono::duration<float, std::milli>(Clock::now() - tStart).count();
+
+    log::info("Standalone MC 1.20.1 export complete in %.1f ms -> %s (%u MC columns across %zu region(s), %llu blocks)",
+              outStats.elapsedMs,
+              pathToUtf8(dstMcSaveDir).c_str(),
+              mcColumnsExported,
+              regionMap.size(),
+              static_cast<unsigned long long>(totalNonAirBlocks));
+    return true;
+}
+
+bool MinecraftAnvilCodec::exportPatchSave(const std::filesystem::path&   srcMcSaveDir,
+                                          const std::filesystem::path&   dstMcSaveDir,
+                                          const std::vector<ChunkCoord>& editedChunks,
+                                          const ChunkLookupFn&           readChunk,
+                                          const BlockRegistry&           registry,
+                                          const std::string&             exportLevelName,
+                                          ImportExportStats&             outStats) {
+    using Clock = std::chrono::steady_clock;
+    const auto tStart = Clock::now();
+    outStats = {};
+
+    if (pathsReferToSameDirectory(srcMcSaveDir, dstMcSaveDir)) {
+        log::error("exportPatchSave: refusing to overwrite source MC save directory in place!");
+        return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(srcMcSaveDir, ec) ||
+        !std::filesystem::is_regular_file(srcMcSaveDir / "level.dat", ec)) {
+        log::error("exportPatchSave: invalid source MC save directory: %s",
+                   pathToUtf8(srcMcSaveDir).c_str());
+        return false;
+    }
+
+    // 1. Non-destructive full copy of source MC save -> dstMcSaveDir (skipping session.lock)
+    if (std::filesystem::exists(dstMcSaveDir, ec)) {
+        std::filesystem::remove_all(dstMcSaveDir, ec);
+    }
+    std::filesystem::create_directories(dstMcSaveDir, ec);
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(srcMcSaveDir, ec)) {
+        const auto rel = std::filesystem::relative(entry.path(), srcMcSaveDir, ec);
+        if (ec) continue;
+        if (rel.filename() == "session.lock") continue;
+
+        const auto dst = dstMcSaveDir / rel;
+        if (entry.is_directory(ec)) {
+            std::filesystem::create_directories(dst, ec);
+        } else if (entry.is_regular_file(ec)) {
+            std::filesystem::create_directories(dst.parent_path(), ec);
+            std::filesystem::copy_file(entry.path(), dst,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
+    }
+
+    // 2. Update LevelName & LastPlayed inside copied level.dat while preserving all other fields
+    {
+        NbtValue levelRoot;
+        std::string rootName;
+        if (loadNbtFile(dstMcSaveDir / "level.dat", levelRoot, &rootName)) {
+            if (NbtValue* dataTag = levelRoot.find("Data"); dataTag && dataTag->isCompound()) {
+                auto* dataComp = dataTag->asCompound();
+                (*dataComp)["LevelName"]  = NbtValue::makeString(exportLevelName);
+                const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                (*dataComp)["LastPlayed"] = NbtValue::makeLong(nowMs);
+                saveNbtFileGzip(dstMcSaveDir / "level.dat", levelRoot, rootName);
+            }
+        }
+    }
+
+    // 3. Group edited 32^3 chunks by region (rx, rz) -> (cx, cz) -> set of edited cy layers
+    struct ColKey {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        bool operator==(const ColKey& o) const noexcept { return cx == o.cx && cz == o.cz; }
+    };
+    struct ColKeyHash {
+        size_t operator()(const ColKey& k) const noexcept {
+            return (static_cast<size_t>(static_cast<uint32_t>(k.cx)) << 32) ^
+                    static_cast<size_t>(static_cast<uint32_t>(k.cz));
+        }
+    };
+
+    std::unordered_map<RegionKey,
+                       std::unordered_map<ColKey, std::vector<int32_t>, ColKeyHash>,
+                       RegionKeyHash> regionMap;
+    for (const ChunkCoord& c : editedChunks) {
+        if (c.y < ENGINE_MIN_CY || c.y > ENGINE_MAX_CY) continue;
+        regionMap[RegionKey{ floorDiv(c.x, 16), floorDiv(c.z, 16) }][ColKey{ c.x, c.z }].push_back(c.y);
+    }
+
+    const uint32_t nowSec = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::filesystem::path regionDir = dstMcSaveDir / "region";
+
+    uint32_t mcColumnsPatched = 0;
+    uint64_t voxelsChanged    = 0;
+
+    for (const auto& [rKey, colMap] : regionMap) {
+        const std::filesystem::path mcaPath =
+            regionDir / ("r." + std::to_string(rKey.rx) + "." + std::to_string(rKey.rz) + ".mca");
+
+        std::array<McaColumnBlob, 1024> mcaCols{};
+        std::vector<uint8_t> existingRaw;
+        if (readFileBytes(mcaPath, existingRaw)) {
+            extractRawMcaColumns(existingRaw, mcaCols);
+        }
+
+        for (const auto& [cKey, cyList] : colMap) {
+            std::array<std::unique_ptr<ChunkVoxelData>, 12> editedLayers;
+            for (int32_t cy : cyList) {
+                const int li = cy - ENGINE_MIN_CY;
+                if (li < 0 || li >= 12 || editedLayers[static_cast<size_t>(li)]) continue;
+                auto ch = std::make_unique<ChunkVoxelData>();
+                if (readChunk(ChunkCoord{ cKey.cx, cy, cKey.cz }, *ch)) {
+                    editedLayers[static_cast<size_t>(li)] = std::move(ch);
+                }
+            }
+
+            const int localBaseX = floorMod(cKey.cx, 16) * 2;
+            const int localBaseZ = floorMod(cKey.cz, 16) * 2;
+
+            for (int sz = 0; sz < 2; ++sz) {
+                for (int sx = 0; sx < 2; ++sx) {
+                    const int    mcX = cKey.cx * 2 + sx;
+                    const int    mcZ = cKey.cz * 2 + sz;
+                    const size_t idx = static_cast<size_t>((localBaseX + sx) + (localBaseZ + sz) * 32);
+
+                    // Decompress existing MC column NBT if present, else build a new column
+                    NbtValue chunkNbt;
+                    bool     hadExisting = false;
+                    if (!mcaCols[idx].payload.empty()) {
+                        std::vector<uint8_t> uncompressed;
+                        bool okDecomp = false;
+                        if (mcaCols[idx].compType == 1) {
+                            okDecomp = gzipDecompress(mcaCols[idx].payload.data(), mcaCols[idx].payload.size(), uncompressed);
+                        } else if (mcaCols[idx].compType == 2) {
+                            okDecomp = zlibDecompress(mcaCols[idx].payload.data(), mcaCols[idx].payload.size(), uncompressed);
+                        } else if (mcaCols[idx].compType == 3) {
+                            uncompressed = mcaCols[idx].payload;
+                            okDecomp = true;
+                        }
+                        if (okDecomp && parseNbt(uncompressed.data(), uncompressed.size(), chunkNbt) && chunkNbt.isCompound()) {
+                            hadExisting = true;
+                        }
+                    }
+
+                    if (!hadExisting) {
+                        std::array<const ChunkVoxelData*, 12> ptrs{};
+                        for (size_t i = 0; i < 12; ++i) ptrs[i] = editedLayers[i].get();
+                        uint64_t newBlocks = 0;
+                        chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, ptrs, sx, sz, registry, newBlocks);
+                        voxelsChanged += newBlocks;
+                    } else {
+                        NbtCompound* chunkComp = chunkNbt.asCompound();
+                        (*chunkComp)["isLightOn"] = NbtValue::makeByte(0); // Recompute MC lighting around edits
+
+                        NbtValue* sectionsTag = chunkNbt.find("sections");
+                        if (!sectionsTag || !sectionsTag->isList()) {
+                            (*chunkComp)["sections"] = NbtValue::makeList(NbtTagType::Compound);
+                            sectionsTag = chunkNbt.find("sections");
+                        }
+                        NbtList* secList = sectionsTag->asList();
+
+                        for (int li = 0; li < 12; ++li) {
+                            const ChunkVoxelData* ch = editedLayers[static_cast<size_t>(li)].get();
+                            if (!ch) continue;
+                            const int cy = ENGINE_MIN_CY + li;
+
+                            for (int sy = 0; sy < 2; ++sy) {
+                                const int targetSecY = cy * 2 + sy;
+                                NbtValue* existingSec = nullptr;
+                                for (NbtValue& sec : secList->elements) {
+                                    if (static_cast<int>(sec.getByte("Y", -128)) == targetSecY) {
+                                        existingSec = &sec;
+                                        break;
+                                    }
+                                }
+                                if (existingSec) {
+                                    patchMcSectionNbt(*existingSec, *ch, sx, sy, sz, registry, voxelsChanged);
+                                } else {
+                                    uint64_t addedBlocks = 0;
+                                    secList->elements.push_back(
+                                        buildStandaloneSectionNbt(targetSecY, ch, sx, sy, sz, registry, addedBlocks));
+                                    voxelsChanged += addedBlocks;
+                                }
+                            }
+                        }
+
+                        recomputeChunkHeightmapsFromSections(*chunkComp);
+                    }
+
+                    std::vector<uint8_t> rawNbt;
+                    std::vector<uint8_t> compressed;
+                    if (!writeNbt(chunkNbt, rawNbt, "") ||
+                        !zlibCompress(rawNbt.data(), rawNbt.size(), compressed, 6)) {
+                        continue;
+                    }
+
+                    mcaCols[idx].compType  = 2;
+                    mcaCols[idx].timestamp = nowSec;
+                    mcaCols[idx].payload   = std::move(compressed);
+                    mcColumnsPatched++;
+                }
+            }
+        }
+
+        if (!writeMcaRegionFile(mcaPath, mcaCols)) {
+            return false;
+        }
+    }
+
+    outStats.chunksProcessed = mcColumnsPatched;
+    outStats.blocksMapped    = voxelsChanged;
+    outStats.elapsedMs       = std::chrono::duration<float, std::milli>(Clock::now() - tStart).count();
+
+    log::info("Non-destructive Patch MC 1.20.1 export complete in %.1f ms -> %s (%u MC columns patched, %llu voxel edits applied)",
+              outStats.elapsedMs,
+              pathToUtf8(dstMcSaveDir).c_str(),
+              mcColumnsPatched,
+              static_cast<unsigned long long>(voxelsChanged));
+    return true;
+}
+
 } // namespace voxel

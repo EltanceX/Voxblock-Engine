@@ -4,6 +4,7 @@
 #include "voxel/chunk.h"
 
 #include <algorithm>
+#include <fstream>
 
 namespace voxel {
 
@@ -157,6 +158,58 @@ void WorldPersistence::flushAllSync() {
         m_codec->flush();
     }
     m_lastSaveTime = std::chrono::steady_clock::now();
+}
+
+std::vector<ChunkCoord> WorldPersistence::listStoredChunks() {
+    if (!m_isOpen.load(std::memory_order_acquire) || !m_codec) {
+        return {};
+    }
+    flushAllSync();
+    return m_codec->listStoredChunks();
+}
+
+std::vector<ChunkCoord> WorldPersistence::loadEditedChunkList(const std::filesystem::path& worldDir) {
+    std::vector<ChunkCoord> out;
+    std::ifstream in(worldDir / "edited_chunks.txt", std::ios::binary);
+    if (!in.is_open()) return out;
+
+    int cx = 0, cy = 0, cz = 0;
+    while (in >> cx >> cy >> cz) {
+        out.emplace_back(cx, cy, cz);
+    }
+    return out;
+}
+
+bool WorldPersistence::saveEditedChunkList(const std::filesystem::path&                        worldDir,
+                                           const std::unordered_set<ChunkCoord, ChunkCoordHash>& edited) {
+    if (worldDir.empty()) return false;
+    const std::filesystem::path dst = worldDir / "edited_chunks.txt";
+    std::error_code ec;
+    if (edited.empty()) {
+        std::filesystem::remove(dst, ec);
+        return true;
+    }
+
+    const std::filesystem::path tmp = worldDir / "edited_chunks.txt.tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) return false;
+        for (const auto& c : edited) {
+            out << c.x << ' ' << c.y << ' ' << c.z << '\n';
+        }
+        out.flush();
+        if (!out.good()) return false;
+    }
+
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        std::error_code rmEc;
+        std::filesystem::remove(dst, rmEc);
+        ec.clear();
+        std::filesystem::rename(tmp, dst, ec);
+        return !ec;
+    }
+    return true;
 }
 
 void WorldPersistence::ioThreadMain() {

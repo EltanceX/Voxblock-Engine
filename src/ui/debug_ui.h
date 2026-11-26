@@ -67,27 +67,37 @@ struct DebugUiContext {
     const WorldCodecRegistry*             codecRegistry      = nullptr;
     const std::vector<SavedWorldEntry>*   savedWorlds        = nullptr;
     const std::vector<MinecraftSaveInfo>* mcSaves            = nullptr;
+    std::string                           mcSavesRootUtf8;
     bool                                  hasImportReport    = false;
     std::string                           lastImportWorldName;
     const ImportExportStats*              lastImportStats    = nullptr;
+    bool                                  hasExportReport    = false;
+    bool                                  lastExportWasPatch = false;
+    std::string                           lastExportPathUtf8;
+    const ImportExportStats*              lastExportStats    = nullptr;
+    bool                                  canPatchExport     = false;
+    uint32_t                              editedChunksCount  = 0;
 };
 
 struct DebugUiActions {
-    bool                  regenerateTerrain = false;
-    bool                  rebuildAllMeshes  = false;
-    bool                  loadDemoChunk     = false;
-    bool                  resetCameraSpawn  = false;
-    bool                  saveWorldNow      = false;
-    bool                  refreshSavesList  = false;
-    bool                  createNewWorld    = false;
+    bool                  regenerateTerrain  = false;
+    bool                  rebuildAllMeshes   = false;
+    bool                  loadDemoChunk      = false;
+    bool                  resetCameraSpawn   = false;
+    bool                  saveWorldNow       = false;
+    bool                  refreshSavesList   = false;
+    bool                  createNewWorld     = false;
     std::string           newWorldName;
-    bool                  openSavedWorld    = false;
+    bool                  openSavedWorld     = false;
     std::filesystem::path openWorldDir;
-    bool                  scanMcSaves       = false;
+    bool                  scanMcSaves        = false;
     std::string           mcSavesRootUtf8;
-    bool                  importMcSave      = false;
-    bool                  openMcSaveDirect  = false;
+    bool                  importMcSave       = false;
+    bool                  openMcSaveDirect   = false;
     std::filesystem::path targetMcSaveDir;
+    bool                  exportMcStandalone = false;
+    bool                  exportMcPatch      = false;
+    std::string           exportMcName;
 };
 
 class DebugUi {
@@ -136,6 +146,7 @@ private:
     char             m_blockFilter[64]{};
     char             m_newWorldName[64]  = "my_world";
     char             m_mcSavesDir[320]{};
+    char             m_exportMcName[64]  = "VoxelEngine_Export";
 
     std::array<float, FRAME_HISTORY_SIZE> m_frameTimesMs{};
     size_t                                m_historyOffset = 0;

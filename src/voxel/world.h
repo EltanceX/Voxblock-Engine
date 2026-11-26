@@ -14,6 +14,8 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace voxel {
@@ -89,6 +91,14 @@ public:
     // Cancels pending worker tasks and waits until active workers finish (safe before closing/switching saves).
     void waitForWorkersIdle();
 
+    // Snapshots all currently loaded non-empty chunk voxel data (for M9 standalone export).
+    std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkVoxelData>>> snapshotLoadedChunks() const;
+
+    // Tracks all ChunkCoords modified via setBlock() since world open (for M9 non-destructive patch export).
+    const std::unordered_set<ChunkCoord, ChunkCoordHash>& editedChunks() const noexcept { return m_editedChunks; }
+    void setEditedChunks(std::vector<ChunkCoord> coords);
+    void clearEditedChunks() { m_editedChunks.clear(); }
+
     void resetTerrain(const TerrainParams& params);
     void rebuildAllMeshes();
     void loadDemoChunk();
@@ -143,6 +153,7 @@ private:
     PriorityThreadPool                      m_threadPool;
 
     std::unordered_map<ChunkCoord, ChunkSlot, ChunkCoordHash> m_slots;
+    std::unordered_set<ChunkCoord, ChunkCoordHash>            m_editedChunks;
 
     std::mutex                   m_genDoneMutex;
     std::vector<CompletedGenJob> m_genDoneQueue;
