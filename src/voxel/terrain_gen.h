@@ -24,8 +24,8 @@ enum class BiomeType : uint8_t {
 struct TerrainParams {
     int   seed            = 1337;
     int   seaLevel        = 62;
-    int   minChunkY       = 0;
-    int   maxChunkY       = 5;     // World height y in [0, 191]
+    int   minChunkY       = -2;    // World height y in [-64, 319] (12 layers x 32 = 384 blocks, MC 1.18+ Overworld)
+    int   maxChunkY       = 9;
     float heightScale     = 1.0f;
     float continentalFreq = 0.0028f;
     float detailFreq      = 0.0095f;
@@ -33,6 +33,7 @@ struct TerrainParams {
     float caveThreshold   = 0.075f;
     bool  enableTrees     = true;
     float treeDensity     = 0.022f;
+    bool  enableFlora     = true;
 };
 
 struct ColumnSample {
@@ -57,7 +58,10 @@ public:
 private:
     bool isCaveCarved(int wx, int wy, int wz) const;
     void stampTreesForChunk(const ChunkCoord&   coord,
-                            const ColumnSample* columnGrid, // 32x32 row-major [z * 32 + x]
+                            const ColumnSample* columnGrid,
+                            ChunkVoxelData&     outChunk) const;
+    void stampFloraForChunk(const ChunkCoord&   coord,
+                            const ColumnSample* columnGrid,
                             ChunkVoxelData&     outChunk) const;
 
     TerrainParams m_params{};

@@ -31,17 +31,15 @@ inline float hashToUnitFloat(uint32_t h) noexcept {
     return static_cast<float>(h & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
 }
 
-// Smoothstep piecewise height curve mapping continentalness [-1, 1] -> elevation offset relative to seaLevel
 float shapeContinentalElevation(float c) noexcept {
-    // Control points: (-1.0 -> -26), (-0.30 -> -14), (-0.08 -> +1), (0.28 -> +14), (0.62 -> +40), (1.0 -> +78)
     struct Knot { float x; float y; };
     constexpr Knot KNOTS[] = {
         { -1.00f, -26.0f },
         { -0.30f, -14.0f },
         { -0.08f,   1.0f },
         {  0.28f,  14.0f },
-        {  0.62f,  42.0f },
-        {  1.00f,  78.0f }
+        {  0.62f,  46.0f },
+        {  1.00f,  92.0f }
     };
 
     if (c <= KNOTS[0].x) return KNOTS[0].y;
@@ -125,15 +123,14 @@ ColumnSample TerrainGenerator::sampleColumn(int worldX, int worldZ) const {
     const float temp   = m_tempNoise.GetNoise(fx, fz);
     const float moist  = m_moistureNoise.GetNoise(fx, fz);
 
-    // Base elevation from continental spline + detail + highland mountain ridges
     float elev = shapeContinentalElevation(cont);
     const float mountainWeight = std::clamp((cont - 0.20f) / 0.55f, 0.0f, 1.0f);
-    elev += detail * (6.5f + 10.0f * mountainWeight);
-    elev += std::max(0.0f, ridge) * 24.0f * mountainWeight * mountainWeight;
+    elev += detail * (6.5f + 10.5f * mountainWeight);
+    elev += std::max(0.0f, ridge) * 28.0f * mountainWeight * mountainWeight;
     elev *= m_params.heightScale;
 
-    const int worldMaxY = (m_params.maxChunkY + 1) * CHUNK_SIZE - 8;
-    const int worldMinY = m_params.minChunkY * CHUNK_SIZE + 4;
+    const int worldMaxY = (m_params.maxChunkY + 1) * CHUNK_SIZE - 16;
+    const int worldMinY = m_params.minChunkY * CHUNK_SIZE + 12;
     const int surfaceY  = std::clamp(m_params.seaLevel + static_cast<int>(std::round(elev)),
                                      worldMinY, worldMaxY);
 
@@ -142,7 +139,7 @@ ColumnSample TerrainGenerator::sampleColumn(int worldX, int worldZ) const {
         biome = BiomeType::Ocean;
     } else if (surfaceY <= m_params.seaLevel + 2) {
         biome = BiomeType::Beach;
-    } else if (temp < -0.28f || surfaceY >= m_params.seaLevel + 46) {
+    } else if (temp < -0.28f || surfaceY >= m_params.seaLevel + 48) {
         biome = BiomeType::Snowy;
     } else if (temp > 0.30f && moist < 0.05f) {
         biome = BiomeType::Desert;
@@ -156,7 +153,6 @@ ColumnSample TerrainGenerator::sampleColumn(int worldX, int worldZ) const {
 }
 
 bool TerrainGenerator::isCaveCarved(int wx, int wy, int wz) const {
-    // Stretch Y slightly so caves form flatter, more walkable horizontal tunnels
     const float fx = static_cast<float>(wx);
     const float fy = static_cast<float>(wy) * 1.45f;
     const float fz = static_cast<float>(wz);
@@ -169,12 +165,12 @@ bool TerrainGenerator::isCaveCarved(int wx, int wy, int wz) const {
 void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& outChunk) const {
     outChunk.clear();
 
-    const int baseX    = coord.x * CHUNK_SIZE;
-    const int baseY    = coord.y * CHUNK_SIZE;
-    const int baseZ    = coord.z * CHUNK_SIZE;
-    const int chunkTop = baseY + CHUNK_SIZE - 1;
+    const int baseX     = coord.x * CHUNK_SIZE;
+    const int baseY     = coord.y * CHUNK_SIZE;
+    const int baseZ     = coord.z * CHUNK_SIZE;
+    const int chunkTop  = baseY + CHUNK_SIZE - 1;
+    const int worldBotY = m_params.minChunkY * CHUNK_SIZE;
 
-    // 1. Sample 32x32 column heightmap & biomes once per chunk
     std::array<ColumnSample, CHUNK_AREA> columns{};
     int maxColumnTop = baseY - 1;
 
@@ -190,12 +186,11 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
         }
     }
 
-    // Fast path: chunk is strictly above all terrain, water, and possible tree canopies (+10 blocks)
-    if (baseY > maxColumnTop + 10) {
+    // Fast path: chunk strictly above terrain, water, and tallest spruce tree (+12 blocks)
+    if (baseY > maxColumnTop + 12) {
         return;
     }
 
-    // 2. Fill terrain strata & water
     for (int z = 0; z < CHUNK_SIZE; ++z) {
         const int wz = baseZ + z;
         for (int x = 0; x < CHUNK_SIZE; ++x) {
@@ -208,18 +203,21 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
                 const int ly = wy - baseY;
                 BlockId id = Block::Air;
 
-                if (wy == 0) {
+                if (wy == worldBotY) {
                     id = Block::Bedrock;
-                } else if (wy <= 3 && (hash3D(wx, wy, wz, m_params.seed + 7) % static_cast<uint32_t>(wy + 1)) == 0u) {
+                } else if (wy <= worldBotY + 4 &&
+                           (hash3D(wx, wy, wz, m_params.seed + 7) % static_cast<uint32_t>(wy - worldBotY + 1)) == 0u) {
                     id = Block::Bedrock;
                 } else if (wy > col.surfaceY) {
-                    // Above ground but <= seaLevel
                     id = Block::Water;
                 } else {
-                    // Carve 3D spaghetti caves underground (avoid breaching seabed directly under water)
                     const bool nearOceanFloor = (col.surfaceY <= m_params.seaLevel + 2) && (wy >= col.surfaceY - 4);
-                    if (m_params.enableCaves && !nearOceanFloor && wy >= 6 && wy <= col.surfaceY - 3) {
+                    if (m_params.enableCaves && !nearOceanFloor && wy >= worldBotY + 5 && wy <= col.surfaceY - 3) {
                         if (isCaveCarved(wx, wy, wz)) {
+                            // Fill deep underground cave floors below y=-54 with glowing lava pools
+                            if (wy <= worldBotY + 10) {
+                                outChunk.set(x, ly, z, Block::Lava);
+                            }
                             continue;
                         }
                     }
@@ -231,11 +229,13 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
                                    : (((hash2D(wx, wz, m_params.seed + 19) & 3u) == 0u) ? Block::Gravel : Block::Sand);
                                 break;
                             case BiomeType::Beach:
-                            case BiomeType::Desert:
                                 id = Block::Sand;
                                 break;
+                            case BiomeType::Desert:
+                                id = (col.temp > 0.58f) ? Block::RedSand : Block::Sand;
+                                break;
                             case BiomeType::Snowy:
-                                id = (col.surfaceY >= m_params.seaLevel + 56) ? Block::Snow : Block::SnowGrass;
+                                id = (col.surfaceY >= m_params.seaLevel + 60) ? Block::Snow : Block::SnowGrass;
                                 break;
                             case BiomeType::Plains:
                             case BiomeType::Forest:
@@ -243,7 +243,9 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
                                 break;
                         }
                     } else if (wy >= col.surfaceY - 3) {
-                        if (col.biome == BiomeType::Desert || col.biome == BiomeType::Beach) {
+                        if (col.biome == BiomeType::Desert) {
+                            id = (wy <= col.surfaceY - 2) ? Block::Sandstone : Block::Sand;
+                        } else if (col.biome == BiomeType::Beach) {
                             id = Block::Sand;
                         } else if (col.biome == BiomeType::Ocean) {
                             id = ((hash3D(wx, wy, wz, m_params.seed + 23) & 3u) == 0u) ? Block::Gravel : Block::Sand;
@@ -251,14 +253,47 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
                             id = Block::Dirt;
                         }
                     } else {
-                        // Deep stone + deterministic ore veins
-                        const uint32_t oreHash = hash3D(wx, wy, wz, m_params.seed + 89);
-                        if (wy <= 48 && (oreHash % 53u) == 0u) {
-                            id = Block::IronOre;
-                        } else if (wy <= 76 && (oreHash % 37u) == 0u) {
-                            id = Block::CoalOre;
+                        // Deep underground: smooth stone -> deepslate transition around y = 0
+                        const int deepThreshold = static_cast<int>(hash3D(wx, wy, wz, m_params.seed + 41) % 9u) - 4;
+                        const bool isDeepslate  = (wy < deepThreshold);
+                        const uint32_t oreHash  = hash3D(wx, wy, wz, m_params.seed + 89);
+
+                        if (isDeepslate) {
+                            if (wy <= -16 && (oreHash % 181u) == 0u) {
+                                id = Block::DeepslateDiamondOre;
+                            } else if (wy <= -10 && (oreHash % 97u) == 0u) {
+                                id = Block::DeepslateRedstoneOre;
+                            } else if (wy <= -4 && (oreHash % 109u) == 0u) {
+                                id = Block::DeepslateGoldOre;
+                            } else if ((oreHash % 127u) == 0u) {
+                                id = Block::DeepslateLapisOre;
+                            } else if ((oreHash % 61u) == 0u) {
+                                id = Block::DeepslateIronOre;
+                            } else if ((oreHash % 71u) == 0u) {
+                                id = Block::DeepslateCopperOre;
+                            } else if ((hash3D(wx >> 2, wy >> 2, wz >> 2, m_params.seed + 131) % 9u) == 0u) {
+                                id = Block::Tuff;
+                            } else {
+                                id = Block::Deepslate;
+                            }
                         } else {
-                            id = Block::Stone;
+                            if (col.biome == BiomeType::Snowy && wy >= 48 && (oreHash % 163u) == 0u) {
+                                id = Block::EmeraldOre;
+                            } else if (wy <= 32 && (oreHash % 113u) == 0u) {
+                                id = Block::GoldOre;
+                            } else if (wy <= 60 && (oreHash % 59u) == 0u) {
+                                id = Block::IronOre;
+                            } else if (wy <= 72 && (oreHash % 53u) == 0u) {
+                                id = Block::CopperOre;
+                            } else if (wy <= 96 && (oreHash % 41u) == 0u) {
+                                id = Block::CoalOre;
+                            } else {
+                                const uint32_t rockBlob = hash3D(wx >> 2, wy >> 2, wz >> 2, m_params.seed + 157) % 19u;
+                                if (rockBlob == 0u)      id = Block::Granite;
+                                else if (rockBlob == 1u) id = Block::Diorite;
+                                else if (rockBlob == 2u) id = Block::Andesite;
+                                else                     id = Block::Stone;
+                            }
                         }
                     }
                 }
@@ -270,9 +305,11 @@ void TerrainGenerator::generateChunk(const ChunkCoord& coord, ChunkVoxelData& ou
         }
     }
 
-    // 3. Stamp deterministic trees (vertically seamless across stacked Y chunks)
     if (m_params.enableTrees) {
         stampTreesForChunk(coord, columns.data(), outChunk);
+    }
+    if (m_params.enableFlora) {
+        stampFloraForChunk(coord, columns.data(), outChunk);
     }
 }
 
@@ -284,31 +321,25 @@ void TerrainGenerator::stampTreesForChunk(const ChunkCoord&   coord,
     const int baseZ    = coord.z * CHUNK_SIZE;
     const int chunkTop = baseY + CHUNK_SIZE - 1;
 
-    // Keep 2-block margin inside X/Z so 5x5 canopy never clips horizontally across chunks in v1
     for (int z = 2; z <= CHUNK_SIZE - 3; ++z) {
         for (int x = 2; x <= CHUNK_SIZE - 3; ++x) {
             const ColumnSample& col = columnGrid[static_cast<size_t>(z * CHUNK_SIZE + x)];
-            if (col.biome != BiomeType::Plains && col.biome != BiomeType::Forest) {
-                continue;
-            }
-            if (col.surfaceY <= m_params.seaLevel + 2) {
-                continue;
-            }
+            const bool canOakBirch  = (col.biome == BiomeType::Plains || col.biome == BiomeType::Forest);
+            const bool canSpruce    = (col.biome == BiomeType::Snowy && col.surfaceY < m_params.seaLevel + 54);
+            if (!canOakBirch && !canSpruce) continue;
+            if (col.surfaceY <= m_params.seaLevel + 2) continue;
 
             const int wx = baseX + x;
             const int wz = baseZ + z;
 
-            // Density threshold (forests have ~3.2x more trees than plains)
-            const float density = (col.biome == BiomeType::Forest)
-                ? (m_params.treeDensity * 2.2f)
-                : (m_params.treeDensity * 0.45f);
+            float density = m_params.treeDensity;
+            if (col.biome == BiomeType::Forest) density *= 2.2f;
+            else if (col.biome == BiomeType::Plains) density *= 0.45f;
+            else density *= 0.85f; // Snowy spruce taiga
 
             const uint32_t h = hash2D(wx, wz, m_params.seed + 997);
-            if (hashToUnitFloat(h) >= density) {
-                continue;
-            }
+            if (hashToUnitFloat(h) >= density) continue;
 
-            // Local-maximum spacing filter in 5x5 neighborhood so trees don't fuse together
             bool isLocalPeak = true;
             for (int dz = -2; dz <= 2 && isLocalPeak; ++dz) {
                 for (int dx = -2; dx <= 2; ++dx) {
@@ -322,42 +353,122 @@ void TerrainGenerator::stampTreesForChunk(const ChunkCoord&   coord,
             if (!isLocalPeak) continue;
 
             const int trunkBaseY = col.surfaceY + 1;
-            const int trunkH     = 4 + static_cast<int>((h >> 24) % 3u); // 4..6 blocks tall
-            const int treeTopY   = trunkBaseY + trunkH + 1;
 
-            // Skip if tree doesn't intersect this chunk's Y range
-            if (treeTopY < baseY || trunkBaseY > chunkTop) {
-                continue;
-            }
+            if (canSpruce) {
+                // Conical Spruce tree (6..8 blocks tall)
+                const int trunkH   = 6 + static_cast<int>((h >> 24) % 3u);
+                const int treeTopY = trunkBaseY + trunkH + 1;
+                if (treeTopY < baseY || trunkBaseY > chunkTop) continue;
 
-            // Stamp trunk
-            for (int dy = 0; dy < trunkH; ++dy) {
-                const int wy = trunkBaseY + dy;
-                if (wy >= baseY && wy <= chunkTop) {
-                    outChunk.set(x, wy - baseY, z, Block::OakLog);
+                for (int dy = 0; dy < trunkH; ++dy) {
+                    const int wy = trunkBaseY + dy;
+                    if (wy >= baseY && wy <= chunkTop) {
+                        outChunk.set(x, wy - baseY, z, Block::SpruceLog);
+                    }
                 }
-            }
 
-            // Stamp 4-layer classic oak canopy (5x5x2 + 3x3x2)
-            const int leafBaseY = trunkBaseY + trunkH - 2;
-            for (int dy = 0; dy <= 3; ++dy) {
-                const int wy = leafBaseY + dy;
-                if (wy < baseY || wy > chunkTop) continue;
-                const int ly = wy - baseY;
-
-                const int radius = (dy <= 1) ? 2 : 1;
-                for (int dz = -radius; dz <= radius; ++dz) {
-                    for (int dx = -radius; dx <= radius; ++dx) {
-                        if (dy == 3 && (std::abs(dx) + std::abs(dz)) > 1) continue;
-                        if (dy <= 1 && std::abs(dx) == 2 && std::abs(dz) == 2) {
-                            if (((h + static_cast<uint32_t>(dx * 3 + dz * 5 + dy)) & 1u) == 0u) {
-                                continue;
+                for (int dy = 2; dy <= trunkH + 1; ++dy) {
+                    const int wy = trunkBaseY + dy;
+                    if (wy < baseY || wy > chunkTop) continue;
+                    const int ly = wy - baseY;
+                    const int fromTop = (trunkH + 1) - dy;
+                    const int radius  = (fromTop == 0) ? 0 : ((fromTop % 2 == 1) ? 1 : 2);
+                    for (int dz = -radius; dz <= radius; ++dz) {
+                        for (int dx = -radius; dx <= radius; ++dx) {
+                            if (radius == 2 && std::abs(dx) == 2 && std::abs(dz) == 2) continue;
+                            if (outChunk.get(x + dx, ly, z + dz) == Block::Air) {
+                                outChunk.set(x + dx, ly, z + dz, Block::SpruceLeaves);
                             }
                         }
-                        const int lx = x + dx;
-                        const int lz = z + dz;
-                        if (outChunk.get(lx, ly, lz) == Block::Air) {
-                            outChunk.set(lx, ly, lz, Block::OakLeaves);
+                    }
+                }
+            } else {
+                // Oak or Birch (30% Birch in Forest/Plains)
+                const bool    isBirch   = ((h >> 16) % 10u) < 3u;
+                const BlockId logBlock  = isBirch ? Block::BirchLog : Block::OakLog;
+                const BlockId leafBlock = isBirch ? Block::BirchLeaves : Block::OakLeaves;
+                const int     trunkH    = (isBirch ? 5 : 4) + static_cast<int>((h >> 24) % 3u);
+                const int     treeTopY  = trunkBaseY + trunkH + 1;
+                if (treeTopY < baseY || trunkBaseY > chunkTop) continue;
+
+                for (int dy = 0; dy < trunkH; ++dy) {
+                    const int wy = trunkBaseY + dy;
+                    if (wy >= baseY && wy <= chunkTop) {
+                        outChunk.set(x, wy - baseY, z, logBlock);
+                    }
+                }
+
+                const int leafBaseY = trunkBaseY + trunkH - 2;
+                for (int dy = 0; dy <= 3; ++dy) {
+                    const int wy = leafBaseY + dy;
+                    if (wy < baseY || wy > chunkTop) continue;
+                    const int ly     = wy - baseY;
+                    const int radius = (dy <= 1) ? 2 : 1;
+                    for (int dz = -radius; dz <= radius; ++dz) {
+                        for (int dx = -radius; dx <= radius; ++dx) {
+                            if (dy == 3 && (std::abs(dx) + std::abs(dz)) > 1) continue;
+                            if (dy <= 1 && std::abs(dx) == 2 && std::abs(dz) == 2) {
+                                if (((h + static_cast<uint32_t>(dx * 3 + dz * 5 + dy)) & 1u) == 0u) continue;
+                            }
+                            if (outChunk.get(x + dx, ly, z + dz) == Block::Air) {
+                                outChunk.set(x + dx, ly, z + dz, leafBlock);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void TerrainGenerator::stampFloraForChunk(const ChunkCoord&   coord,
+                                          const ColumnSample* columnGrid,
+                                          ChunkVoxelData&     outChunk) const {
+    const int baseX    = coord.x * CHUNK_SIZE;
+    const int baseY    = coord.y * CHUNK_SIZE;
+    const int baseZ    = coord.z * CHUNK_SIZE;
+    const int chunkTop = baseY + CHUNK_SIZE - 1;
+
+    for (int z = 0; z < CHUNK_SIZE; ++z) {
+        const int wz = baseZ + z;
+        for (int x = 0; x < CHUNK_SIZE; ++x) {
+            const int wx = baseX + x;
+            const ColumnSample& col = columnGrid[static_cast<size_t>(z * CHUNK_SIZE + x)];
+            const int plantY = col.surfaceY + 1;
+            if (plantY < baseY || plantY > chunkTop) continue;
+            if (col.surfaceY <= m_params.seaLevel) continue;
+
+            const int ly = plantY - baseY;
+            if (outChunk.get(x, ly, z) != Block::Air) continue;
+
+            const uint32_t h = hash2D(wx, wz, m_params.seed + 1301);
+            const float    r = hashToUnitFloat(h);
+
+            if (col.biome == BiomeType::Plains || col.biome == BiomeType::Forest) {
+                if (r < 0.085f) {
+                    outChunk.set(x, ly, z, Block::ShortGrass);
+                } else if (r < 0.098f) {
+                    const uint32_t f = (h >> 20) % 4u;
+                    const BlockId flower = (f == 0u) ? Block::Poppy
+                                         : (f == 1u) ? Block::Dandelion
+                                         : (f == 2u) ? Block::OxeyeDaisy : Block::BlueOrchid;
+                    outChunk.set(x, ly, z, flower);
+                }
+            } else if (col.biome == BiomeType::Beach && col.surfaceY == m_params.seaLevel + 1) {
+                if (r < 0.012f) {
+                    const int hCane = 2 + static_cast<int>((h >> 22) % 2u);
+                    for (int dy = 0; dy < hCane; ++dy) {
+                        if (plantY + dy <= chunkTop && outChunk.get(x, ly + dy, z) == Block::Air) {
+                            outChunk.set(x, ly + dy, z, Block::SugarCane);
+                        }
+                    }
+                }
+            } else if (col.biome == BiomeType::Desert && col.surfaceY > m_params.seaLevel + 3) {
+                if (r < 0.005f) {
+                    const int hCactus = 2 + static_cast<int>((h >> 22) % 2u);
+                    for (int dy = 0; dy < hCactus; ++dy) {
+                        if (plantY + dy <= chunkTop && outChunk.get(x, ly + dy, z) == Block::Air) {
+                            outChunk.set(x, ly + dy, z, Block::Cactus);
                         }
                     }
                 }

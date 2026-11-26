@@ -16,9 +16,27 @@ constexpr int CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
 
 using ChunkCoord = glm::ivec3;
 
+inline constexpr int floorDiv(int a, int b) noexcept {
+    const int q = a / b;
+    const int r = a % b;
+    return (r != 0 && ((r < 0) != (b < 0))) ? (q - 1) : q;
+}
+
+inline constexpr int floorMod(int a, int b) noexcept {
+    const int r = a % b;
+    return (r < 0) ? (r + (b < 0 ? -b : b)) : r;
+}
+
+inline constexpr ChunkCoord worldToChunkCoord(const glm::ivec3& wp) noexcept {
+    return { floorDiv(wp.x, CHUNK_SIZE), floorDiv(wp.y, CHUNK_SIZE), floorDiv(wp.z, CHUNK_SIZE) };
+}
+
+inline constexpr glm::ivec3 worldToLocalCoord(const glm::ivec3& wp) noexcept {
+    return { floorMod(wp.x, CHUNK_SIZE), floorMod(wp.y, CHUNK_SIZE), floorMod(wp.z, CHUNK_SIZE) };
+}
+
 struct ChunkCoordHash {
     size_t operator()(const ChunkCoord& c) const noexcept {
-        // Large primes spatial hash
         const uint64_t x = static_cast<uint64_t>(static_cast<uint32_t>(c.x));
         const uint64_t y = static_cast<uint64_t>(static_cast<uint32_t>(c.y));
         const uint64_t z = static_cast<uint64_t>(static_cast<uint32_t>(c.z));
@@ -41,6 +59,7 @@ enum class FaceDir : uint8_t {
 
 constexpr uint32_t VERTEX_FLAG_ALPHA_TEST = 1u << 0;
 constexpr uint32_t VERTEX_FLAG_WATER      = 1u << 1;
+constexpr uint32_t VERTEX_FLAG_EMISSIVE   = 1u << 2;
 
 // 8-byte tightly packed voxel vertex (see docs/02-rendering-vulkan.md)
 struct PackedVoxelVertex {
@@ -54,10 +73,10 @@ struct PackedVoxelVertex {
                                             uint32_t aoLevel,
                                             uint32_t uvCorner,
                                             uint32_t texLayer,
-                                            uint32_t flags     = 0,
-                                            uint32_t quadW     = 1,
-                                            uint32_t quadH     = 1,
-                                            uint32_t lightLvl  = 15) noexcept {
+                                            uint32_t flags    = 0,
+                                            uint32_t quadW    = 1,
+                                            uint32_t quadH    = 1,
+                                            uint32_t lightLvl = 15) noexcept {
         PackedVoxelVertex v{};
         v.word0 = (lx & 0x3Fu)
                 | ((ly & 0x3Fu) << 6)

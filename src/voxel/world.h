@@ -35,7 +35,7 @@ struct StreamingSettings {
 #else
     int   renderDistance      = 6;  // Snappy streaming radius in Debug builds
 #endif
-    int   unloadMargin        = 2;  // Hysteresis margin to avoid thrashing at boundaries
+    int   unloadMargin        = 2;
     int   maxUploadsPerFrame  = 10;
     float uploadBudgetMs      = 2.5f;
     bool  freezeStreaming     = false;
@@ -50,6 +50,7 @@ struct WorldStats {
     uint32_t pendingUpload     = 0;
     uint32_t readyGpuChunks    = 0;
     uint32_t emptySkipped      = 0;
+    uint32_t dirtyOnDiskCount  = 0;
     uint32_t uploadedLastFrame = 0;
     uint32_t unloadedLastFrame = 0;
 
@@ -60,10 +61,9 @@ struct WorldStats {
 
 class World {
 public:
-    // Upload callback returns false if GPU per-frame staging budget is temporarily full
-    using MeshUploadCallback   = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
-    using ChunkUnloadCallback  = std::function<void(const ChunkCoord&)>;
-    using ClearGpuCallback     = std::function<void()>;
+    using MeshUploadCallback  = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
+    using ChunkUnloadCallback = std::function<void(const ChunkCoord&)>;
+    using ClearGpuCallback    = std::function<void()>;
 
     World() = default;
     ~World();
@@ -78,14 +78,14 @@ public:
                                ChunkUnloadCallback onUnload,
                                ClearGpuCallback    onClearGpu);
 
-    // Resets streaming world with new terrain parameters (cancels stale in-flight work via epoch)
     void resetTerrain(const TerrainParams& params);
-    // Marks all non-empty loaded chunks within render distance to rebuild meshes
     void rebuildAllMeshes();
-    // Switches to single M1 diorama chunk at (0,0,0)
     void loadDemoChunk();
 
-    // Must be called once per frame on the main thread
+    // Main-thread world voxel queries & Copy-on-Write block edits (0-frame latency remesh)
+    BlockId getBlock(const glm::ivec3& worldPos) const;
+    bool    setBlock(const glm::ivec3& worldPos, BlockId newId);
+
     void update(const glm::vec3& cameraPos, const StreamingSettings& settings);
 
     glm::vec3               recommendedSpawnPosition() const;
@@ -95,10 +95,11 @@ public:
 
 private:
     struct ChunkSlot {
-        ChunkState                           state       = ChunkState::QueuedGen;
+        ChunkState                            state       = ChunkState::QueuedGen;
         std::shared_ptr<const ChunkVoxelData> voxels;
-        bool                                 hasGpuMesh  = false;
-        bool                                 isEmptyMesh = false;
+        bool                                  hasGpuMesh  = false;
+        bool                                  isEmptyMesh = false;
+        bool                                  dirtyOnDisk = false;
     };
 
     struct CompletedGenJob {
@@ -116,17 +117,19 @@ private:
 
     void clearWorldState();
     bool hasAllNeighborsGenerated(const ChunkCoord& coord) const;
+    ChunkNeighborPointers gatherNeighborPointers(const ChunkCoord& coord) const;
+    void remeshChunkImmediate(const ChunkCoord& coord, ChunkSlot& slot);
     void submitTerrainJob(const ChunkCoord& coord, int distSq);
-    void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode);
+    void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode, bool urgent = false);
     void drainCompletedGenJobs();
     void drainCompletedMeshJobs();
     void processBudgetedUploads(const StreamingSettings& settings);
     void streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettings& settings);
     void refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame);
 
-    const BlockRegistry*                   m_registry = nullptr;
+    const BlockRegistry*                    m_registry = nullptr;
     std::shared_ptr<const TerrainGenerator> m_generator;
-    PriorityThreadPool                     m_threadPool;
+    PriorityThreadPool                      m_threadPool;
 
     std::unordered_map<ChunkCoord, ChunkSlot, ChunkCoordHash> m_slots;
 
@@ -136,15 +139,14 @@ private:
     std::mutex                    m_meshDoneMutex;
     std::vector<CompletedMeshJob> m_meshDoneQueue;
 
-    // Main-thread-only upload queue sorted/drained under frame budget
     std::deque<CompletedMeshJob> m_pendingUploads;
 
     MeshUploadCallback  m_onUpload;
     ChunkUnloadCallback m_onUnload;
     ClearGpuCallback    m_onClearGpu;
 
-    uint64_t    m_worldEpoch = 1;
-    bool        m_demoMode   = false;
+    uint64_t    m_worldEpoch  = 1;
+    bool        m_demoMode    = false;
     MeshingMode m_meshingMode = MeshingMode::Greedy;
     WorldStats  m_stats{};
 };

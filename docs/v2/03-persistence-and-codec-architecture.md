@@ -30,7 +30,7 @@ struct WorldMetadata {
     std::string           sourceFormat = "voxel_native"; // 标识来源格式
     int                   seed         = 1337;
     int                   minChunkY    = -2;  // y = -64
-    int                   maxChunkY    = 11;  // y = 319
+    int                   maxChunkY    = 9;   // y = 319 (12 layers x 32 = 384)
     glm::vec3             spawnPos     = { 16.0f, 96.0f, 16.0f };
     int64_t               lastPlayedTs = 0;
     // 可选：记录原外部存档根目录，支持非破坏性回写导出

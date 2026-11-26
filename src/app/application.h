@@ -27,6 +27,7 @@ public:
 private:
     void resetCameraToWorldSpawn();
     void syncFogToRenderDistance();
+    void processPendingBlockActions();
 
     EngineConfig      m_config;
     Window            m_window;
@@ -39,7 +40,12 @@ private:
     TexturePackData   m_texturePack;
     TerrainParams     m_terrainParams;
     StreamingSettings m_streamingSettings;
+    InteractionState  m_interaction;
     World             m_world;
+
+    bool              m_pendingBreakBlock  = false;
+    bool              m_pendingPlaceBlock  = false;
+    bool              m_pendingPickBlock   = false;
     int               m_lastRenderDistance = -1;
     bool              m_resourcePackLoaded = false;
     bool              m_initialized        = false;

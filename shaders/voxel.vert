@@ -64,12 +64,17 @@ void main() {
     outQuadSize = vec2(quadW, quadH);
     outUV       = CORNER_UV[uvCorner] * outQuadSize;
 
-    vec3 N = NORMALS[faceDir];
-    float ndotl = max(dot(N, normalize(ubo.sunDir.xyz)), 0.0);
-    float lambert = ubo.sunDir.w + (1.0 - ubo.sunDir.w) * ndotl;
-    float dirLight = mix(FACE_SHADE[faceDir], lambert, 0.55);
-    float ao = mix(1.0, AO_CURVE[aoLevel], ubo.fogParams.y);
-    outShade = dirLight * ao;
+    if ((outFlags & 4u) != 0u) {
+        // Fullbright emissive blocks (lava, glowstone, torch)
+        outShade = 1.0;
+    } else {
+        vec3 N = NORMALS[faceDir];
+        float ndotl = max(dot(N, normalize(ubo.sunDir.xyz)), 0.0);
+        float lambert = ubo.sunDir.w + (1.0 - ubo.sunDir.w) * ndotl;
+        float dirLight = mix(FACE_SHADE[faceDir], lambert, 0.55);
+        float ao = mix(1.0, AO_CURVE[aoLevel], ubo.fogParams.y);
+        outShade = dirLight * ao;
+    }
 
     float dist = length(worldPos - ubo.cameraPos.xyz);
     float fogT = clamp((dist - ubo.fogColor.w) / max(1.0, ubo.fogParams.x - ubo.fogColor.w), 0.0, 1.0);

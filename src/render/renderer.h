@@ -51,6 +51,13 @@ struct RenderSettings {
     float     ambientStrength      = 0.32f;
 };
 
+struct SelectionBox {
+    bool      visible = false;
+    glm::vec3 minP    = { 0.0f, 0.0f, 0.0f };
+    glm::vec3 maxP    = { 1.0f, 1.0f, 1.0f };
+    glm::vec4 color   = { 0.05f, 0.05f, 0.05f, 0.92f };
+};
+
 struct RenderFrameStats {
     uint64_t frameIndex         = 0;
     uint32_t gpuChunks          = 0;
@@ -96,6 +103,7 @@ public:
                      const glm::vec3& cameraPos,
                      const SkySettings& sky,
                      const RenderSettings& renderSettings,
+                     const SelectionBox& selectionBox,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
 
     const VulkanContext&    context() const { return m_context; }
@@ -142,6 +150,8 @@ private:
     void destroySkyPipeline();
     bool createVoxelPipelines(const std::string& shaderDir);
     void destroyVoxelPipelines();
+    bool createDebugLinePipeline(const std::string& shaderDir);
+    void destroyDebugLinePipeline();
     bool handleSwapchainRecreate();
     void updateDescriptorTextureBindings();
     void deferDestroyBuffer(AllocatedBuffer& buf);
@@ -172,6 +182,9 @@ private:
     VkPipeline       m_voxelOpaquePipeline    = VK_NULL_HANDLE;
     VkPipeline       m_voxelWireframePipeline = VK_NULL_HANDLE;
     VkPipeline       m_voxelWaterPipeline     = VK_NULL_HANDLE;
+
+    VkPipelineLayout m_debugLinePipelineLayout = VK_NULL_HANDLE;
+    VkPipeline       m_debugLinePipeline       = VK_NULL_HANDLE;
 
     std::unordered_map<ChunkCoord, ChunkGpuMesh, ChunkCoordHash> m_chunkMeshes;
 

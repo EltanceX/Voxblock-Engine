@@ -6,7 +6,7 @@
 - **核心改动**：
   - `src/assets/block_registry.h/.cpp`：扩容至 64+ 方块，加入 `namespacedId` 双向映射、`BlockShape::CrossQuad`、`selectable`、`emission`；
   - `src/assets/texture_pack.cpp`：加载全部 64+ 种已核验的 Quadral 贴图（含多种树叶着色、矮草/花草、熔岩首帧裁剪、玻璃、深板岩矿石等）；
-  - `src/voxel/terrain_gen.h/.cpp`：高度扩展至 `chunkY ∈ [-2, 11]`（`y ∈ [-64, 319]`），新增地下深板岩层、岩脉、深层矿石、熔岩底池、地表花草植被与多树种（橡树/白桦/云杉）；
+  - `src/voxel/terrain_gen.h/.cpp`：高度扩展至 `chunkY ∈ [-2, 9]`（`y ∈ [-64, 319]`），新增地下深板岩层、岩脉、深层矿石、熔岩底池、地表花草植被与多树种（橡树/白桦/云杉）；
   - `src/voxel/chunk_mesher.cpp`：支持 `CrossQuad` 十字面与自发光标记；
   - `src/voxel/raycast.h/.cpp`（新增）：3D Amanatides-Woo DDA 射线步进；
   - `src/voxel/world.h/.cpp`：实现 `getBlock` / `setBlock`（CoW 64KB 拷贝 + `dirtyOnDisk` + 边界邻块标脏 + 0 帧延迟优先重建）；

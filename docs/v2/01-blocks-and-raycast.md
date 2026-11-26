@@ -4,7 +4,7 @@
 
 v1 中世界高度为 `chunkY ∈ [0, 5]`（`y ∈ [0, 191]`）。为实现与 Minecraft 1.20.1 主世界 **1:1 垂直无缝对齐**，M5 将世界高度升级为：
 
-- `minChunkY = -2`，`maxChunkY = 11`（共 **14 层** `32³` 区块，世界高度 `y ∈ [-64, 319]` = **384 格**）；
+- `minChunkY = -2`，`maxChunkY = 9`（共 **12 层** `32³` 区块，世界高度 `y ∈ [-64, 319]` = **384 格**）；
 - **垂直稀疏优化**：由于 `World` 在 `nonAirCount == 0` 时自动跳过高空区块，且 `TerrainGenerator::generateChunk` 有 `baseY > maxColumnTop + 10` 快速返回路径，扩展至 384 格高度对高空纯空气层的 CPU/显存开销几乎为 0；
 - **地下深板岩层（`y < 0`）**：
   - `y == -64`：`Bedrock`；`y ∈ [-63, -60]`：随机混入 `Bedrock`；

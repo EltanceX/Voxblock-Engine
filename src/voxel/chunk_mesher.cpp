@@ -25,8 +25,6 @@ struct FaceSpec {
     int     corners[4][3];  // Local corner offsets in {0, 1} for BL, BR, TR, TL
 };
 
-// Verified right-handed CCW winding (cross(v1 - v0, v2 - v0) == +N)
-// Corners: 0=BL (uv 0,h), 1=BR (uv w,h), 2=TR (uv w,0), 3=TL (uv 0,0)
 constexpr FaceSpec FACE_SPECS[6] = {
     // +X (East): right=-Z, up=+Y
     { FaceDir::PosX,  1,  0,  0,   0,  0, -1,   0,  1,  0,
@@ -48,13 +46,20 @@ constexpr FaceSpec FACE_SPECS[6] = {
       { {1, 0, 0}, {0, 0, 0}, {0, 1, 0}, {1, 1, 0} } },
 };
 
-// Signs along (T1, T2) for each of the 4 quad corners: BL(-,-), BR(+,-), TR(+,+), TL(-,+)
 constexpr int CORNER_T1_SIGN[4] = { -1, +1, +1, -1 };
 constexpr int CORNER_T2_SIGN[4] = { -1, -1, +1, +1 };
 
 inline uint32_t computeVertexAO(bool side1, bool side2, bool corner) noexcept {
     if (side1 && side2) return 0u;
     return 3u - (static_cast<uint32_t>(side1) + static_cast<uint32_t>(side2) + static_cast<uint32_t>(corner));
+}
+
+inline uint32_t blockVertexFlags(const BlockDef& def) noexcept {
+    uint32_t f = 0u;
+    if (def.renderLayer == BlockRenderLayer::AlphaTest)   f |= VERTEX_FLAG_ALPHA_TEST;
+    if (def.renderLayer == BlockRenderLayer::Transparent) f |= VERTEX_FLAG_WATER;
+    if (def.emission > 0)                                 f |= VERTEX_FLAG_EMISSIVE;
+    return f;
 }
 
 void fillPaddedVolume(std::array<BlockId, PAD_VOLUME>& padded,
@@ -99,7 +104,7 @@ void fillPaddedVolume(std::array<BlockId, PAD_VOLUME>& padded,
 struct GreedyCell {
     uint16_t texLayer = 0;
     uint8_t  flags    = 0;
-    uint8_t  aoPacked = 0; // 2 bits per corner: [0..1] ao0, [2..3] ao1, [4..5] ao2, [6..7] ao3
+    uint8_t  aoPacked = 0;
     bool     visible  = false;
     bool     isWater  = false;
 
@@ -112,8 +117,6 @@ struct GreedyCell {
     }
 };
 
-// Map (faceDir, slice s, mask u, mask v) -> voxel (x, y, z) in [0..31]
-// Guaranteed: incrementing u moves +T1, incrementing v moves +T2.
 inline void sliceUVToVoxel(FaceDir dir, int s, int u, int v, int& x, int& y, int& z) noexcept {
     switch (dir) {
         case FaceDir::PosX: x = s;          y = v;          z = 31 - u;     break;
@@ -174,7 +177,6 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
             15u);
     }
 
-    // Flip quad diagonal when needed to eliminate AO interpolation anisotropy
     if (ao[0] + ao[2] > ao[1] + ao[3]) {
         outVerts.push_back(verts[0]);
         outVerts.push_back(verts[1]);
@@ -185,6 +187,57 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
         outVerts.push_back(verts[2]);
         outVerts.push_back(verts[3]);
         outVerts.push_back(verts[0]);
+    }
+}
+
+// Emits 2 crossed diagonals (double-sided = 4 quads) for vegetation/flowers/torches
+void emitCrossQuadBlock(std::vector<PackedVoxelVertex>& outVerts,
+                        int                             x,
+                        int                             y,
+                        int                             z,
+                        uint16_t                        texLayer,
+                        uint32_t                        vFlags) {
+    const uint32_t ux0 = static_cast<uint32_t>(x);
+    const uint32_t ux1 = static_cast<uint32_t>(x + 1);
+    const uint32_t uy0 = static_cast<uint32_t>(y);
+    const uint32_t uy1 = static_cast<uint32_t>(y + 1);
+    const uint32_t uz0 = static_cast<uint32_t>(z);
+    const uint32_t uz1 = static_cast<uint32_t>(z + 1);
+
+    const uint32_t flags = vFlags | VERTEX_FLAG_ALPHA_TEST;
+
+    auto pushPlane = [&](uint32_t ax, uint32_t az, uint32_t bx, uint32_t bz) {
+        // Front side
+        outVerts.push_back(PackedVoxelVertex::pack(ax, uy0, az, FaceDir::PosY, 3u, 0u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(bx, uy0, bz, FaceDir::PosY, 3u, 1u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(bx, uy1, bz, FaceDir::PosY, 3u, 2u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(ax, uy1, az, FaceDir::PosY, 3u, 3u, texLayer, flags));
+        // Back side
+        outVerts.push_back(PackedVoxelVertex::pack(bx, uy0, bz, FaceDir::PosY, 3u, 0u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(ax, uy0, az, FaceDir::PosY, 3u, 1u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(ax, uy1, az, FaceDir::PosY, 3u, 2u, texLayer, flags));
+        outVerts.push_back(PackedVoxelVertex::pack(bx, uy1, bz, FaceDir::PosY, 3u, 3u, texLayer, flags));
+    };
+
+    pushPlane(ux0, uz0, ux1, uz1);
+    pushPlane(ux1, uz0, ux0, uz1);
+}
+
+void emitAllCrossQuads(const ChunkVoxelData& center,
+                       const BlockRegistry&  registry,
+                       ChunkMeshData&        out) {
+    for (int y = 0; y < CHUNK_SIZE; ++y) {
+        for (int z = 0; z < CHUNK_SIZE; ++z) {
+            for (int x = 0; x < CHUNK_SIZE; ++x) {
+                const BlockId id = center.blocks[ChunkVoxelData::indexOf(x, y, z)];
+                if (id == Block::Air) continue;
+                const BlockDef& def = registry.get(id);
+                if (def.shape != BlockShape::CrossQuad) continue;
+
+                emitCrossQuadBlock(out.opaqueVertices, x, y, z,
+                                   def.faceLayers[0], blockVertexFlags(def));
+            }
+        }
     }
 }
 
@@ -205,10 +258,11 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                 if (selfId == Block::Air) continue;
 
                 const BlockDef& selfDef = registry.get(selfId);
-                const bool isWater      = (selfDef.renderLayer == BlockRenderLayer::Transparent);
-                const uint32_t vFlags   = (selfDef.renderLayer == BlockRenderLayer::AlphaTest ? VERTEX_FLAG_ALPHA_TEST : 0u)
-                                        | (isWater ? VERTEX_FLAG_WATER : 0u);
-                auto& targetVerts       = isWater ? out.waterVertices : out.opaqueVertices;
+                if (selfDef.shape != BlockShape::Cube) continue;
+
+                const bool     isWater = (selfDef.renderLayer == BlockRenderLayer::Transparent);
+                const uint32_t vFlags  = blockVertexFlags(selfDef);
+                auto&          target  = isWater ? out.waterVertices : out.opaqueVertices;
 
                 for (const FaceSpec& face : FACE_SPECS) {
                     const int npx = px + face.nx;
@@ -219,7 +273,7 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     }
 
                     uint32_t ao[4] = { 3u, 3u, 3u, 3u };
-                    if (!isWater) {
+                    if (!isWater && selfDef.emission == 0) {
                         for (int c = 0; c < 4; ++c) {
                             const int s1 = CORNER_T1_SIGN[c];
                             const int s2 = CORNER_T2_SIGN[c];
@@ -233,7 +287,7 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     }
 
                     const uint16_t texLayer = selfDef.faceLayers[static_cast<size_t>(face.dir)];
-                    emitQuad(targetVerts, face, x, y, z, 1, 1, texLayer, vFlags, ao);
+                    emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao);
                 }
             }
         }
@@ -251,7 +305,6 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
 
     for (const FaceSpec& face : FACE_SPECS) {
         for (int s = 0; s < CHUNK_SIZE; ++s) {
-            // 1. Populate 32x32 slice mask for this face direction
             bool sliceHasVisible = false;
             for (int v = 0; v < CHUNK_SIZE; ++v) {
                 for (int u = 0; u < CHUNK_SIZE; ++u) {
@@ -267,6 +320,9 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     const BlockId selfId = padded[padIndex(px, py, pz)];
                     if (selfId == Block::Air) continue;
 
+                    const BlockDef& selfDef = registry.get(selfId);
+                    if (selfDef.shape != BlockShape::Cube) continue;
+
                     const int npx = px + face.nx;
                     const int npy = py + face.ny;
                     const int npz = pz + face.nz;
@@ -274,14 +330,11 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                         continue;
                     }
 
-                    const BlockDef& selfDef = registry.get(selfId);
-                    const bool isWater      = (selfDef.renderLayer == BlockRenderLayer::Transparent);
-                    const uint8_t vFlags    = static_cast<uint8_t>(
-                        (selfDef.renderLayer == BlockRenderLayer::AlphaTest ? VERTEX_FLAG_ALPHA_TEST : 0u)
-                        | (isWater ? VERTEX_FLAG_WATER : 0u));
+                    const bool    isWater = (selfDef.renderLayer == BlockRenderLayer::Transparent);
+                    const uint8_t vFlags  = static_cast<uint8_t>(blockVertexFlags(selfDef));
 
                     uint32_t ao[4] = { 3u, 3u, 3u, 3u };
-                    if (!isWater) {
+                    if (!isWater && selfDef.emission == 0) {
                         for (int c = 0; c < 4; ++c) {
                             const int s1 = CORNER_T1_SIGN[c];
                             const int s2 = CORNER_T2_SIGN[c];
@@ -305,7 +358,6 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
 
             if (!sliceHasVisible) continue;
 
-            // 2. Greedy rectangle merge on the 32x32 slice (AO-exact: never stretches AO gradients)
             for (int v = 0; v < CHUNK_SIZE; ++v) {
                 for (int u = 0; u < CHUNK_SIZE;) {
                     const GreedyCell start = mask[static_cast<size_t>(v * CHUNK_SIZE + u)];
@@ -321,9 +373,7 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                         static_cast<uint32_t>((start.aoPacked >> 6) & 3u)
                     };
 
-                    // Can expand horizontally only if AO is constant along U (prevents stretching corner shadows)
                     const bool canExpandU = (ao[0] == ao[1]) && (ao[3] == ao[2]);
-                    // Can expand vertically only if AO is constant along V
                     const bool canExpandV = (ao[0] == ao[3]) && (ao[1] == ao[2]);
 
                     int w = 1;
@@ -344,13 +394,10 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                                     break;
                                 }
                             }
-                            if (canGrow) {
-                                ++h;
-                            }
+                            if (canGrow) ++h;
                         }
                     }
 
-                    // Mark consumed cells
                     for (int dv = 0; dv < h; ++dv) {
                         const size_t rowBase = static_cast<size_t>((v + dv) * CHUNK_SIZE + u);
                         for (int du = 0; du < w; ++du) {
@@ -395,6 +442,7 @@ ChunkMeshData buildChunkMesh(const ChunkVoxelData&        center,
         buildNaiveMesh(padded, registry, out);
     }
 
+    emitAllCrossQuads(center, registry, out);
     return out;
 }
 

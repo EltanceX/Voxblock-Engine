@@ -38,6 +38,14 @@ struct ChunkPushConstants {
     glm::ivec4 chunkOrigin; // xyz = chunkCoord * CHUNK_SIZE
 };
 
+struct SelectionBoxPushConstants {
+    glm::mat4 viewProj;
+    glm::vec4 boxMin;
+    glm::vec4 boxMax;
+    glm::vec4 color;
+};
+static_assert(sizeof(SelectionBoxPushConstants) == 112);
+
 inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
@@ -117,7 +125,8 @@ bool Renderer::init(Window& window, const std::string& shaderDir, bool enableVal
         !createDescriptors() ||
         !createSharedIndexBuffer() ||
         !createSkyPipeline(m_shaderDir) ||
-        !createVoxelPipelines(m_shaderDir)) {
+        !createVoxelPipelines(m_shaderDir) ||
+        !createDebugLinePipeline(m_shaderDir)) {
         shutdown();
         return false;
     }
@@ -142,6 +151,7 @@ void Renderer::shutdown() {
         frame.stagedCopies.clear();
     }
 
+    destroyDebugLinePipeline();
     destroyVoxelPipelines();
     destroySkyPipeline();
     destroyBuffer(m_context.allocator(), m_sharedIndexBuffer);
@@ -777,6 +787,64 @@ void Renderer::destroyVoxelPipelines() {
     }
 }
 
+bool Renderer::createDebugLinePipeline(const std::string& shaderDir) {
+    const std::filesystem::path dir(shaderDir);
+    VkShaderModule vert = loadShaderModule(m_context.device(), (dir / "debug_line.vert.spv").string());
+    VkShaderModule frag = loadShaderModule(m_context.device(), (dir / "debug_line.frag.spv").string());
+    if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
+        if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        if (frag != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.offset     = 0;
+    pushRange.size       = sizeof(SelectionBoxPushConstants);
+
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges    = &pushRange;
+
+    if (vkCreatePipelineLayout(m_context.device(), &layoutInfo, nullptr, &m_debugLinePipelineLayout) != VK_SUCCESS) {
+        log::error("Failed to create debug line pipeline layout");
+        vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    GraphicsPipelineBuilder builder;
+    m_debugLinePipeline = builder
+        .setShaders(vert, frag)
+        .setInputTopology(VK_PRIMITIVE_TOPOLOGY_LINE_LIST)
+        .setPolygonMode(VK_POLYGON_MODE_FILL)
+        .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+        .setColorAttachmentFormat(m_swapchain.colorFormat())
+        .setDepthFormat(m_swapchain.depthFormat())
+        .enableDepthTest(false, VK_COMPARE_OP_LESS_OR_EQUAL)
+        .enableAlphaBlending()
+        .build(m_context.device(), m_debugLinePipelineLayout);
+
+    vkDestroyShaderModule(m_context.device(), vert, nullptr);
+    vkDestroyShaderModule(m_context.device(), frag, nullptr);
+    return m_debugLinePipeline != VK_NULL_HANDLE;
+}
+
+void Renderer::destroyDebugLinePipeline() {
+    VkDevice dev = m_context.device();
+    if (dev == VK_NULL_HANDLE) return;
+
+    if (m_debugLinePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_debugLinePipeline, nullptr);
+        m_debugLinePipeline = VK_NULL_HANDLE;
+    }
+    if (m_debugLinePipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_debugLinePipelineLayout, nullptr);
+        m_debugLinePipelineLayout = VK_NULL_HANDLE;
+    }
+}
+
 bool Renderer::handleSwapchainRecreate() {
     uint32_t width  = 0;
     uint32_t height = 0;
@@ -804,6 +872,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const glm::vec3& cameraPos,
                            const SkySettings& sky,
                            const RenderSettings& renderSettings,
+                           const SelectionBox& selectionBox,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
     if (!m_framePrepared) {
         if (!beginFrame()) {
@@ -1034,6 +1103,20 @@ bool Renderer::renderFrame(float elapsedSeconds,
         }
     }
 
+    // Pass 4: Targeted block wireframe selection box (24 bufferless line vertices)
+    if (selectionBox.visible && m_debugLinePipeline != VK_NULL_HANDLE) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_debugLinePipeline);
+        SelectionBoxPushConstants boxPc{};
+        boxPc.viewProj = viewProj;
+        boxPc.boxMin   = glm::vec4(selectionBox.minP, 1.0f);
+        boxPc.boxMax   = glm::vec4(selectionBox.maxP, 1.0f);
+        boxPc.color    = selectionBox.color;
+        vkCmdPushConstants(cmd, m_debugLinePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
+                           0, sizeof(SelectionBoxPushConstants), &boxPc);
+        vkCmdDraw(cmd, 24, 1, 0, 0);
+        drawCalls++;
+    }
+
     m_stats.gpuChunks       = static_cast<uint32_t>(m_chunkMeshes.size());
     m_stats.visibleChunks   = visibleCount;
     m_stats.culledChunks    = culledCount;
@@ -1041,7 +1124,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
     m_stats.opaqueTriangles = opaqueTris;
     m_stats.waterTriangles  = waterTris;
 
-    // Pass 4: ImGui overlay
+    // Pass 5: ImGui overlay
     if (overlayDraw) {
         overlayDraw(cmd);
     }

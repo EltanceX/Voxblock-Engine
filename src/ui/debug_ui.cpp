@@ -11,7 +11,9 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <random>
 
 namespace voxel {
@@ -28,6 +30,15 @@ const char* biomeName(BiomeType b) {
         case BiomeType::Snowy:  return "Snowy";
     }
     return "Unknown";
+}
+
+bool containsCaseInsensitive(const std::string& haystack, const char* needle) {
+    if (!needle || needle[0] == '\0') return true;
+    std::string h = haystack;
+    std::string n = needle;
+    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return h.find(n) != std::string::npos;
 }
 
 } // namespace
@@ -157,12 +168,99 @@ void DebugUi::beginFrame() {
     ImGui::NewFrame();
 }
 
+void DebugUi::drawCrosshairAndHotbar(const Camera&           camera,
+                                     const InteractionState& interaction,
+                                     const BlockRegistry*    registry) const {
+    if (!interaction.showHud) return;
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp) return;
+
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
+                        vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+
+    // Draw crisp crosshair when cursor is locked (FPS play mode)
+    if (camera.isCursorLocked()) {
+        constexpr float arm = 9.0f;
+        constexpr float gap = 2.0f;
+        const ImU32 shadow = IM_COL32(0, 0, 0, 190);
+        const ImU32 white  = IM_COL32(255, 255, 255, 235);
+        dl->AddLine(ImVec2(center.x - arm - 1.0f, center.y), ImVec2(center.x - gap + 1.0f, center.y), shadow, 3.0f);
+        dl->AddLine(ImVec2(center.x + gap - 1.0f, center.y), ImVec2(center.x + arm + 1.0f, center.y), shadow, 3.0f);
+        dl->AddLine(ImVec2(center.x, center.y - arm - 1.0f), ImVec2(center.x, center.y - gap + 1.0f), shadow, 3.0f);
+        dl->AddLine(ImVec2(center.x, center.y + gap - 1.0f), ImVec2(center.x, center.y + arm + 1.0f), shadow, 3.0f);
+
+        dl->AddLine(ImVec2(center.x - arm, center.y), ImVec2(center.x - gap, center.y), white, 1.8f);
+        dl->AddLine(ImVec2(center.x + gap, center.y), ImVec2(center.x + arm, center.y), white, 1.8f);
+        dl->AddLine(ImVec2(center.x, center.y - arm), ImVec2(center.x, center.y - gap), white, 1.8f);
+        dl->AddLine(ImVec2(center.x, center.y + gap), ImVec2(center.x, center.y + arm), white, 1.8f);
+    }
+
+    // Bottom-center 9-slot Hotbar
+    constexpr float slotW = 78.0f;
+    constexpr float slotH = 44.0f;
+    constexpr float pad   = 4.0f;
+    const float totalW = static_cast<float>(InteractionState::HOTBAR_SIZE) * (slotW + pad) - pad;
+    const float startX = vp->WorkPos.x + (vp->WorkSize.x - totalW) * 0.5f;
+    const float startY = vp->WorkPos.y + vp->WorkSize.y - slotH - 14.0f;
+
+    for (size_t i = 0; i < InteractionState::HOTBAR_SIZE; ++i) {
+        const float x0 = startX + static_cast<float>(i) * (slotW + pad);
+        const float y0 = startY;
+        const float x1 = x0 + slotW;
+        const float y1 = y0 + slotH;
+        const bool  selected = (static_cast<int>(i) == interaction.activeSlot);
+
+        const ImU32 bg     = selected ? IM_COL32(45, 78, 122, 220) : IM_COL32(18, 22, 28, 185);
+        const ImU32 border = selected ? IM_COL32(110, 225, 255, 255) : IM_COL32(95, 105, 120, 175);
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), bg, 4.0f);
+        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), border, 4.0f, 0, selected ? 2.4f : 1.0f);
+
+        char numBuf[8];
+        std::snprintf(numBuf, sizeof(numBuf), "%zu", i + 1);
+        dl->AddText(ImVec2(x0 + 5.0f, y0 + 3.0f), IM_COL32(180, 200, 220, 220), numBuf);
+
+        const char* blockLabel = "Air";
+        if (registry) {
+            blockLabel = registry->get(interaction.hotbar[i]).name.c_str();
+        }
+        // Clip text cleanly inside slot
+        dl->PushClipRect(ImVec2(x0 + 4.0f, y0 + 18.0f), ImVec2(x1 - 4.0f, y1 - 3.0f), true);
+        dl->AddText(ImVec2(x0 + 5.0f, y0 + 21.0f),
+                    selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(215, 220, 228, 220),
+                    blockLabel);
+        dl->PopClipRect();
+    }
+
+    // Selected block caption above hotbar
+    if (registry) {
+        const BlockDef& activeDef = registry->get(interaction.activeBlock());
+        char caption[160];
+        if (camera.isCursorLocked()) {
+            std::snprintf(caption, sizeof(caption), "[%s]  LMB: Break | RMB: Place | MMB: Pick | 1-9/Wheel: Slot | Tab: Cursor",
+                          activeDef.name.c_str());
+        } else {
+            std::snprintf(caption, sizeof(caption), "[%s]  Press Tab to lock cursor for Break/Place",
+                          activeDef.name.c_str());
+        }
+        const ImVec2 textSz = ImGui::CalcTextSize(caption);
+        const float  tx     = vp->WorkPos.x + (vp->WorkSize.x - textSz.x) * 0.5f;
+        const float  ty     = startY - textSz.y - 8.0f;
+        dl->AddRectFilled(ImVec2(tx - 8.0f, ty - 3.0f),
+                          ImVec2(tx + textSz.x + 8.0f, ty + textSz.y + 3.0f),
+                          IM_COL32(14, 18, 24, 165), 4.0f);
+        dl->AddText(ImVec2(tx, ty), IM_COL32(240, 245, 255, 240), caption);
+    }
+}
+
 DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                      Camera&               camera,
                                      SkySettings&          sky,
                                      RenderSettings&       renderSettings,
                                      TerrainParams&        terrainParams,
                                      StreamingSettings&    streamingSettings,
+                                     InteractionState&     interaction,
                                      const DebugUiContext& uiCtx) {
     DebugUiActions actions{};
     if (!m_initialized) return actions;
@@ -170,6 +268,8 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     const float frameMs = uiCtx.deltaSeconds * 1000.0f;
     m_frameTimesMs[m_historyOffset] = frameMs;
     m_historyOffset = (m_historyOffset + 1) % FRAME_HISTORY_SIZE;
+
+    drawCrosshairAndHotbar(camera, interaction, uiCtx.blockRegistry);
 
     if (!m_visible) {
         return actions;
@@ -181,9 +281,9 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     const auto  memStats  = vkCtx.queryDeviceLocalMemory();
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(410.0f, 680.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M4)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M5)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
@@ -206,7 +306,55 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationWarningCount());
         }
 
-        if (ImGui::CollapsingHeader("Meshing & Culling (M4)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Block Interaction & Palette (M5)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (interaction.currentHit.hit && uiCtx.blockRegistry) {
+                const BlockDef& hitDef = uiCtx.blockRegistry->get(interaction.currentHit.blockId);
+                ImGui::Text("Target: %s (%s)", hitDef.name.c_str(), hitDef.namespacedId.c_str());
+                ImGui::Text("Voxel: (%d, %d, %d) | Normal: (%d, %d, %d) | Dist: %.2f",
+                            interaction.currentHit.blockPos.x,
+                            interaction.currentHit.blockPos.y,
+                            interaction.currentHit.blockPos.z,
+                            interaction.currentHit.faceNormal.x,
+                            interaction.currentHit.faceNormal.y,
+                            interaction.currentHit.faceNormal.z,
+                            interaction.currentHit.distance);
+            } else {
+                ImGui::TextDisabled("Target: <none in reach>");
+            }
+
+            if (uiCtx.world) {
+                ImGui::Text("Modified (Dirty) Chunks: %u", uiCtx.world->stats().dirtyOnDiskCount);
+            }
+
+            ImGui::SliderFloat("Reach Distance", &interaction.reachDistance, 3.0f, 20.0f, "%.1f");
+            ImGui::Checkbox("Show Crosshair & Hotbar", &interaction.showHud);
+            ImGui::SameLine();
+            ImGui::Checkbox("Target Fluids", &interaction.includeFluids);
+
+            if (uiCtx.blockRegistry && ImGui::TreeNode("Block Palette Picker (click to assign to active slot)")) {
+                ImGui::InputText("Filter", m_blockFilter, sizeof(m_blockFilter));
+                ImGui::BeginChild("BlockPaletteScroll", ImVec2(0.0f, 165.0f), true);
+                const size_t totalBlocks = uiCtx.blockRegistry->count();
+                for (BlockId id = 1; id < totalBlocks; ++id) {
+                    const BlockDef& def = uiCtx.blockRegistry->get(id);
+                    if (!containsCaseInsensitive(def.name, m_blockFilter) &&
+                        !containsCaseInsensitive(def.namespacedId, m_blockFilter)) {
+                        continue;
+                    }
+                    const bool isCur = (interaction.activeBlock() == id);
+                    char label[128];
+                    std::snprintf(label, sizeof(label), "[%2u] %s  (%s)",
+                                  static_cast<unsigned>(id), def.name.c_str(), def.namespacedId.c_str());
+                    if (ImGui::Selectable(label, isCur)) {
+                        interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = id;
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::TreePop();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Meshing & Culling (M4)")) {
             ImGui::Checkbox("Greedy Meshing", &streamingSettings.useGreedyMeshing);
             ImGui::SameLine();
             ImGui::Checkbox("Frustum Culling", &renderSettings.enableFrustumCulling);
@@ -235,8 +383,9 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                             ws.totalSlots, ws.readyGpuChunks, ws.emptySkipped);
                 ImGui::Text("Pipeline: Gen %u -> WaitNb %u -> Mesh %u -> Upload %u",
                             ws.generatingCount, ws.waitingNeighbors, ws.meshingCount, ws.pendingUpload);
-                ImGui::Text("Last Frame: +%u uploaded, -%u unloaded",
-                            ws.uploadedLastFrame, ws.unloadedLastFrame);
+                ImGui::Text("World Y: [%d, %d] (384 blocks)",
+                            terrainParams.minChunkY * CHUNK_SIZE,
+                            (terrainParams.maxChunkY + 1) * CHUNK_SIZE - 1);
             }
 
             ImGui::SliderInt("Render Distance", &streamingSettings.renderDistance, 3, 16);
@@ -257,11 +406,11 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             }
         }
 
-        if (ImGui::CollapsingHeader("Camera & Controls", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Camera & Controls")) {
             const glm::vec3 pos = camera.position();
-            const int cx = static_cast<int>(std::floor(pos.x / CHUNK_SIZE));
-            const int cy = static_cast<int>(std::floor(pos.y / CHUNK_SIZE));
-            const int cz = static_cast<int>(std::floor(pos.z / CHUNK_SIZE));
+            const int cx = floorDiv(static_cast<int>(std::floor(pos.x)), CHUNK_SIZE);
+            const int cy = floorDiv(static_cast<int>(std::floor(pos.y)), CHUNK_SIZE);
+            const int cz = floorDiv(static_cast<int>(std::floor(pos.z)), CHUNK_SIZE);
             ImGui::Text("Pos: (%.1f, %.1f, %.1f) | Chunk: (%d, %d, %d)", pos.x, pos.y, pos.z, cx, cy, cz);
 
             if (uiCtx.world && !uiCtx.world->isDemoMode()) {
@@ -301,6 +450,8 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             ImGui::Checkbox("3D Caves", &terrainParams.enableCaves);
             ImGui::SameLine();
             ImGui::Checkbox("Trees", &terrainParams.enableTrees);
+            ImGui::SameLine();
+            ImGui::Checkbox("Flora", &terrainParams.enableFlora);
             if (terrainParams.enableTrees) {
                 ImGui::SliderFloat("Tree Density", &terrainParams.treeDensity, 0.002f, 0.06f, "%.3f");
             }
@@ -313,10 +464,6 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             bool vsync = renderer.vsync();
             if (ImGui::Checkbox("VSync (FIFO)", &vsync)) {
                 renderer.setVsync(vsync);
-            }
-            if (vkCtx.supportsWireframe()) {
-                ImGui::SameLine();
-                ImGui::Checkbox("Wireframe", &renderSettings.wireframe);
             }
             ImGui::Checkbox("Enable AO", &renderSettings.enableAO);
             ImGui::SameLine();
@@ -342,10 +489,11 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
         if (ImGui::CollapsingHeader("Quadral Resource Pack")) {
             ImGui::TextWrapped("Pack: %s", uiCtx.resourcePackPath.c_str());
             ImGui::TextColored(uiCtx.resourcePackLoaded ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
-                               "Status: %s | Texture2DArray: %u layers (%u mips)",
+                               "Status: %s | Texture2DArray: %u layers (%u mips) | %zu blocks",
                                uiCtx.resourcePackLoaded ? "Loaded" : "Fallback",
                                renderer.textureArray().layerCount(),
-                               renderer.textureArray().mipLevels());
+                               renderer.textureArray().mipLevels(),
+                               uiCtx.blockRegistry ? uiCtx.blockRegistry->count() : 0u);
             if (uiCtx.textureLayerNames && ImGui::TreeNode("Loaded Texture Layers")) {
                 for (size_t i = 0; i < uiCtx.textureLayerNames->size(); ++i) {
                     ImGui::Text("[%2zu] %s", i, (*uiCtx.textureLayerNames)[i].c_str());

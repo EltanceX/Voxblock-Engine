@@ -1,11 +1,13 @@
 #include "app/application.h"
 #include "core/log.h"
+#include "voxel/raycast.h"
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace voxel {
 
@@ -19,7 +21,7 @@ void Application::resetCameraToWorldSpawn() {
     if (m_world.isDemoMode()) {
         m_camera.lookAt({ 16.0f, 13.0f, 16.0f });
     } else {
-        m_camera.lookAt({ spawn.x + 48.0f, spawn.y - 16.0f, spawn.z + 48.0f });
+        m_camera.lookAt({ spawn.x + 32.0f, spawn.y - 12.0f, spawn.z + 32.0f });
     }
 }
 
@@ -32,6 +34,44 @@ void Application::syncFogToRenderDistance() {
     m_renderSettings.fogStart = std::max(32.0f, maxDist * 0.58f);
     m_renderSettings.fogEnd   = std::max(64.0f, maxDist * 0.96f);
     m_lastRenderDistance      = m_streamingSettings.renderDistance;
+}
+
+void Application::processPendingBlockActions() {
+    const bool doBreak = m_pendingBreakBlock;
+    const bool doPlace = m_pendingPlaceBlock;
+    const bool doPick  = m_pendingPickBlock;
+    m_pendingBreakBlock = false;
+    m_pendingPlaceBlock = false;
+    m_pendingPickBlock  = false;
+
+    if (!m_interaction.currentHit.hit) {
+        return;
+    }
+
+    if (doBreak) {
+        m_world.setBlock(m_interaction.currentHit.blockPos, Block::Air);
+    } else if (doPlace) {
+        const glm::ivec3 placePos = m_interaction.currentHit.blockPos + m_interaction.currentHit.faceNormal;
+        const BlockId    placeId  = m_interaction.activeBlock();
+        if (placeId == Block::Air) return;
+
+        // Prevent placing a solid block directly overlapping the camera position
+        const glm::vec3 cam = m_camera.position();
+        constexpr float pad = 0.32f;
+        const bool overlapsCam =
+            (cam.x + pad > static_cast<float>(placePos.x) && cam.x - pad < static_cast<float>(placePos.x + 1)) &&
+            (cam.y + pad > static_cast<float>(placePos.y) && cam.y - pad < static_cast<float>(placePos.y + 1)) &&
+            (cam.z + pad > static_cast<float>(placePos.z) && cam.z - pad < static_cast<float>(placePos.z + 1));
+
+        if (!overlapsCam || m_blockRegistry.get(placeId).shape == BlockShape::CrossQuad) {
+            m_world.setBlock(placePos, placeId);
+        }
+    } else if (doPick) {
+        const BlockId hitId = m_interaction.currentHit.blockId;
+        if (hitId != Block::Air) {
+            m_interaction.hotbar[static_cast<size_t>(m_interaction.activeSlot)] = hitId;
+        }
+    }
 }
 
 bool Application::init(const EngineConfig& config) {
@@ -53,7 +93,37 @@ bool Application::init(const EngineConfig& config) {
                 } else {
                     m_window.requestClose();
                 }
+            } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+                if (m_camera.isCursorLocked() || !m_debugUi.wantsKeyboard()) {
+                    m_interaction.activeSlot = key - GLFW_KEY_1;
+                }
             }
+        }
+    });
+
+    m_window.setMouseButtonCallback([this](int button, int action, int /*mods*/) {
+        if (action != GLFW_PRESS) return;
+        // Block break/place/pick active when cursor is locked (FPS play mode)
+        if (!m_camera.isCursorLocked()) return;
+
+        if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            m_pendingBreakBlock = true;
+        } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+            m_pendingPlaceBlock = true;
+        } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+            m_pendingPickBlock = true;
+        }
+    });
+
+    m_window.setScrollCallback([this](double /*xoffset*/, double yoffset) {
+        if (!m_camera.isCursorLocked() && m_debugUi.wantsMouse()) {
+            return;
+        }
+        const int n = static_cast<int>(InteractionState::HOTBAR_SIZE);
+        if (yoffset > 0.0) {
+            m_interaction.activeSlot = (m_interaction.activeSlot + n - 1) % n;
+        } else if (yoffset < 0.0) {
+            m_interaction.activeSlot = (m_interaction.activeSlot + 1) % n;
         }
     });
 
@@ -69,7 +139,6 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    // Initialize multithreaded streaming World
     m_world.init(&m_blockRegistry, m_terrainParams);
     m_world.setStreamingCallbacks(
         [this](const ChunkCoord& coord, const ChunkMeshData& mesh) -> bool {
@@ -92,7 +161,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M4 initialization complete (Greedy Meshing + Frustum Culling + Streaming)");
+    log::info("M5 initialization complete (81 blocks, y=[-64,319], DDA Raycast Break/Place, Greedy + Frustum)");
     return true;
 }
 
@@ -101,7 +170,8 @@ int Application::run() {
     const auto startTime = Clock::now();
     auto       lastTime  = startTime;
 
-    uint32_t renderedFrames = 0;
+    uint32_t renderedFrames    = 0;
+    bool     smokeEditedTested = false;
 
     while (!m_window.shouldClose()) {
         m_window.pollEvents();
@@ -111,7 +181,6 @@ int Application::run() {
         const float elapsed = std::chrono::duration<float>(now - startTime).count();
         lastTime            = now;
 
-        // Wait on frame fence & prepare per-frame zero-stall staging ring buffer
         if (!m_renderer.beginFrame()) {
             break;
         }
@@ -119,13 +188,39 @@ int Application::run() {
         m_debugUi.beginFrame();
         m_camera.update(m_window.handle(), dt, m_debugUi.wantsMouse(), m_debugUi.wantsKeyboard());
 
-        // In smoke-test mode, gently glide camera forward to exercise streaming + unloading
         if (m_config.smokeTestFrames > 0) {
-            m_camera.setPosition(m_camera.position() + glm::vec3(1.5f, 0.0f, 1.0f));
+            m_camera.setPosition(m_camera.position() + glm::vec3(1.2f, 0.0f, 0.8f));
         }
 
-        // Advance multithreaded chunk streaming & budgeted GPU staging uploads
+        // Advance multithreaded streaming & budgeted uploads
         m_world.update(m_camera.position(), m_streamingSettings);
+
+        // Run 3D DDA voxel raycast from camera
+        m_interaction.currentHit = raycastVoxelDDA(
+            m_camera.position(),
+            m_camera.forward(),
+            m_interaction.reachDistance,
+            [this](const glm::ivec3& p) { return m_world.getBlock(p); },
+            m_blockRegistry,
+            m_interaction.includeFluids);
+
+        // Process queued Left/Right/Middle block edit clicks (0-frame latency remesh)
+        processPendingBlockActions();
+
+        // In smoke test mode, exercise live setBlock + immediate remesh once nearby terrain has streamed in
+        if (m_config.smokeTestFrames > 0 && !smokeEditedTested && renderedFrames == 40) {
+            const glm::ivec3 testCol(static_cast<int>(std::floor(m_camera.position().x)),
+                                     0,
+                                     static_cast<int>(std::floor(m_camera.position().z)));
+            const ColumnSample col = m_world.generator().sampleColumn(testCol.x, testCol.z);
+            const glm::ivec3 surfacePos(testCol.x, col.surfaceY, testCol.z);
+            if (m_world.setBlock(surfacePos, Block::Air) &&
+                m_world.setBlock(surfacePos + glm::ivec3(0, 1, 0), Block::Glowstone)) {
+                smokeEditedTested = true;
+                log::info("Smoke test verified live CoW block break/place at (%d, %d, %d)",
+                          surfacePos.x, surfacePos.y, surfacePos.z);
+            }
+        }
 
         DebugUiContext uiCtx{};
         uiCtx.deltaSeconds       = dt;
@@ -137,7 +232,7 @@ int Application::run() {
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
-            m_terrainParams, m_streamingSettings, uiCtx);
+            m_terrainParams, m_streamingSettings, m_interaction, uiCtx);
 
         if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
             syncFogToRenderDistance();
@@ -158,6 +253,15 @@ int Application::run() {
             resetCameraToWorldSpawn();
         }
 
+        SelectionBox selectionBox{};
+        if (m_interaction.currentHit.hit) {
+            constexpr float eps = 0.004f;
+            selectionBox.visible = true;
+            selectionBox.minP    = glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps);
+            selectionBox.maxP    = glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps);
+            selectionBox.color   = { 0.04f, 0.04f, 0.04f, 0.92f };
+        }
+
         const VkExtent2D extent = m_renderer.swapchain().extent();
         const float aspect = (extent.height > 0)
             ? (static_cast<float>(extent.width) / static_cast<float>(extent.height))
@@ -165,7 +269,7 @@ int Application::run() {
         const glm::mat4 viewProj = m_camera.viewProjectionMatrix(aspect);
 
         const bool ok = m_renderer.renderFrame(
-            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings,
+            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, selectionBox,
             [this](VkCommandBuffer cmd) {
                 m_debugUi.endFrameAndRender(cmd);
             });
@@ -178,9 +282,9 @@ int Application::run() {
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
-            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, opaqueTris=%u, waterTris=%u, emptySkipped=%u); shutting down cleanly",
+            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, dirty=%u, opaqueTris=%u, waterTris=%u); shutting down cleanly",
                       renderedFrames, rs.gpuChunks, rs.visibleChunks, rs.culledChunks,
-                      rs.opaqueTriangles, rs.waterTriangles, ws.emptySkipped);
+                      ws.dirtyOnDiskCount, rs.opaqueTriangles, rs.waterTriangles);
             break;
         }
     }
@@ -203,7 +307,6 @@ void Application::shutdown() {
     if (!m_initialized && !m_window.handle()) {
         return;
     }
-    // Shut down worker threads before tearing down GPU resources
     m_world.shutdown();
     m_renderer.context().waitIdle();
     m_debugUi.shutdown();

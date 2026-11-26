@@ -11,10 +11,11 @@ namespace voxel {
 
 namespace {
 
-constexpr int32_t PRIORITY_BASE_MESH = 1'000'000;
-constexpr int32_t PRIORITY_BASE_GEN  =   500'000;
+constexpr int32_t PRIORITY_BASE_URGENT = 2'000'000;
+constexpr int32_t PRIORITY_BASE_MESH   = 1'000'000;
+constexpr int32_t PRIORITY_BASE_GEN    =   500'000;
 
-constexpr int MAX_GEN_DISPATCH_PER_FRAME  = 48;
+constexpr int MAX_GEN_DISPATCH_PER_FRAME  = 64;
 constexpr int MAX_MESH_DISPATCH_PER_FRAME = 32;
 
 inline int horizontalDistSq(const ChunkCoord& a, const ChunkCoord& b) noexcept {
@@ -30,13 +31,15 @@ World::~World() {
 }
 
 void World::init(const BlockRegistry* registry, const TerrainParams& params) {
-    m_registry  = registry;
-    m_generator = std::make_shared<TerrainGenerator>(params);
+    m_registry   = registry;
+    m_generator  = std::make_shared<TerrainGenerator>(params);
     m_threadPool.init(0);
     m_worldEpoch = 1;
     m_demoMode   = false;
-    log::info("Streaming World initialized (minY=%d, maxY=%d, workers=%u)",
-              params.minChunkY, params.maxChunkY, m_threadPool.workerCount());
+    log::info("Streaming World initialized (chunkY=%d..%d => y=%d..%d, workers=%u)",
+              params.minChunkY, params.maxChunkY,
+              params.minChunkY * CHUNK_SIZE, (params.maxChunkY + 1) * CHUNK_SIZE - 1,
+              m_threadPool.workerCount());
 }
 
 void World::shutdown() {
@@ -78,8 +81,9 @@ void World::resetTerrain(const TerrainParams& params) {
     m_demoMode  = false;
     m_generator = std::make_shared<TerrainGenerator>(params);
     clearWorldState();
-    log::info("Streaming world reset (seed=%d, seaLevel=%d, caves=%s, trees=%s)",
+    log::info("Streaming world reset (seed=%d, seaLevel=%d, y=%d..%d, caves=%s, trees=%s)",
               params.seed, params.seaLevel,
+              params.minChunkY * CHUNK_SIZE, (params.maxChunkY + 1) * CHUNK_SIZE - 1,
               params.enableCaves ? "ON" : "OFF",
               params.enableTrees ? "ON" : "OFF");
 }
@@ -120,13 +124,131 @@ void World::loadDemoChunk() {
     refreshStats(1, 0);
 }
 
+BlockId World::getBlock(const glm::ivec3& worldPos) const {
+    const ChunkCoord coord = worldToChunkCoord(worldPos);
+    auto it = m_slots.find(coord);
+    if (it == m_slots.end() || !it->second.voxels) {
+        return Block::Air;
+    }
+    const glm::ivec3 local = worldToLocalCoord(worldPos);
+    return it->second.voxels->get(local.x, local.y, local.z);
+}
+
+ChunkNeighborPointers World::gatherNeighborPointers(const ChunkCoord& coord) const {
+    ChunkNeighborPointers nb{};
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                auto it = m_slots.find(coord + ChunkCoord{ dx, dy, dz });
+                if (it != m_slots.end() && it->second.voxels) {
+                    nb.set(dx, dy, dz, it->second.voxels.get());
+                }
+            }
+        }
+    }
+    return nb;
+}
+
+void World::remeshChunkImmediate(const ChunkCoord& coord, ChunkSlot& slot) {
+    if (!m_registry || !slot.voxels) return;
+
+    if (slot.voxels->nonAirCount == 0) {
+        slot.state       = ChunkState::Ready;
+        slot.isEmptyMesh = true;
+        if (slot.hasGpuMesh && m_onUnload) {
+            m_onUnload(coord);
+            slot.hasGpuMesh = false;
+        }
+        return;
+    }
+
+    const ChunkNeighborPointers nb = gatherNeighborPointers(coord);
+    ChunkMeshData mesh = buildChunkMesh(*slot.voxels, *m_registry, &nb, m_meshingMode);
+    if (mesh.empty()) {
+        slot.state       = ChunkState::Ready;
+        slot.isEmptyMesh = true;
+        if (slot.hasGpuMesh && m_onUnload) {
+            m_onUnload(coord);
+            slot.hasGpuMesh = false;
+        }
+    } else if (m_onUpload && m_onUpload(coord, mesh)) {
+        slot.state       = ChunkState::Ready;
+        slot.hasGpuMesh  = true;
+        slot.isEmptyMesh = false;
+    } else {
+        // Staging full this frame: queue at front so it uploads immediately next frame
+        slot.state       = ChunkState::PendingUpload;
+        slot.isEmptyMesh = false;
+        m_pendingUploads.push_front(CompletedMeshJob{ m_worldEpoch, m_meshingMode, coord, std::move(mesh) });
+    }
+}
+
+bool World::setBlock(const glm::ivec3& worldPos, BlockId newId) {
+    if (!m_demoMode) {
+        const int minY = m_generator->params().minChunkY * CHUNK_SIZE;
+        const int maxY = (m_generator->params().maxChunkY + 1) * CHUNK_SIZE - 1;
+        if (worldPos.y < minY || worldPos.y > maxY) {
+            return false;
+        }
+    }
+
+    const ChunkCoord coord = worldToChunkCoord(worldPos);
+    auto it = m_slots.find(coord);
+    if (it == m_slots.end() || !it->second.voxels) {
+        return false;
+    }
+
+    const glm::ivec3 local = worldToLocalCoord(worldPos);
+    const BlockId    oldId = it->second.voxels->get(local.x, local.y, local.z);
+    if (oldId == newId) {
+        return false;
+    }
+
+    // Copy-on-Write 64KB clone so worker threads holding previous shared_ptr snapshots remain 100% lock-free
+    auto nextVoxels = std::make_shared<ChunkVoxelData>(*it->second.voxels);
+    nextVoxels->set(local.x, local.y, local.z, newId);
+    it->second.voxels      = std::move(nextVoxels);
+    it->second.dirtyOnDisk = true;
+
+    // 0-frame-latency immediate remesh of the edited chunk
+    remeshChunkImmediate(coord, it->second);
+
+    // Remesh boundary neighbors (face neighbors immediately to prevent 1-frame cracks, edge/corner AO neighbors urgently)
+    const int bx = (local.x == 0) ? -1 : (local.x == CHUNK_SIZE - 1 ? 1 : 0);
+    const int by = (local.y == 0) ? -1 : (local.y == CHUNK_SIZE - 1 ? 1 : 0);
+    const int bz = (local.z == 0) ? -1 : (local.z == CHUNK_SIZE - 1 ? 1 : 0);
+
+    for (int dy = (by == -1 ? -1 : 0); dy <= (by == 1 ? 1 : 0); ++dy) {
+        for (int dz = (bz == -1 ? -1 : 0); dz <= (bz == 1 ? 1 : 0); ++dz) {
+            for (int dx = (bx == -1 ? -1 : 0); dx <= (bx == 1 ? 1 : 0); ++dx) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                const ChunkCoord nbCoord = coord + ChunkCoord{ dx, dy, dz };
+                auto nbIt = m_slots.find(nbCoord);
+                if (nbIt == m_slots.end() || !nbIt->second.voxels || nbIt->second.voxels->nonAirCount == 0) {
+                    continue;
+                }
+                const int manhattan = std::abs(dx) + std::abs(dy) + std::abs(dz);
+                if (manhattan == 1) {
+                    remeshChunkImmediate(nbCoord, nbIt->second);
+                } else {
+                    nbIt->second.state = ChunkState::QueuedMesh;
+                    submitMeshJob(nbCoord, nbIt->second, 0, m_meshingMode, true);
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 bool World::hasAllNeighborsGenerated(const ChunkCoord& coord) const {
     const int minY = m_generator->params().minChunkY;
     const int maxY = m_generator->params().maxChunkY;
 
     for (int dy = -1; dy <= 1; ++dy) {
         const int ny = coord.y + dy;
-        if (ny < minY || ny > maxY) continue; // Out of vertical bounds treated as empty air
+        if (ny < minY || ny > maxY) continue;
 
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
@@ -154,10 +276,9 @@ void World::submitTerrainJob(const ChunkCoord& coord, int distSq) {
     });
 }
 
-void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode) {
+void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode, bool urgent) {
     if (!m_registry || !slot.voxels) return;
 
-    // Zero-lock 3x3x3 immutable neighbor snapshot
     std::array<std::shared_ptr<const ChunkVoxelData>, 27> snapshot{};
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dz = -1; dz <= 1; ++dz) {
@@ -177,8 +298,9 @@ void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int di
 
     const uint64_t       epoch    = m_worldEpoch;
     const BlockRegistry* registry = m_registry;
+    const int32_t        priority = (urgent ? PRIORITY_BASE_URGENT : PRIORITY_BASE_MESH) - distSq;
 
-    m_threadPool.enqueue(PRIORITY_BASE_MESH - distSq, [this, epoch, coord, registry, mode, snap = std::move(snapshot)]() {
+    m_threadPool.enqueue(priority, [this, epoch, coord, registry, mode, snap = std::move(snapshot)]() {
         const ChunkVoxelData* center = snap[13].get();
         if (!center) return;
 
@@ -251,12 +373,12 @@ void World::processBudgetedUploads(const StreamingSettings& settings) {
     using Clock = std::chrono::steady_clock;
     const auto tStart = Clock::now();
 
-    uint32_t uploaded = 0;
+    uint32_t  uploaded   = 0;
     const int maxUploads = std::max(1, settings.maxUploadsPerFrame);
 
     while (!m_pendingUploads.empty() && static_cast<int>(uploaded) < maxUploads) {
         auto& job = m_pendingUploads.front();
-        if (job.epoch != m_worldEpoch) {
+        if (job.epoch != m_worldEpoch || job.mode != m_meshingMode) {
             m_pendingUploads.pop_front();
             continue;
         }
@@ -269,7 +391,6 @@ void World::processBudgetedUploads(const StreamingSettings& settings) {
 
         if (m_onUpload) {
             if (!m_onUpload(job.coord, job.mesh)) {
-                // Staging ring buffer for this frame is full; retry remaining meshes next frame
                 break;
             }
             it->second.hasGpuMesh = true;
@@ -288,9 +409,9 @@ void World::processBudgetedUploads(const StreamingSettings& settings) {
 }
 
 void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettings& settings) {
-    const int renderDist  = std::clamp(settings.renderDistance, 2, 20);
-    const int genRadius   = renderDist + 1; // 1-chunk voxel border so every rendered chunk has 26 neighbors
-    const int unloadDist  = genRadius + std::max(1, settings.unloadMargin);
+    const int renderDist   = std::clamp(settings.renderDistance, 2, 20);
+    const int genRadius    = renderDist + 1;
+    const int unloadDist   = genRadius + std::max(1, settings.unloadMargin);
 
     const int renderDistSq = renderDist * renderDist;
     const int genRadiusSq  = genRadius * genRadius;
@@ -298,14 +419,13 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
 
     const ChunkCoord camChunk{
         static_cast<int>(std::floor(cameraPos.x / CHUNK_SIZE)),
-        0,
+        static_cast<int>(std::floor(cameraPos.y / CHUNK_SIZE)),
         static_cast<int>(std::floor(cameraPos.z / CHUNK_SIZE))
     };
 
     const int minY = m_generator->params().minChunkY;
     const int maxY = m_generator->params().maxChunkY;
 
-    // 1. Unload distant chunks beyond hysteresis radius
     uint32_t unloaded = 0;
     for (auto it = m_slots.begin(); it != m_slots.end();) {
         if (horizontalDistSq(it->first, camChunk) > unloadDistSq) {
@@ -320,15 +440,14 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
     }
     m_stats.unloadedLastFrame = unloaded;
 
-    // 2. Collect missing chunks within cylindrical genRadius and dispatch nearest-first
     struct Candidate {
         ChunkCoord coord;
         int        distSq;
+        int        dyAbs;
     };
 
-    // Only keep worker queue comfortably stocked so camera turns stay responsive
     const size_t poolBacklog = m_threadPool.pendingCount();
-    if (poolBacklog < 256) {
+    if (poolBacklog < 384) {
         std::vector<Candidate> genCandidates;
         for (int dz = -genRadius; dz <= genRadius; ++dz) {
             for (int dx = -genRadius; dx <= genRadius; ++dx) {
@@ -340,7 +459,8 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
                 for (int cy = minY; cy <= maxY; ++cy) {
                     const ChunkCoord coord{ cx, cy, cz };
                     if (m_slots.find(coord) == m_slots.end()) {
-                        genCandidates.push_back(Candidate{ coord, d2 });
+                        // Prioritize surface-level chunks near camera Y first
+                        genCandidates.push_back(Candidate{ coord, d2, std::abs(cy - camChunk.y) });
                     }
                 }
             }
@@ -353,7 +473,7 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
                               genCandidates.end(),
                               [](const Candidate& a, const Candidate& b) {
                                   if (a.distSq != b.distSq) return a.distSq < b.distSq;
-                                  return a.coord.y < b.coord.y;
+                                  return a.dyAbs < b.dyAbs;
                               });
 
             for (size_t i = 0; i < count; ++i) {
@@ -361,12 +481,11 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
                 ChunkSlot slot{};
                 slot.state = ChunkState::QueuedGen;
                 m_slots.emplace(coord, std::move(slot));
-                submitTerrainJob(coord, genCandidates[i].distSq);
+                submitTerrainJob(coord, genCandidates[i].distSq * 4 + genCandidates[i].dyAbs);
             }
         }
     }
 
-    // 3. Collect generated/dirty chunks within renderDist whose 26 neighbors are ready -> dispatch meshing
     std::vector<Candidate> meshCandidates;
     for (const auto& [coord, slot] : m_slots) {
         if (slot.state != ChunkState::Generated && slot.state != ChunkState::Dirty) {
@@ -376,7 +495,7 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
         if (d2 > renderDistSq) continue;
         if (!hasAllNeighborsGenerated(coord)) continue;
 
-        meshCandidates.push_back(Candidate{ coord, d2 });
+        meshCandidates.push_back(Candidate{ coord, d2, std::abs(coord.y - camChunk.y) });
     }
 
     if (!meshCandidates.empty()) {
@@ -384,13 +503,16 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
         std::partial_sort(meshCandidates.begin(),
                           meshCandidates.begin() + static_cast<ptrdiff_t>(count),
                           meshCandidates.end(),
-                          [](const Candidate& a, const Candidate& b) { return a.distSq < b.distSq; });
+                          [](const Candidate& a, const Candidate& b) {
+                              if (a.distSq != b.distSq) return a.distSq < b.distSq;
+                              return a.dyAbs < b.dyAbs;
+                          });
 
         for (size_t i = 0; i < count; ++i) {
             auto it = m_slots.find(meshCandidates[i].coord);
             if (it == m_slots.end()) continue;
             it->second.state = ChunkState::QueuedMesh;
-            submitMeshJob(it->first, it->second, meshCandidates[i].distSq, m_meshingMode);
+            submitMeshJob(it->first, it->second, meshCandidates[i].distSq * 4 + meshCandidates[i].dyAbs, m_meshingMode);
         }
     }
 }
@@ -405,6 +527,7 @@ void World::refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame)
     s.poolActiveWorkers = m_threadPool.activeCount();
 
     for (const auto& [coord, slot] : m_slots) {
+        if (slot.dirtyOnDisk) s.dirtyOnDiskCount++;
         switch (slot.state) {
             case ChunkState::QueuedGen:     s.generatingCount++;  break;
             case ChunkState::Generated:
@@ -456,7 +579,7 @@ glm::vec3 World::recommendedSpawnPosition() const {
         return { -10.0f, 26.0f, -10.0f };
     }
     const ColumnSample center = m_generator->sampleColumn(16, 16);
-    const float spawnY = static_cast<float>(std::max(center.surfaceY, m_generator->params().seaLevel)) + 28.0f;
+    const float spawnY = static_cast<float>(std::max(center.surfaceY, m_generator->params().seaLevel)) + 16.0f;
     return { 16.0f, spawnY, 16.0f };
 }
 

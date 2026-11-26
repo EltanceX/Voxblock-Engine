@@ -26,6 +26,8 @@ set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/voxel.vert"
     "${SHADER_SRC_DIR}/voxel_opaque.frag"
     "${SHADER_SRC_DIR}/voxel_water.frag"
+    "${SHADER_SRC_DIR}/debug_line.vert"
+    "${SHADER_SRC_DIR}/debug_line.frag"
 )
 
 set(SHADER_SPV_OUTPUTS "")
@@ -60,6 +62,7 @@ add_executable(voxel_engine
     src/assets/texture_pack.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
+    src/voxel/raycast.cpp
     src/voxel/terrain_gen.cpp
     src/voxel/world.cpp
     src/render/vk_context.cpp

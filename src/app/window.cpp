@@ -36,6 +36,8 @@ bool Window::init(uint32_t width, uint32_t height, const std::string& title) {
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, framebufferResizeCallback);
     glfwSetKeyCallback(m_window, keyCallback);
+    glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
+    glfwSetScrollCallback(m_window, scrollCallback);
 
     log::info("GLFW window created (%ux%u)", width, height);
     return true;
@@ -87,6 +89,14 @@ void Window::setKeyCallback(std::function<void(int, int, int)> callback) {
     m_onKey = std::move(callback);
 }
 
+void Window::setMouseButtonCallback(std::function<void(int, int, int)> callback) {
+    m_onMouseButton = std::move(callback);
+}
+
+void Window::setScrollCallback(std::function<void(double, double)> callback) {
+    m_onScroll = std::move(callback);
+}
+
 void Window::framebufferResizeCallback(GLFWwindow* window, int /*width*/, int /*height*/) {
     if (auto* self = static_cast<Window*>(glfwGetWindowUserPointer(window))) {
         self->m_resized = true;
@@ -97,6 +107,22 @@ void Window::keyCallback(GLFWwindow* window, int key, int /*scancode*/, int acti
     if (auto* self = static_cast<Window*>(glfwGetWindowUserPointer(window))) {
         if (self->m_onKey) {
             self->m_onKey(key, action, mods);
+        }
+    }
+}
+
+void Window::mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
+    if (auto* self = static_cast<Window*>(glfwGetWindowUserPointer(window))) {
+        if (self->m_onMouseButton) {
+            self->m_onMouseButton(button, action, mods);
+        }
+    }
+}
+
+void Window::scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
+    if (auto* self = static_cast<Window*>(glfwGetWindowUserPointer(window))) {
+        if (self->m_onScroll) {
+            self->m_onScroll(xoffset, yoffset);
         }
     }
 }

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "assets/block_registry.h"
+#include "voxel/raycast.h"
+
 #include <vulkan/vulkan.h>
 
 #include <array>
@@ -13,12 +16,36 @@ namespace voxel {
 
 class Renderer;
 class Camera;
-class BlockRegistry;
 class World;
 struct SkySettings;
 struct RenderSettings;
 struct TerrainParams;
 struct StreamingSettings;
+
+struct InteractionState {
+    static constexpr size_t HOTBAR_SIZE = 9;
+
+    std::array<BlockId, HOTBAR_SIZE> hotbar = {
+        Block::Cobblestone,
+        Block::OakPlanks,
+        Block::Glass,
+        Block::Glowstone,
+        Block::StoneBricks,
+        Block::Bricks,
+        Block::Torch,
+        Block::Deepslate,
+        Block::TNT
+    };
+    int        activeSlot    = 0;
+    float      reachDistance = 8.0f;
+    bool       includeFluids = false;
+    bool       showHud       = true;
+    RaycastHit currentHit{};
+
+    BlockId activeBlock() const noexcept {
+        return hotbar[static_cast<size_t>(activeSlot % static_cast<int>(HOTBAR_SIZE))];
+    }
+};
 
 struct DebugUiContext {
     float                           deltaSeconds       = 0.0f;
@@ -59,11 +86,16 @@ public:
                                 RenderSettings&       renderSettings,
                                 TerrainParams&        terrainParams,
                                 StreamingSettings&    streamingSettings,
+                                InteractionState&     interaction,
                                 const DebugUiContext& ctx);
     void endFrameAndRender(VkCommandBuffer cmd);
 
 private:
     static constexpr size_t FRAME_HISTORY_SIZE = 120;
+
+    void drawCrosshairAndHotbar(const Camera&           camera,
+                                const InteractionState& interaction,
+                                const BlockRegistry*    registry) const;
 
     VkDevice         m_device         = VK_NULL_HANDLE;
     VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
@@ -71,6 +103,7 @@ private:
     bool             m_visible        = true;
     bool             m_showDemoWindow = false;
     float            m_teleportPos[3] = { 16.0f, 96.0f, 16.0f };
+    char             m_blockFilter[64]{};
 
     std::array<float, FRAME_HISTORY_SIZE> m_frameTimesMs{};
     size_t                                m_historyOffset = 0;
