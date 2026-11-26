@@ -326,11 +326,19 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
 
             const double poolUsedMB = static_cast<double>(stats.poolUsedBytes) / (1024.0 * 1024.0);
             const double poolCapMB  = static_cast<double>(stats.poolCapacityBytes) / (1024.0 * 1024.0);
+            const double poolPct    = (poolCapMB > 0.0) ? (100.0 * poolUsedMB / poolCapMB) : 0.0;
             const double usedMB     = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
             const double budgetMB   = static_cast<double>(memStats.budgetBytes) / (1024.0 * 1024.0);
             const double stagedKB   = static_cast<double>(stats.stagedBytesLast) / 1024.0;
-            ImGui::Text("MegaPool: %.1f / %.0f MB (%u slices) | Staged: %.0f KB",
-                        poolUsedMB, poolCapMB, stats.poolAllocations, stagedKB);
+            const bool   poolHigh   = (poolPct >= 92.0) || (uiCtx.world && uiCtx.world->stats().megaPoolFull);
+            if (poolHigh) {
+                ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.20f, 1.0f),
+                                   "MegaPool: %.1f / %.0f MB (%.0f%% FULL - evicting farthest!)",
+                                   poolUsedMB, poolCapMB, poolPct);
+            } else {
+                ImGui::Text("MegaPool: %.1f / %.0f MB (%.0f%%, %u slices) | Staged: %.0f KB",
+                            poolUsedMB, poolCapMB, poolPct, stats.poolAllocations, stagedKB);
+            }
             ImGui::Text("VRAM (VMA): %.1f / %.1f MB | Val: %s (E:%u W:%u)",
                         usedMB, budgetMB,
                         vkCtx.validationEnabled() ? "ON" : "OFF",
@@ -587,8 +595,8 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 const auto& ws = uiCtx.world->stats();
                 ImGui::Text("Workers: %u active / %u total | Queue: %u jobs",
                             ws.poolActiveWorkers, ws.workerCount, ws.poolQueuedJobs);
-                ImGui::Text("Slots: %u | Ready GPU: %u | Empty: %u",
-                            ws.totalSlots, ws.readyGpuChunks, ws.emptySkipped);
+                ImGui::Text("Slots: %u | Ready GPU: %u | Empty: %u | Evicted: %u",
+                            ws.totalSlots, ws.readyGpuChunks, ws.emptySkipped, ws.evictedTotal);
                 ImGui::Text("Pipeline: Gen %u -> WaitNb %u -> Mesh %u -> Upload %u",
                             ws.generatingCount, ws.waitingNeighbors, ws.meshingCount, ws.pendingUpload);
                 ImGui::Text("World Y: [%d, %d] (384 blocks)",

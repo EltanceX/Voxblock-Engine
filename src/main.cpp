@@ -83,6 +83,8 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
             cfg.vsync = false;
         } else if (arg == "--vram-pool-mb" && i + 1 < args.size()) {
             cfg.vramPoolMB = static_cast<uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+        } else if (arg == "--render-distance" && i + 1 < args.size()) {
+            cfg.renderDistance = static_cast<int>(std::strtol(args[++i].c_str(), nullptr, 10));
         } else if (arg == "--saves-dir" && i + 1 < args.size()) {
             cfg.savesRootDir = args[++i];
             explicitSavesDir = true;

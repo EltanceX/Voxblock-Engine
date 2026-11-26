@@ -50,7 +50,7 @@ struct GpuChunkPoolStats {
 
 class GpuChunkPool {
 public:
-    static constexpr uint32_t MAX_GPU_CHUNKS = 8192;
+    static constexpr uint32_t MAX_GPU_CHUNKS = 32768;
 
     struct SlotEntry {
         bool            occupied = false;

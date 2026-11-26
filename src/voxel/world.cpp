@@ -116,6 +116,10 @@ void World::clearWorldState() {
     }
     m_pendingUploads.clear();
     m_slots.clear();
+    m_megaPoolConstrained = false;
+    m_poolEvictCooldown   = 0;
+    m_maxPoolRadiusSq     = std::numeric_limits<int>::max();
+    m_evictedTotal        = 0;
 
     if (m_onClearGpu) {
         m_onClearGpu();
@@ -162,7 +166,7 @@ void World::loadDemoChunk() {
 
     if (m_registry && m_onUpload) {
         const ChunkMeshData mesh = buildChunkMesh(*voxels, *m_registry, nullptr, m_meshingMode);
-        if (!mesh.empty() && m_onUpload(origin, mesh)) {
+        if (!mesh.empty() && m_onUpload(origin, mesh) == MeshUploadStatus::Ok) {
             slot.hasGpuMesh = true;
         }
     }
@@ -218,15 +222,15 @@ void World::remeshChunkImmediate(const ChunkCoord& coord, ChunkSlot& slot) {
             m_onUnload(coord);
             slot.hasGpuMesh = false;
         }
-    } else if (m_onUpload && m_onUpload(coord, mesh)) {
+    } else if (m_onUpload && m_onUpload(coord, mesh) == MeshUploadStatus::Ok) {
         slot.state       = ChunkState::Ready;
         slot.hasGpuMesh  = true;
         slot.isEmptyMesh = false;
     } else {
-        // Staging full this frame: queue at front so it uploads immediately next frame
+        // Staging or pool full this frame: queue urgent so it uploads immediately next frame
         slot.state       = ChunkState::PendingUpload;
         slot.isEmptyMesh = false;
-        m_pendingUploads.push_front(CompletedMeshJob{ m_worldEpoch, m_meshingMode, coord, std::move(mesh) });
+        m_pendingUploads.push_back(CompletedMeshJob{ m_worldEpoch, m_meshingMode, true, coord, std::move(mesh) });
     }
 }
 
@@ -355,7 +359,7 @@ void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int di
     const BlockRegistry* registry = m_registry;
     const int32_t        priority = (urgent ? PRIORITY_BASE_URGENT : PRIORITY_BASE_MESH) - distSq;
 
-    m_threadPool.enqueue(priority, [this, epoch, coord, registry, mode, snap = std::move(snapshot)]() {
+    m_threadPool.enqueue(priority, [this, epoch, coord, registry, mode, urgent, snap = std::move(snapshot)]() {
         const ChunkVoxelData* center = snap[13].get();
         if (!center) return;
 
@@ -367,7 +371,7 @@ void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int di
         ChunkMeshData mesh = buildChunkMesh(*center, *registry, &nbPtrs, mode);
 
         std::lock_guard<std::mutex> lock(m_meshDoneMutex);
-        m_meshDoneQueue.push_back(CompletedMeshJob{ epoch, mode, coord, std::move(mesh) });
+        m_meshDoneQueue.push_back(CompletedMeshJob{ epoch, mode, urgent, coord, std::move(mesh) });
     });
 }
 
@@ -424,40 +428,181 @@ void World::drainCompletedMeshJobs() {
     }
 }
 
-void World::processBudgetedUploads(const StreamingSettings& settings) {
+uint32_t World::evictFarthestGpuChunks(const ChunkCoord& camChunk,
+                                       int               incomingDistSq,
+                                       bool              urgent,
+                                       uint32_t          maxEvict) {
+    if (!m_onUnload || maxEvict == 0) {
+        return 0;
+    }
+
+    struct EvictCand {
+        ChunkCoord coord;
+        int        distSq;
+        int        dyAbs;
+    };
+
+    // Hysteresis margin (+4 on distSq) prevents ping-pong eviction at the exact same radius
+    const int minEvictDistSq = urgent ? (incomingDistSq + 1) : (incomingDistSq + 4);
+    std::vector<EvictCand> cands;
+    for (const auto& [coord, slot] : m_slots) {
+        if (!slot.hasGpuMesh) continue;
+        const int d2 = horizontalDistSq(coord, camChunk);
+        if (d2 >= minEvictDistSq) {
+            cands.push_back(EvictCand{ coord, d2, std::abs(coord.y - camChunk.y) });
+        }
+    }
+    if (cands.empty()) {
+        return 0;
+    }
+
+    const size_t count = std::min<size_t>(cands.size(), maxEvict);
+    std::partial_sort(cands.begin(),
+                      cands.begin() + static_cast<ptrdiff_t>(count),
+                      cands.end(),
+                      [](const EvictCand& a, const EvictCand& b) {
+                          if (a.distSq != b.distSq) return a.distSq > b.distSq;
+                          return a.dyAbs > b.dyAbs;
+                      });
+
+    uint32_t evicted = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto it = m_slots.find(cands[i].coord);
+        if (it == m_slots.end() || !it->second.hasGpuMesh) continue;
+        m_onUnload(it->first);
+        it->second.hasGpuMesh = false;
+        it->second.state      = ChunkState::Generated; // Keep CPU voxels; only release GPU slice
+        evicted++;
+    }
+    m_evictedTotal += evicted;
+    return evicted;
+}
+
+void World::processBudgetedUploads(const glm::vec3& cameraPos, const StreamingSettings& settings) {
     using Clock = std::chrono::steady_clock;
     const auto tStart = Clock::now();
+
+    if (m_poolEvictCooldown > 0) {
+        --m_poolEvictCooldown;
+    }
+
+    const int renderDist   = std::clamp(settings.renderDistance, 2, 24);
+    const int renderDistSq = renderDist * renderDist;
+    const ChunkCoord camChunk{
+        static_cast<int>(std::floor(cameraPos.x / CHUNK_SIZE)),
+        static_cast<int>(std::floor(cameraPos.y / CHUNK_SIZE)),
+        static_cast<int>(std::floor(cameraPos.z / CHUNK_SIZE))
+    };
+
+    // 1. Prune stale, missing, or out-of-range pending uploads immediately
+    if (!m_pendingUploads.empty()) {
+        size_t writeIdx = 0;
+        for (size_t i = 0; i < m_pendingUploads.size(); ++i) {
+            auto& job = m_pendingUploads[i];
+            if (job.epoch != m_worldEpoch || job.mode != m_meshingMode) {
+                continue;
+            }
+            auto it = m_slots.find(job.coord);
+            if (it == m_slots.end()) {
+                continue;
+            }
+            if (!job.urgent && horizontalDistSq(job.coord, camChunk) > renderDistSq) {
+                if (it->second.state == ChunkState::PendingUpload) {
+                    it->second.state = ChunkState::Generated;
+                }
+                continue;
+            }
+            if (writeIdx != i) {
+                m_pendingUploads[writeIdx] = std::move(job);
+            }
+            writeIdx++;
+        }
+        m_pendingUploads.resize(writeIdx);
+    }
+
+    if (m_pendingUploads.empty()) {
+        m_stats.uploadedLastFrame = 0;
+        return;
+    }
+
+    // 2. Sort so urgent block edits and chunks closest to camera always upload first (no FIFO head-of-line lag!)
+    std::sort(m_pendingUploads.begin(), m_pendingUploads.end(),
+              [&](const CompletedMeshJob& a, const CompletedMeshJob& b) {
+                  if (a.urgent != b.urgent) return a.urgent > b.urgent;
+                  const int da = horizontalDistSq(a.coord, camChunk);
+                  const int db = horizontalDistSq(b.coord, camChunk);
+                  if (da != db) return da < db;
+                  return std::abs(a.coord.y - camChunk.y) < std::abs(b.coord.y - camChunk.y);
+              });
 
     uint32_t  uploaded   = 0;
     const int maxUploads = std::max(1, settings.maxUploadsPerFrame);
 
-    while (!m_pendingUploads.empty() && static_cast<int>(uploaded) < maxUploads) {
-        auto& job = m_pendingUploads.front();
-        if (job.epoch != m_worldEpoch || job.mode != m_meshingMode) {
-            m_pendingUploads.pop_front();
-            continue;
-        }
-
-        auto it = m_slots.find(job.coord);
+    size_t consumed = 0;
+    while (consumed < m_pendingUploads.size() && static_cast<int>(uploaded) < maxUploads) {
+        auto& job = m_pendingUploads[consumed];
+        auto  it  = m_slots.find(job.coord);
         if (it == m_slots.end()) {
-            m_pendingUploads.pop_front();
+            consumed++;
             continue;
         }
 
+        MeshUploadStatus status = MeshUploadStatus::Ok;
         if (m_onUpload) {
-            if (!m_onUpload(job.coord, job.mesh)) {
+            status = m_onUpload(job.coord, job.mesh);
+        }
+
+        if (status == MeshUploadStatus::Ok) {
+            it->second.hasGpuMesh = true;
+            it->second.state      = ChunkState::Ready;
+            consumed++;
+            uploaded++;
+
+            const int d2 = horizontalDistSq(job.coord, camChunk);
+            if (d2 >= m_maxPoolRadiusSq) {
+                m_megaPoolConstrained = false;
+                m_maxPoolRadiusSq     = std::numeric_limits<int>::max();
+            }
+
+            const float elapsedMs = std::chrono::duration<float, std::milli>(Clock::now() - tStart).count();
+            if (elapsedMs >= settings.uploadBudgetMs) {
                 break;
             }
-            it->second.hasGpuMesh = true;
+            continue;
         }
-        it->second.state = ChunkState::Ready;
-        m_pendingUploads.pop_front();
-        uploaded++;
 
-        const float elapsedMs = std::chrono::duration<float, std::milli>(Clock::now() - tStart).count();
-        if (elapsedMs >= settings.uploadBudgetMs) {
+        if (status == MeshUploadStatus::StagingFull) {
+            break; // Per-frame staging buffer full; continue next frame
+        }
+
+        // status == MeshUploadStatus::PoolFull: evict farthest GPU chunks so closer chunks ahead of camera stream smoothly!
+        m_megaPoolConstrained = true;
+        if (m_poolEvictCooldown > 0) {
+            break; // Waiting 2 frames for deferred VmaVirtualFree slices to return
+        }
+
+        const int      jobDistSq = horizontalDistSq(job.coord, camChunk);
+        const uint32_t evicted   = evictFarthestGpuChunks(camChunk, jobDistSq, job.urgent, 24u);
+        if (evicted > 0) {
+            m_poolEvictCooldown = 3u;
             break;
         }
+
+        // MegaPool is 100% filled with closer chunks: release outer pending meshes so RAM & queue don't stall
+        m_maxPoolRadiusSq = std::min(m_maxPoolRadiusSq, jobDistSq);
+        for (size_t drop = consumed; drop < m_pendingUploads.size(); ++drop) {
+            auto dropIt = m_slots.find(m_pendingUploads[drop].coord);
+            if (dropIt != m_slots.end() && dropIt->second.state == ChunkState::PendingUpload) {
+                dropIt->second.state = ChunkState::Generated;
+            }
+        }
+        consumed = m_pendingUploads.size();
+        break;
+    }
+
+    if (consumed > 0) {
+        m_pendingUploads.erase(m_pendingUploads.begin(),
+                               m_pendingUploads.begin() + static_cast<ptrdiff_t>(consumed));
     }
 
     m_stats.uploadedLastFrame = uploaded;
@@ -498,6 +643,19 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
         }
     }
     m_stats.unloadedLastFrame = unloaded;
+    if (unloaded > 0) {
+        m_megaPoolConstrained = false;
+        m_maxPoolRadiusSq     = std::numeric_limits<int>::max();
+    }
+
+    // Track current farthest GPU chunk distance so even when MegaPool is full,
+    // walking forward still meshes closer chunks ahead of the camera and evicts behind!
+    int maxLoadedGpuDistSq = 0;
+    for (const auto& [coord, slot] : m_slots) {
+        if (slot.hasGpuMesh) {
+            maxLoadedGpuDistSq = std::max(maxLoadedGpuDistSq, horizontalDistSq(coord, camChunk));
+        }
+    }
 
     struct Candidate {
         ChunkCoord coord;
@@ -545,33 +703,40 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
         }
     }
 
-    std::vector<Candidate> meshCandidates;
-    for (const auto& [coord, slot] : m_slots) {
-        if (slot.state != ChunkState::Generated && slot.state != ChunkState::Dirty) {
-            continue;
+    // Apply upload-queue backpressure so we don't hoard hundreds of unuploaded CPU meshes
+    if (m_pendingUploads.size() < 64) {
+        const int effectiveMeshLimitSq = m_megaPoolConstrained
+            ? std::min(renderDistSq, std::max(maxLoadedGpuDistSq - 1, 16))
+            : renderDistSq;
+
+        std::vector<Candidate> meshCandidates;
+        for (const auto& [coord, slot] : m_slots) {
+            if (slot.state != ChunkState::Generated && slot.state != ChunkState::Dirty) {
+                continue;
+            }
+            const int d2 = horizontalDistSq(coord, camChunk);
+            if (d2 > effectiveMeshLimitSq) continue;
+            if (!hasAllNeighborsGenerated(coord)) continue;
+
+            meshCandidates.push_back(Candidate{ coord, d2, std::abs(coord.y - camChunk.y) });
         }
-        const int d2 = horizontalDistSq(coord, camChunk);
-        if (d2 > renderDistSq) continue;
-        if (!hasAllNeighborsGenerated(coord)) continue;
 
-        meshCandidates.push_back(Candidate{ coord, d2, std::abs(coord.y - camChunk.y) });
-    }
+        if (!meshCandidates.empty()) {
+            const size_t count = std::min<size_t>(meshCandidates.size(), MAX_MESH_DISPATCH_PER_FRAME);
+            std::partial_sort(meshCandidates.begin(),
+                              meshCandidates.begin() + static_cast<ptrdiff_t>(count),
+                              meshCandidates.end(),
+                              [](const Candidate& a, const Candidate& b) {
+                                  if (a.distSq != b.distSq) return a.distSq < b.distSq;
+                                  return a.dyAbs < b.dyAbs;
+                              });
 
-    if (!meshCandidates.empty()) {
-        const size_t count = std::min<size_t>(meshCandidates.size(), MAX_MESH_DISPATCH_PER_FRAME);
-        std::partial_sort(meshCandidates.begin(),
-                          meshCandidates.begin() + static_cast<ptrdiff_t>(count),
-                          meshCandidates.end(),
-                          [](const Candidate& a, const Candidate& b) {
-                              if (a.distSq != b.distSq) return a.distSq < b.distSq;
-                              return a.dyAbs < b.dyAbs;
-                          });
-
-        for (size_t i = 0; i < count; ++i) {
-            auto it = m_slots.find(meshCandidates[i].coord);
-            if (it == m_slots.end()) continue;
-            it->second.state = ChunkState::QueuedMesh;
-            submitMeshJob(it->first, it->second, meshCandidates[i].distSq * 4 + meshCandidates[i].dyAbs, m_meshingMode);
+            for (size_t i = 0; i < count; ++i) {
+                auto it = m_slots.find(meshCandidates[i].coord);
+                if (it == m_slots.end()) continue;
+                it->second.state = ChunkState::QueuedMesh;
+                submitMeshJob(it->first, it->second, meshCandidates[i].distSq * 4 + meshCandidates[i].dyAbs, m_meshingMode);
+            }
         }
     }
 }
@@ -581,6 +746,8 @@ void World::refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame)
     s.totalSlots        = static_cast<uint32_t>(m_slots.size());
     s.uploadedLastFrame = uploadedThisFrame;
     s.unloadedLastFrame = unloadedThisFrame;
+    s.evictedTotal      = m_evictedTotal;
+    s.megaPoolFull      = m_megaPoolConstrained;
     s.workerCount       = m_threadPool.workerCount();
     s.poolQueuedJobs    = static_cast<uint32_t>(m_threadPool.pendingCount());
     s.poolActiveWorkers = m_threadPool.activeCount();
@@ -621,7 +788,7 @@ void World::update(const glm::vec3& cameraPos, const StreamingSettings& settings
 
     drainCompletedGenJobs();
     drainCompletedMeshJobs();
-    processBudgetedUploads(settings);
+    processBudgetedUploads(cameraPos, settings);
 
     const uint32_t uploaded = m_stats.uploadedLastFrame;
     uint32_t       unloaded = 0;

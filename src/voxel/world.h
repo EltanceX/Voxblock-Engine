@@ -9,8 +9,8 @@
 #include <glm/vec3.hpp>
 
 #include <cstdint>
-#include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -44,6 +44,12 @@ struct StreamingSettings {
     bool  useGreedyMeshing    = true;
 };
 
+enum class MeshUploadStatus : uint8_t {
+    Ok = 0,
+    StagingFull,
+    PoolFull
+};
+
 struct WorldStats {
     uint32_t totalSlots        = 0;
     uint32_t generatingCount   = 0;
@@ -55,6 +61,8 @@ struct WorldStats {
     uint32_t dirtyOnDiskCount  = 0;
     uint32_t uploadedLastFrame = 0;
     uint32_t unloadedLastFrame = 0;
+    uint32_t evictedTotal      = 0;
+    bool     megaPoolFull      = false;
 
     uint32_t workerCount       = 0;
     uint32_t poolQueuedJobs    = 0;
@@ -63,7 +71,7 @@ struct WorldStats {
 
 class World {
 public:
-    using MeshUploadCallback    = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
+    using MeshUploadCallback    = std::function<MeshUploadStatus(const ChunkCoord&, const ChunkMeshData&)>;
     using ChunkUnloadCallback   = std::function<void(const ChunkCoord&)>;
     using ClearGpuCallback      = std::function<void()>;
     using ChunkDiskLoadCallback = std::function<bool(const ChunkCoord&, ChunkVoxelData&)>;
@@ -130,8 +138,9 @@ private:
     };
 
     struct CompletedMeshJob {
-        uint64_t      epoch = 0;
-        MeshingMode   mode  = MeshingMode::Greedy;
+        uint64_t      epoch  = 0;
+        MeshingMode   mode   = MeshingMode::Greedy;
+        bool          urgent = false;
         ChunkCoord    coord{};
         ChunkMeshData mesh;
     };
@@ -144,7 +153,8 @@ private:
     void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode, bool urgent = false);
     void drainCompletedGenJobs();
     void drainCompletedMeshJobs();
-    void processBudgetedUploads(const StreamingSettings& settings);
+    uint32_t evictFarthestGpuChunks(const ChunkCoord& camChunk, int incomingDistSq, bool urgent, uint32_t maxEvict);
+    void processBudgetedUploads(const glm::vec3& cameraPos, const StreamingSettings& settings);
     void streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettings& settings);
     void refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame);
 
@@ -161,7 +171,7 @@ private:
     std::mutex                    m_meshDoneMutex;
     std::vector<CompletedMeshJob> m_meshDoneQueue;
 
-    std::deque<CompletedMeshJob> m_pendingUploads;
+    std::vector<CompletedMeshJob> m_pendingUploads;
 
     MeshUploadCallback    m_onUpload;
     ChunkUnloadCallback   m_onUnload;
@@ -173,6 +183,10 @@ private:
     bool        m_demoMode                = false;
     bool        m_allowProceduralFallback = true;
     MeshingMode m_meshingMode             = MeshingMode::Greedy;
+    bool        m_megaPoolConstrained     = false;
+    uint32_t    m_poolEvictCooldown       = 0;
+    int         m_maxPoolRadiusSq         = std::numeric_limits<int>::max();
+    uint32_t    m_evictedTotal            = 0;
     WorldStats  m_stats{};
 };
 

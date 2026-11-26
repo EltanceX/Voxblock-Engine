@@ -19,8 +19,9 @@ struct EngineConfig {
 #endif
     bool vsync = true;
 
-    // Mega Vertex Buffer pool size in MiB (VmaVirtualBlock sub-allocated)
-    uint32_t vramPoolMB = 384;
+    // Mega Vertex Buffer pool size in MiB (0 = auto-size to ~40% of GPU VRAM budget, clamped 256..1024 MB)
+    uint32_t vramPoolMB     = 0;
+    int      renderDistance = 0; // 0 = use StreamingSettings default (10 Release / 6 Debug)
 
     // World persistence & Minecraft 1.20.1 import settings (UTF-8 strings)
     std::string savesRootDir       = "saves";

@@ -49,11 +49,13 @@ void Application::resetCameraToWorldSpawn() {
 void Application::syncFogToRenderDistance() {
     if (m_world.isDemoMode()) {
         m_renderSettings.enableFog = false;
+        m_camera.setFarPlane(1000.0f);
         return;
     }
     const float maxDist = static_cast<float>(std::max(3, m_streamingSettings.renderDistance)) * CHUNK_SIZE;
     m_renderSettings.fogStart = std::max(32.0f, maxDist * 0.58f);
     m_renderSettings.fogEnd   = std::max(64.0f, maxDist * 0.96f);
+    m_camera.setFarPlane(std::max(1000.0f, maxDist * 1.85f + 128.0f));
     m_lastRenderDistance      = m_streamingSettings.renderDistance;
 }
 
@@ -417,10 +419,17 @@ bool Application::init(const EngineConfig& config) {
     m_mcSavesRootDir = pathFromUtf8(m_config.mcSavesRootDir);
     refreshMinecraftSavesList();
 
+    if (m_config.renderDistance > 0) {
+        m_streamingSettings.renderDistance = std::clamp(m_config.renderDistance, 3, 24);
+    }
+
     m_world.init(&m_blockRegistry, m_terrainParams);
     m_world.setStreamingCallbacks(
-        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) -> bool {
-            return m_renderer.uploadChunkMesh(coord, mesh);
+        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) -> MeshUploadStatus {
+            const ChunkUploadResult res = m_renderer.uploadChunkMesh(coord, mesh);
+            if (res == ChunkUploadResult::Ok) return MeshUploadStatus::Ok;
+            if (res == ChunkUploadResult::StagingFull) return MeshUploadStatus::StagingFull;
+            return MeshUploadStatus::PoolFull;
         },
         [this](const ChunkCoord& coord) {
             m_renderer.removeChunkMesh(coord);
@@ -701,12 +710,12 @@ int Application::run() {
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
             const auto  ps = m_persistence.stats();
-            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, drawCalls=%u, pool=%.1f/%.0fMB, dirty=%u, diskLoaded=%llu, diskSaved=%llu); shutting down cleanly",
+            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, drawCalls=%u, pool=%.1f/%.0fMB, evicted=%u, pendingUp=%u, dirty=%u, diskLoaded=%llu, diskSaved=%llu); shutting down cleanly",
                       renderedFrames, rs.gpuChunks, rs.visibleChunks, rs.culledChunks,
                       rs.drawCalls,
                       static_cast<double>(rs.poolUsedBytes) / (1024.0 * 1024.0),
                       static_cast<double>(rs.poolCapacityBytes) / (1024.0 * 1024.0),
-                      ws.dirtyOnDiskCount,
+                      ws.evictedTotal, ws.pendingUpload, ws.dirtyOnDiskCount,
                       static_cast<unsigned long long>(ps.totalChunksLoaded),
                       static_cast<unsigned long long>(ps.totalChunksSaved));
             break;

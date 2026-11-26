@@ -224,10 +224,10 @@ bool Renderer::beginFrame() {
     return true;
 }
 
-bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData) {
+ChunkUploadResult Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData) {
     if (meshData.empty()) {
         removeChunkMesh(coord);
-        return true;
+        return ChunkUploadResult::Ok;
     }
 
     const uint32_t rawOpaqueQuads = static_cast<uint32_t>(meshData.opaqueVertices.size() / 4);
@@ -253,17 +253,17 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
         const VkDeviceSize alignedCursor = alignUp(frame.stagingCursor, 16);
         const VkDeviceSize totalNeeded   = alignUp(opaqueBytes, 16) + alignUp(waterBytes, 16);
         if (alignedCursor + totalNeeded > maxVertexStaging) {
-            return false; // Per-frame staging budget full; World retries next frame
+            return ChunkUploadResult::StagingFull; // Per-frame staging budget full; World retries next frame
         }
 
         MegaBufferSlice newOpaque{};
         MegaBufferSlice newWater{};
         if (!m_chunkPool.allocateSlice(opaqueBytes, opaqueQuads, newOpaque)) {
-            return false;
+            return ChunkUploadResult::PoolFull;
         }
         if (!m_chunkPool.allocateSlice(waterBytes, waterQuads, newWater)) {
             m_chunkPool.freeSliceImmediate(newOpaque);
-            return false;
+            return ChunkUploadResult::PoolFull;
         }
 
         MegaBufferSlice oldOpaque{};
@@ -272,7 +272,7 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
         if (!m_chunkPool.upsertChunk(coord, newOpaque, newWater, oldOpaque, oldWater, slotIndex)) {
             m_chunkPool.freeSliceImmediate(newOpaque);
             m_chunkPool.freeSliceImmediate(newWater);
-            return false;
+            return ChunkUploadResult::PoolFull;
         }
 
         deferFreeSlice(oldOpaque);
@@ -296,18 +296,18 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
 
         stageSlice(meshData.opaqueVertices, opaqueBytes, newOpaque);
         stageSlice(meshData.waterVertices, waterBytes, newWater);
-        return true;
+        return ChunkUploadResult::Ok;
     }
 
     // Immediate fallback path (used only outside active frame loop)
     MegaBufferSlice newOpaque{};
     MegaBufferSlice newWater{};
     if (!m_chunkPool.allocateSlice(opaqueBytes, opaqueQuads, newOpaque)) {
-        return false;
+        return ChunkUploadResult::PoolFull;
     }
     if (!m_chunkPool.allocateSlice(waterBytes, waterQuads, newWater)) {
         m_chunkPool.freeSliceImmediate(newOpaque);
-        return false;
+        return ChunkUploadResult::PoolFull;
     }
 
     bool ok = true;
@@ -322,7 +322,7 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
     if (!ok) {
         m_chunkPool.freeSliceImmediate(newOpaque);
         m_chunkPool.freeSliceImmediate(newWater);
-        return false;
+        return ChunkUploadResult::StagingFull;
     }
 
     MegaBufferSlice oldOpaque{};
@@ -331,12 +331,12 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
     if (!m_chunkPool.upsertChunk(coord, newOpaque, newWater, oldOpaque, oldWater, slotIndex)) {
         m_chunkPool.freeSliceImmediate(newOpaque);
         m_chunkPool.freeSliceImmediate(newWater);
-        return false;
+        return ChunkUploadResult::PoolFull;
     }
 
     deferFreeSlice(oldOpaque);
     deferFreeSlice(oldWater);
-    return true;
+    return ChunkUploadResult::Ok;
 }
 
 void Renderer::removeChunkMesh(const ChunkCoord& coord) {

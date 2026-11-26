@@ -15,7 +15,23 @@ bool GpuChunkPool::init(const VulkanContext& ctx, const ImmediateUploader& uploa
     shutdown();
     m_ctx = &ctx;
 
-    const uint32_t clampedMB = std::clamp(poolSizeMB, 32u, 2048u);
+    uint32_t requestedMB = poolSizeMB;
+    if (requestedMB == 0) {
+        const auto mem = ctx.queryDeviceLocalMemory();
+        const uint64_t budgetMB = mem.budgetBytes / (1024ull * 1024ull);
+        if (budgetMB > 0) {
+            // Auto-size to ~40% of device-local VRAM budget, rounded to 64 MB steps (256..1024 MB)
+            uint32_t targetMB = static_cast<uint32_t>((budgetMB * 40ull) / 100ull);
+            targetMB = (targetMB / 64u) * 64u;
+            requestedMB = std::clamp(targetMB, 256u, 1024u);
+        } else {
+            requestedMB = 512u;
+        }
+        log::info("GpuChunkPool auto-sized MegaVertexBuffer to %u MB (GPU VRAM budget=%llu MB)",
+                  requestedMB, static_cast<unsigned long long>(budgetMB));
+    }
+
+    const uint32_t clampedMB = std::clamp(requestedMB, 32u, 2048u);
     VkDeviceSize   tryBytes  = static_cast<VkDeviceSize>(clampedMB) * 1024u * 1024u;
 
     // Attempt requested VRAM size; step down gracefully on constrained iGPUs

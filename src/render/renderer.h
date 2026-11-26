@@ -77,6 +77,12 @@ struct RenderFrameStats {
     uint32_t highWaterSlot      = 0;
 };
 
+enum class ChunkUploadResult : uint8_t {
+    Ok = 0,
+    StagingFull, // Per-frame staging buffer full (retry next frame, do NOT evict)
+    PoolFull     // Mega-Buffer VRAM or MAX_GPU_CHUNKS full (World should evict farthest GPU chunks)
+};
+
 class Renderer {
 public:
     static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT = 2;
@@ -92,7 +98,7 @@ public:
               const std::string& shaderDir,
               bool enableValidation,
               bool vsync,
-              uint32_t vramPoolMB = 384);
+              uint32_t vramPoolMB = 0);
     void shutdown();
 
     bool uploadTexturePack(const TexturePackData& packData);
@@ -102,8 +108,7 @@ public:
     bool beginFrame();
 
     // Enqueues chunk upload into the active frame's mapped staging ring buffer (zero GPU stall).
-    // Returns false if this frame's staging budget or Mega-Buffer pool is full (caller retries next frame).
-    bool uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData);
+    ChunkUploadResult uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData);
     void removeChunkMesh(const ChunkCoord& coord);
     void clearChunkMeshes();
 

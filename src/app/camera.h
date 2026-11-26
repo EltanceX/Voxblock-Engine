@@ -47,6 +47,7 @@ public:
     float  pitchDeg() const { return m_pitchDeg; }
     float  nearPlane() const { return m_nearPlane; }
     float  farPlane() const { return m_farPlane; }
+    void   setFarPlane(float farPlane) { m_farPlane = (farPlane > 64.0f) ? farPlane : 64.0f; }
 
 private:
     glm::vec3 m_position     = { -12.0f, 24.0f, -12.0f };
