@@ -14,6 +14,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <random>
 
 namespace voxel {
@@ -88,6 +90,21 @@ bool DebugUi::init(GLFWwindow* window, const Renderer& renderer) {
 #endif
     ImGui::StyleColorsDark();
 
+    // Load Windows CJK UI font if available so Chinese save names (e.g. "新的世界") render cleanly
+    {
+        std::error_code ec;
+        const char* fontCandidates[] = {
+            R"(C:\Windows\Fonts\msyh.ttc)",
+            R"(C:\Windows\Fonts\simhei.ttf)"
+        };
+        for (const char* fontPath : fontCandidates) {
+            if (std::filesystem::is_regular_file(fontPath, ec)) {
+                io.Fonts->AddFontFromFileTTF(fontPath, 16.0f, nullptr, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                break;
+            }
+        }
+    }
+
     if (!ImGui_ImplGlfw_InitForVulkan(window, true)) {
         log::error("ImGui_ImplGlfw_InitForVulkan failed");
         shutdown();
@@ -159,6 +176,12 @@ bool DebugUi::wantsMouse() const {
 
 bool DebugUi::wantsKeyboard() const {
     return m_initialized && m_visible && ImGui::GetIO().WantCaptureKeyboard;
+}
+
+void DebugUi::setMcSavesRootInput(const std::string& utf8Path) {
+    const size_t n = std::min(utf8Path.size(), sizeof(m_mcSavesDir) - 1);
+    std::memcpy(m_mcSavesDir, utf8Path.data(), n);
+    m_mcSavesDir[n] = '\0';
 }
 
 void DebugUi::beginFrame() {
@@ -284,7 +307,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M7)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M8)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
@@ -315,7 +338,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationWarningCount());
         }
 
-        if (ImGui::CollapsingHeader("World & Saves (M7)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("World, Saves & MC Import (M7/M8)", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (uiCtx.persistence && uiCtx.persistence->isOpen()) {
                 const auto pStats = uiCtx.persistence->stats();
                 const auto& meta  = uiCtx.persistence->metadata();
@@ -393,7 +416,60 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                 f.capabilities.canWrite ? 1 : 0,
                                 f.capabilities.supportsPatch ? 1 : 0);
                 }
-                ImGui::TextDisabled("Extensible via WorldCodecRegistry (M8/M9: MC Anvil; v3: Luanti/.vox)");
+                ImGui::TextDisabled("Extensible via WorldCodecRegistry (M9: MC Export; v3: Luanti/.vox)");
+                ImGui::TreePop();
+            }
+
+            ImGui::Separator();
+            if (ImGui::TreeNodeEx("Minecraft 1.20.1 Anvil Import (M8)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                ImGui::SetNextItemWidth(-95.0f);
+                ImGui::InputText("##McSavesDir", m_mcSavesDir, sizeof(m_mcSavesDir));
+                ImGui::SameLine();
+                if (ImGui::Button("Scan MC")) {
+                    actions.scanMcSaves     = true;
+                    actions.mcSavesRootUtf8 = m_mcSavesDir;
+                }
+
+                if (uiCtx.mcSaves && !uiCtx.mcSaves->empty()) {
+                    ImGui::Text("Found %zu MC Anvil save(s):", uiCtx.mcSaves->size());
+                    for (size_t i = 0; i < uiCtx.mcSaves->size(); ++i) {
+                        const auto& mc = (*uiCtx.mcSaves)[i];
+                        ImGui::PushID(static_cast<int>(i));
+                        ImGui::Text("%s (DV:%d, %u .mca)",
+                                    mc.levelName.c_str(), mc.dataVersion, mc.regionCount);
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Import (.vxr)")) {
+                            actions.importMcSave    = true;
+                            actions.targetMcSaveDir = mc.directory;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Direct RO")) {
+                            actions.openMcSaveDirect = true;
+                            actions.targetMcSaveDir  = mc.directory;
+                        }
+                        ImGui::PopID();
+                    }
+                } else {
+                    ImGui::TextDisabled("No Minecraft saves found in configured directory.");
+                }
+
+                if (uiCtx.hasImportReport && uiCtx.lastImportStats) {
+                    const auto& st = *uiCtx.lastImportStats;
+                    const double totalNonAir = static_cast<double>(st.blocksMapped + st.blocksUnmapped);
+                    const double hitPct = (totalNonAir > 0.0)
+                        ? (100.0 * static_cast<double>(st.blocksMapped) / totalNonAir)
+                        : 100.0;
+                    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
+                                       "Imported '%s': %u chunks in %.0f ms (%.2f%% mapped)",
+                                       uiCtx.lastImportWorldName.c_str(),
+                                       st.chunksProcessed, st.elapsedMs, hitPct);
+                    if (!st.topUnmappedNames.empty() && ImGui::TreeNode("Top Unmapped MC Blocks")) {
+                        for (const auto& [bname, bcnt] : st.topUnmappedNames) {
+                            ImGui::Text("  %s: %llu", bname.c_str(), static_cast<unsigned long long>(bcnt));
+                        }
+                        ImGui::TreePop();
+                    }
+                }
                 ImGui::TreePop();
             }
         }

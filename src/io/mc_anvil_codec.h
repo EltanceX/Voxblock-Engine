@@ -1,0 +1,113 @@
+#pragma once
+
+#include "assets/block_registry.h"
+#include "io/nbt.h"
+#include "io/world_codec.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace voxel {
+
+struct MinecraftSaveInfo {
+    std::filesystem::path directory;
+    std::string           folderName;
+    std::string           levelName;
+    int32_t               dataVersion  = 0;
+    uint32_t              regionCount  = 0;
+    glm::vec3             spawnPos     = { 0.0f, 80.0f, 0.0f };
+    int64_t               lastPlayedMs = 0;
+};
+
+// Minecraft Java Edition 1.18 - 1.21 Anvil (.mca + level.dat) codec.
+// M8 implements read/probe/direct-streaming + fast parallel bulk import to native .vxr.
+// M9 will extend this class with standalone & non-destructive patch export.
+class MinecraftAnvilCodec final : public IVoxelWorldCodec {
+public:
+    static constexpr int32_t MC_1_20_1_DATA_VERSION = 3465;
+    static constexpr int32_t MC_ANVIL_VERSION       = 19133;
+    static constexpr int     MC_REGION_CHUNKS       = 32; // 32x32 16-wide MC columns = 512x512 blocks
+    static constexpr int     ENGINE_MIN_CY          = -2; // y = -64 (secY = -4)
+    static constexpr int     ENGINE_MAX_CY          = 9;  // y = 319 (secY = 19)
+
+    MinecraftAnvilCodec() = default;
+    ~MinecraftAnvilCodec() override;
+
+    std::string       formatId() const override { return "minecraft_anvil"; }
+    std::string       displayName() const override { return "Minecraft Java Anvil 1.18-1.21 (.mca)"; }
+    CodecCapabilities capabilities() const override { return { true, false, false, true }; }
+
+    bool probePath(const std::filesystem::path& path) const override;
+
+    bool open(const std::filesystem::path& path,
+              const BlockRegistry&         registry,
+              WorldMetadata&               ioMeta,
+              bool                         createIfMissing) override;
+    void close() override;
+
+    bool saveMetadata(const WorldMetadata& meta) override;
+
+    bool hasChunk32(const ChunkCoord& coord) const override;
+    bool readChunk32(const ChunkCoord& coord, ChunkVoxelData& outChunk) override;
+    bool writeChunk32(const ChunkCoord& coord, const ChunkVoxelData& chunk) override;
+
+    std::vector<ChunkCoord> listStoredChunks() const override;
+    void flush() override;
+
+    // Helpers for scanning MC saves & smart blockstate mapping
+    static bool readLevelDatMetadata(const std::filesystem::path& mcSaveDir,
+                                     WorldMetadata&               outMeta,
+                                     int32_t*                     outDataVersion = nullptr);
+
+    static std::vector<MinecraftSaveInfo> scanMinecraftSaves(const std::filesystem::path& mcSavesRoot);
+
+    static BlockId mapMinecraftBlockState(std::string_view     mcName,
+                                          const NbtValue*      properties,
+                                          const BlockRegistry& registry,
+                                          bool*                outMapped = nullptr);
+
+    // Fast multithreaded bulk importer: converts all region/*.mca into engine native .vxr save,
+    // preserving sourceArchiveDir in world.meta for M9 non-destructive patch export.
+    static bool importSaveToNative(const std::filesystem::path& mcSaveDir,
+                                   const std::filesystem::path& dstNativeDir,
+                                   const BlockRegistry&         registry,
+                                   WorldMetadata&               outMeta,
+                                   ImportExportStats&           outStats);
+
+private:
+    struct RegionKey {
+        int32_t rx = 0;
+        int32_t rz = 0;
+        bool operator==(const RegionKey& o) const noexcept { return rx == o.rx && rz == o.rz; }
+    };
+
+    struct RegionKeyHash {
+        size_t operator()(const RegionKey& k) const noexcept {
+            const uint64_t a = static_cast<uint64_t>(static_cast<uint32_t>(k.rx));
+            const uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(k.rz));
+            return static_cast<size_t>((a << 32) ^ b);
+        }
+    };
+
+    struct McaRegionCache {
+        bool                 existsOnDisk = false;
+        std::vector<uint8_t> rawFile; // Whole .mca read-only in memory (typically 1-8 MB)
+    };
+
+    std::shared_ptr<const McaRegionCache> getRegion(int32_t rx, int32_t rz) const;
+
+    std::filesystem::path m_mcSaveDir;
+    std::filesystem::path m_regionDir;
+    const BlockRegistry*  m_registry = nullptr;
+    bool                  m_isOpen   = false;
+
+    mutable std::mutex                                                                    m_regionsMutex;
+    mutable std::unordered_map<RegionKey, std::shared_ptr<McaRegionCache>, RegionKeyHash> m_regions;
+};
+
+} // namespace voxel

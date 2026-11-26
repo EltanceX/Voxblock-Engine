@@ -73,8 +73,51 @@ void Application::refreshSavedWorldsList() {
     m_savedWorlds = WorldPersistence::scanSavesDirectory(m_savesRootDir, m_codecRegistry);
 }
 
+void Application::refreshMinecraftSavesList() {
+    m_mcSaves = MinecraftAnvilCodec::scanMinecraftSaves(m_mcSavesRootDir);
+}
+
+bool Application::importAndOpenMinecraftSave(const std::filesystem::path& mcSaveDir) {
+    const std::string rawFolder  = pathToUtf8(mcSaveDir.filename());
+    const std::string dstFolder  = sanitizeWorldFolderName(rawFolder + "_mc_import");
+    const std::filesystem::path dstDir = m_savesRootDir / pathFromUtf8(dstFolder);
+
+    // Pause current world streaming & flush outgoing save before heavy bulk import
+    if (m_persistence.isOpen()) {
+        if (!m_world.isDemoMode() && m_persistence.activeFormatId() == "voxel_native") {
+            m_world.flushDirtyChunksToDisk();
+            const WorldMetadata outgoingMeta = buildCurrentWorldMetadata();
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(&outgoingMeta);
+        } else {
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(nullptr);
+        }
+    } else {
+        m_world.waitForWorkersIdle();
+    }
+
+    WorldMetadata     importedMeta{};
+    ImportExportStats stats{};
+    if (!MinecraftAnvilCodec::importSaveToNative(mcSaveDir, dstDir, m_blockRegistry, importedMeta, stats)) {
+        log::error("Failed to import Minecraft save from %s", pathToUtf8(mcSaveDir).c_str());
+        return false;
+    }
+
+    m_hasImportReport     = true;
+    m_lastImportWorldName = importedMeta.worldName;
+    m_lastImportStats     = stats;
+
+    return openOrCreateWorld(dstDir, importedMeta.worldName, false, nullptr);
+}
+
+bool Application::openMinecraftSaveReadOnly(const std::filesystem::path& mcSaveDir) {
+    return openOrCreateWorld(mcSaveDir, pathToUtf8(mcSaveDir.filename()), false, nullptr);
+}
+
 void Application::saveCurrentWorld(bool syncFlush) {
-    if (m_config.disablePersistence || !m_persistence.isOpen() || m_world.isDemoMode()) {
+    if (m_config.disablePersistence || !m_persistence.isOpen() || m_world.isDemoMode() ||
+        m_persistence.activeFormatId() != "voxel_native") {
         return;
     }
 
@@ -280,7 +323,9 @@ bool Application::init(const EngineConfig& config) {
     }
 
     registerBuiltinWorldCodecs(m_codecRegistry);
-    m_savesRootDir = pathFromUtf8(m_config.savesRootDir);
+    m_savesRootDir   = pathFromUtf8(m_config.savesRootDir);
+    m_mcSavesRootDir = pathFromUtf8(m_config.mcSavesRootDir);
+    refreshMinecraftSavesList();
 
     m_world.init(&m_blockRegistry, m_terrainParams);
     m_world.setStreamingCallbacks(
@@ -306,7 +351,14 @@ bool Application::init(const EngineConfig& config) {
 
     m_camera.moveSpeed() = 40.0f;
 
-    if (!m_config.disablePersistence) {
+    if (!m_config.importMcSavePath.empty()) {
+        const std::filesystem::path mcPath = pathFromUtf8(m_config.importMcSavePath);
+        if (!importAndOpenMinecraftSave(mcPath)) {
+            log::error("Startup --import-mc failed for %s", m_config.importMcSavePath.c_str());
+            shutdown();
+            return false;
+        }
+    } else if (!m_config.disablePersistence) {
         const std::string safeFolder = sanitizeWorldFolderName(m_config.worldName);
         const std::filesystem::path worldDir = m_savesRootDir / pathFromUtf8(safeFolder);
         if (!openOrCreateWorld(worldDir, m_config.worldName, true, &m_terrainParams)) {
@@ -324,9 +376,10 @@ bool Application::init(const EngineConfig& config) {
         shutdown();
         return false;
     }
+    m_debugUi.setMcSavesRootInput(m_config.mcSavesRootDir);
 
     m_initialized = true;
-    log::info("M7 initialization complete (IVoxelWorldCodec + Native .vxr Persistence + GPU Indirect Culling)");
+    log::info("M8 initialization complete (Pure C++20 NBT + MC 1.20.1 Anvil Importer + Native .vxr + GPU Indirect)");
     return true;
 }
 
@@ -387,8 +440,8 @@ int Application::run() {
             }
         }
 
-        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2)
-        if (m_config.smokeTestFrames > 0) {
+        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2; skip edits on imported MC worlds)
+        if (m_config.smokeTestFrames > 0 && m_config.importMcSavePath.empty()) {
             if (!m_config.smokeVerifyLoaded && !smokeEditedTested && renderedFrames >= 25) {
                 if (m_world.setBlock(smokeBreakPos, Block::Air) &&
                     m_world.setBlock(smokePlacePos, Block::Glowstone)) {
@@ -416,9 +469,13 @@ int Application::run() {
         uiCtx.textureLayerNames  = &m_texturePack.layerNames;
         uiCtx.blockRegistry      = &m_blockRegistry;
         uiCtx.world              = &m_world;
-        uiCtx.persistence        = &m_persistence;
-        uiCtx.codecRegistry      = &m_codecRegistry;
-        uiCtx.savedWorlds        = &m_savedWorlds;
+        uiCtx.persistence         = &m_persistence;
+        uiCtx.codecRegistry       = &m_codecRegistry;
+        uiCtx.savedWorlds         = &m_savedWorlds;
+        uiCtx.mcSaves             = &m_mcSaves;
+        uiCtx.hasImportReport     = m_hasImportReport;
+        uiCtx.lastImportWorldName = m_lastImportWorldName;
+        uiCtx.lastImportStats     = &m_lastImportStats;
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
@@ -433,6 +490,13 @@ int Application::run() {
             refreshSavedWorldsList();
         } else if (actions.refreshSavesList) {
             refreshSavedWorldsList();
+        } else if (actions.scanMcSaves) {
+            m_mcSavesRootDir = pathFromUtf8(actions.mcSavesRootUtf8);
+            refreshMinecraftSavesList();
+        } else if (actions.importMcSave && !actions.targetMcSaveDir.empty()) {
+            importAndOpenMinecraftSave(actions.targetMcSaveDir);
+        } else if (actions.openMcSaveDirect && !actions.targetMcSaveDir.empty()) {
+            openMinecraftSaveReadOnly(actions.targetMcSaveDir);
         } else if (actions.createNewWorld && !actions.newWorldName.empty()) {
             const std::string safeFolder = sanitizeWorldFolderName(actions.newWorldName);
             const std::filesystem::path newDir = m_savesRootDir / pathFromUtf8(safeFolder);
@@ -523,7 +587,8 @@ void Application::shutdown() {
     }
 
     // 1. Flush dirty chunks from World, stop workers so none access WorldPersistence, then close persistence
-    if (!m_config.disablePersistence && m_persistence.isOpen()) {
+    if (!m_config.disablePersistence && m_persistence.isOpen() &&
+        m_persistence.activeFormatId() == "voxel_native") {
         const uint32_t flushed = m_world.flushDirtyChunksToDisk();
         const WorldMetadata finalMeta = buildCurrentWorldMetadata();
         m_world.shutdown();

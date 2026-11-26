@@ -6,6 +6,7 @@
 #include "assets/texture_pack.h"
 #include "core/config.h"
 #include "io/codec_registry.h"
+#include "io/mc_anvil_codec.h"
 #include "io/world_persistence.h"
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
@@ -43,6 +44,9 @@ private:
     void          saveCurrentWorld(bool syncFlush);
     void          regenerateCurrentWorld();
     void          refreshSavedWorldsList();
+    void          refreshMinecraftSavesList();
+    bool          importAndOpenMinecraftSave(const std::filesystem::path& mcSaveDir);
+    bool          openMinecraftSaveReadOnly(const std::filesystem::path& mcSaveDir);
 
     EngineConfig                m_config;
     Window                      m_window;
@@ -60,9 +64,14 @@ private:
     WorldCodecRegistry          m_codecRegistry;
     WorldPersistence            m_persistence;
     WorldMetadata               m_activeWorldMeta;
-    std::filesystem::path       m_savesRootDir;
+    std::filesystem::path        m_savesRootDir;
     std::vector<SavedWorldEntry> m_savedWorlds;
-    World                       m_world;
+    std::filesystem::path        m_mcSavesRootDir;
+    std::vector<MinecraftSaveInfo> m_mcSaves;
+    bool                         m_hasImportReport = false;
+    std::string                  m_lastImportWorldName;
+    ImportExportStats            m_lastImportStats{};
+    World                        m_world;
 
     float             m_autoSaveAccumSec   = 0.0f;
     bool              m_pendingBreakBlock  = false;

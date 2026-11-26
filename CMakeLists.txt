@@ -59,6 +59,8 @@ add_executable(voxel_engine
     src/app/application.cpp
     src/jobs/thread_pool.cpp
     src/io/codec_registry.cpp
+    src/io/nbt.cpp
+    src/io/mc_anvil_codec.cpp
     src/io/native_region_codec.cpp
     src/io/world_persistence.cpp
     src/assets/zip_reader.cpp

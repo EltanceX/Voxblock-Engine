@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/block_registry.h"
+#include "io/mc_anvil_codec.h"
 #include "io/world_persistence.h"
 #include "voxel/raycast.h"
 
@@ -56,15 +57,19 @@ struct InteractionState {
 };
 
 struct DebugUiContext {
-    float                               deltaSeconds       = 0.0f;
-    std::string                         resourcePackPath;
-    bool                                resourcePackLoaded = false;
-    const std::vector<std::string>*     textureLayerNames  = nullptr;
-    const BlockRegistry*                blockRegistry      = nullptr;
-    const World*                        world              = nullptr;
-    const WorldPersistence*             persistence        = nullptr;
-    const WorldCodecRegistry*           codecRegistry      = nullptr;
-    const std::vector<SavedWorldEntry>* savedWorlds        = nullptr;
+    float                                 deltaSeconds       = 0.0f;
+    std::string                           resourcePackPath;
+    bool                                  resourcePackLoaded = false;
+    const std::vector<std::string>*       textureLayerNames  = nullptr;
+    const BlockRegistry*                  blockRegistry      = nullptr;
+    const World*                          world              = nullptr;
+    const WorldPersistence*               persistence        = nullptr;
+    const WorldCodecRegistry*             codecRegistry      = nullptr;
+    const std::vector<SavedWorldEntry>*   savedWorlds        = nullptr;
+    const std::vector<MinecraftSaveInfo>* mcSaves            = nullptr;
+    bool                                  hasImportReport    = false;
+    std::string                           lastImportWorldName;
+    const ImportExportStats*              lastImportStats    = nullptr;
 };
 
 struct DebugUiActions {
@@ -78,6 +83,11 @@ struct DebugUiActions {
     std::string           newWorldName;
     bool                  openSavedWorld    = false;
     std::filesystem::path openWorldDir;
+    bool                  scanMcSaves       = false;
+    std::string           mcSavesRootUtf8;
+    bool                  importMcSave      = false;
+    bool                  openMcSaveDirect  = false;
+    std::filesystem::path targetMcSaveDir;
 };
 
 class DebugUi {
@@ -90,6 +100,8 @@ public:
 
     bool init(GLFWwindow* window, const Renderer& renderer);
     void shutdown();
+
+    void setMcSavesRootInput(const std::string& utf8Path);
 
     void toggleVisible() { m_visible = !m_visible; }
     bool isVisible() const { return m_visible; }
@@ -122,7 +134,8 @@ private:
     bool             m_showDemoWindow   = false;
     float            m_teleportPos[3]   = { 16.0f, 96.0f, 16.0f };
     char             m_blockFilter[64]{};
-    char             m_newWorldName[64] = "my_world";
+    char             m_newWorldName[64]  = "my_world";
+    char             m_mcSavesDir[320]{};
 
     std::array<float, FRAME_HISTORY_SIZE> m_frameTimesMs{};
     size_t                                m_historyOffset = 0;

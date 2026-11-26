@@ -62,6 +62,10 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
             cfg.savesRootDir = args[++i];
         } else if (arg == "--world" && i + 1 < args.size()) {
             cfg.worldName = args[++i];
+        } else if (arg == "--mc-saves-dir" && i + 1 < args.size()) {
+            cfg.mcSavesRootDir = args[++i];
+        } else if (arg == "--import-mc" && i + 1 < args.size()) {
+            cfg.importMcSavePath = args[++i];
         } else if (arg == "--no-save") {
             cfg.disablePersistence = true;
         } else if (arg == "--smoke-verify-loaded") {

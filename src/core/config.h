@@ -22,9 +22,11 @@ struct EngineConfig {
     // Mega Vertex Buffer pool size in MiB (VmaVirtualBlock sub-allocated)
     uint32_t vramPoolMB = 384;
 
-    // World persistence settings (UTF-8 strings)
+    // World persistence & Minecraft 1.20.1 import settings (UTF-8 strings)
     std::string savesRootDir       = "saves";
     std::string worldName          = "default_world";
+    std::string mcSavesRootDir     = R"(C:\VD\Software\PCL\.minecraft\versions\1.20.1-Fabric 0.19.5\saves)";
+    std::string importMcSavePath;  // Optional: import MC save on startup and open it immediately
     bool        disablePersistence = false;
 
     // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
