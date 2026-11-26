@@ -12,6 +12,19 @@
 | [04-world-and-threading.md](04-world-and-threading.md) | `32×32×32` 区块结构、生命周期状态机、优先级线程池、`34×34×34` 邻居快照 Meshing、AO 对角线翻转、分帧上传与 `FastNoiseLite` 地形 |
 | [05-roadmap-and-imgui.md](05-roadmap-and-imgui.md) | ImGui 调试菜单设计、M0–M4 里程碑验收清单、性能目标与关键避坑指南 |
 
+## v2 架构与实现文档（M5–M9）
+
+v2 规划涵盖方块扩容与 DDA 射线破坏/放置、GPU Mega-Buffer + Compute 视锥剔除 + `vkCmdDrawIndexedIndirectCount`、面向多体素游戏可扩展的持久化存档架构及 Minecraft 1.20.1 存档导入/导出：
+
+| 文档 | 对应里程碑 | 内容概要 |
+| :--- | :-: | :--- |
+| [v2/README.md](v2/README.md) | M5–M9 | v2 总览、目标拆解与零重型新依赖说明 |
+| [v2/01-blocks-and-raycast.md](v2/01-blocks-and-raycast.md) | M5 | `y ∈ [-64, 319]` 高度对齐、64+ 方块与 `CrossQuad`、3D DDA 射线拾取与零延迟重建 |
+| [v2/02-indirect-draw-and-gpu-culling.md](v2/02-indirect-draw-and-gpu-culling.md) | M6 | `VmaVirtualBlock` Mega-Buffer、Compute 剔除与 `vkCmdDrawIndexedIndirectCount` |
+| [v2/03-persistence-and-codec-architecture.md](v2/03-persistence-and-codec-architecture.md) | M7 | `IVoxelWorldCodec` 多游戏抽象、`.vxr` 原生区域格式、增量脏保存与异步 I/O |
+| [v2/04-minecraft-anvil-import-export.md](v2/04-minecraft-anvil-import-export.md) | M8–M9 | 纯 C++20 NBT 编解码、MC 1.20.1 `.mca` 导入、独立导出与非破坏性回写 |
+| [v2/05-roadmap-m5-to-m9.md](v2/05-roadmap-m5-to-m9.md) | M5–M9 | 分阶段实施步骤、文件清单、验收标准与避坑清单 |
+
 ---
 
 ## 本机已验证工具链路径

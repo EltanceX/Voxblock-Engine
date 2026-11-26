@@ -20,6 +20,7 @@
 4. [03 - Quadral 材质包加载与方块注册表](docs/03-assets-quadral.md)
 5. [04 - 多线程区块系统与基础地形生成](docs/04-world-and-threading.md)
 6. [05 - ImGui 调试菜单与分阶段里程碑 (M0–M4)](docs/05-roadmap-and-imgui.md)
+7. [v2 实现文档总览 (M5–M9：DDA 交互 / GPU Indirect Culling / 持久化 / MC 1.20.1 互通)](docs/v2/README.md)
 
 ## 本地环境要求
 

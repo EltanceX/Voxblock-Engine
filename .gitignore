@@ -47,6 +47,7 @@ imgui.ini
 *.log
 *.dmp
 
-# Local resource packs (do not commit third-party copyrighted packs)
+# Local resource packs & runtime world saves
 /assets/packs/*.zip
 *.zip
+/saves/
