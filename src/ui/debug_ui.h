@@ -1,12 +1,14 @@
 #pragma once
 
 #include "assets/block_registry.h"
+#include "io/world_persistence.h"
 #include "voxel/raycast.h"
 
 #include <vulkan/vulkan.h>
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -17,10 +19,16 @@ namespace voxel {
 class Renderer;
 class Camera;
 class World;
+class WorldCodecRegistry;
 struct SkySettings;
 struct RenderSettings;
 struct TerrainParams;
 struct StreamingSettings;
+
+struct SaveSettings {
+    bool  autoSaveEnabled     = true;
+    float autoSaveIntervalSec = 30.0f;
+};
 
 struct InteractionState {
     static constexpr size_t HOTBAR_SIZE = 9;
@@ -48,19 +56,28 @@ struct InteractionState {
 };
 
 struct DebugUiContext {
-    float                           deltaSeconds       = 0.0f;
-    std::string                     resourcePackPath;
-    bool                            resourcePackLoaded = false;
-    const std::vector<std::string>* textureLayerNames  = nullptr;
-    const BlockRegistry*            blockRegistry      = nullptr;
-    const World*                    world              = nullptr;
+    float                               deltaSeconds       = 0.0f;
+    std::string                         resourcePackPath;
+    bool                                resourcePackLoaded = false;
+    const std::vector<std::string>*     textureLayerNames  = nullptr;
+    const BlockRegistry*                blockRegistry      = nullptr;
+    const World*                        world              = nullptr;
+    const WorldPersistence*             persistence        = nullptr;
+    const WorldCodecRegistry*           codecRegistry      = nullptr;
+    const std::vector<SavedWorldEntry>* savedWorlds        = nullptr;
 };
 
 struct DebugUiActions {
-    bool regenerateTerrain = false;
-    bool rebuildAllMeshes  = false;
-    bool loadDemoChunk     = false;
-    bool resetCameraSpawn  = false;
+    bool                  regenerateTerrain = false;
+    bool                  rebuildAllMeshes  = false;
+    bool                  loadDemoChunk     = false;
+    bool                  resetCameraSpawn  = false;
+    bool                  saveWorldNow      = false;
+    bool                  refreshSavesList  = false;
+    bool                  createNewWorld    = false;
+    std::string           newWorldName;
+    bool                  openSavedWorld    = false;
+    std::filesystem::path openWorldDir;
 };
 
 class DebugUi {
@@ -86,6 +103,7 @@ public:
                                 RenderSettings&       renderSettings,
                                 TerrainParams&        terrainParams,
                                 StreamingSettings&    streamingSettings,
+                                SaveSettings&         saveSettings,
                                 InteractionState&     interaction,
                                 const DebugUiContext& ctx);
     void endFrameAndRender(VkCommandBuffer cmd);
@@ -97,13 +115,14 @@ private:
                                 const InteractionState& interaction,
                                 const BlockRegistry*    registry) const;
 
-    VkDevice         m_device         = VK_NULL_HANDLE;
-    VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
-    bool             m_initialized    = false;
-    bool             m_visible        = true;
-    bool             m_showDemoWindow = false;
-    float            m_teleportPos[3] = { 16.0f, 96.0f, 16.0f };
+    VkDevice         m_device           = VK_NULL_HANDLE;
+    VkDescriptorPool m_descriptorPool   = VK_NULL_HANDLE;
+    bool             m_initialized      = false;
+    bool             m_visible          = true;
+    bool             m_showDemoWindow   = false;
+    float            m_teleportPos[3]   = { 16.0f, 96.0f, 16.0f };
     char             m_blockFilter[64]{};
+    char             m_newWorldName[64] = "my_world";
 
     std::array<float, FRAME_HISTORY_SIZE> m_frameTimesMs{};
     size_t                                m_historyOffset = 0;

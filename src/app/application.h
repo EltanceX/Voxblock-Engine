@@ -5,10 +5,16 @@
 #include "assets/block_registry.h"
 #include "assets/texture_pack.h"
 #include "core/config.h"
+#include "io/codec_registry.h"
+#include "io/world_persistence.h"
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
+
+#include <filesystem>
+#include <string>
+#include <vector>
 
 namespace voxel {
 
@@ -29,20 +35,36 @@ private:
     void syncFogToRenderDistance();
     void processPendingBlockActions();
 
-    EngineConfig      m_config;
-    Window            m_window;
-    Camera            m_camera;
-    Renderer          m_renderer;
-    DebugUi           m_debugUi;
-    SkySettings       m_sky;
-    RenderSettings    m_renderSettings;
-    BlockRegistry     m_blockRegistry;
-    TexturePackData   m_texturePack;
-    TerrainParams     m_terrainParams;
-    StreamingSettings m_streamingSettings;
-    InteractionState  m_interaction;
-    World             m_world;
+    WorldMetadata buildCurrentWorldMetadata() const;
+    bool          openOrCreateWorld(const std::filesystem::path& worldDir,
+                                    const std::string&           displayName,
+                                    bool                         createIfMissing,
+                                    const TerrainParams*         newWorldParams = nullptr);
+    void          saveCurrentWorld(bool syncFlush);
+    void          regenerateCurrentWorld();
+    void          refreshSavedWorldsList();
 
+    EngineConfig                m_config;
+    Window                      m_window;
+    Camera                      m_camera;
+    Renderer                    m_renderer;
+    DebugUi                     m_debugUi;
+    SkySettings                 m_sky;
+    RenderSettings              m_renderSettings;
+    BlockRegistry               m_blockRegistry;
+    TexturePackData             m_texturePack;
+    TerrainParams               m_terrainParams;
+    StreamingSettings           m_streamingSettings;
+    SaveSettings                m_saveSettings;
+    InteractionState            m_interaction;
+    WorldCodecRegistry          m_codecRegistry;
+    WorldPersistence            m_persistence;
+    WorldMetadata               m_activeWorldMeta;
+    std::filesystem::path       m_savesRootDir;
+    std::vector<SavedWorldEntry> m_savedWorlds;
+    World                       m_world;
+
+    float             m_autoSaveAccumSec   = 0.0f;
     bool              m_pendingBreakBlock  = false;
     bool              m_pendingPlaceBlock  = false;
     bool              m_pendingPickBlock   = false;

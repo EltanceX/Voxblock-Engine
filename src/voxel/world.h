@@ -61,9 +61,11 @@ struct WorldStats {
 
 class World {
 public:
-    using MeshUploadCallback  = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
-    using ChunkUnloadCallback = std::function<void(const ChunkCoord&)>;
-    using ClearGpuCallback    = std::function<void()>;
+    using MeshUploadCallback    = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
+    using ChunkUnloadCallback   = std::function<void(const ChunkCoord&)>;
+    using ClearGpuCallback      = std::function<void()>;
+    using ChunkDiskLoadCallback = std::function<bool(const ChunkCoord&, ChunkVoxelData&)>;
+    using ChunkDiskSaveCallback = std::function<void(const ChunkCoord&, std::shared_ptr<const ChunkVoxelData>)>;
 
     World() = default;
     ~World();
@@ -77,6 +79,15 @@ public:
     void setStreamingCallbacks(MeshUploadCallback  onUpload,
                                ChunkUnloadCallback onUnload,
                                ClearGpuCallback    onClearGpu);
+
+    void setPersistenceCallbacks(ChunkDiskLoadCallback onDiskLoad,
+                                 ChunkDiskSaveCallback onDiskSave);
+    void setAllowProceduralFallback(bool enabled) noexcept { m_allowProceduralFallback = enabled; }
+
+    // Flushes all currently loaded dirty chunks into the persistence write callback and clears dirty flags.
+    uint32_t flushDirtyChunksToDisk();
+    // Cancels pending worker tasks and waits until active workers finish (safe before closing/switching saves).
+    void waitForWorkersIdle();
 
     void resetTerrain(const TerrainParams& params);
     void rebuildAllMeshes();
@@ -141,13 +152,16 @@ private:
 
     std::deque<CompletedMeshJob> m_pendingUploads;
 
-    MeshUploadCallback  m_onUpload;
-    ChunkUnloadCallback m_onUnload;
-    ClearGpuCallback    m_onClearGpu;
+    MeshUploadCallback    m_onUpload;
+    ChunkUnloadCallback   m_onUnload;
+    ClearGpuCallback      m_onClearGpu;
+    ChunkDiskLoadCallback m_onDiskLoad;
+    ChunkDiskSaveCallback m_onDiskSave;
 
-    uint64_t    m_worldEpoch  = 1;
-    bool        m_demoMode    = false;
-    MeshingMode m_meshingMode = MeshingMode::Greedy;
+    uint64_t    m_worldEpoch              = 1;
+    bool        m_demoMode                = false;
+    bool        m_allowProceduralFallback = true;
+    MeshingMode m_meshingMode             = MeshingMode::Greedy;
     WorldStats  m_stats{};
 };
 

@@ -58,6 +58,9 @@ add_executable(voxel_engine
     src/app/camera.cpp
     src/app/application.cpp
     src/jobs/thread_pool.cpp
+    src/io/codec_registry.cpp
+    src/io/native_region_codec.cpp
+    src/io/world_persistence.cpp
     src/assets/zip_reader.cpp
     src/assets/block_registry.cpp
     src/assets/texture_pack.cpp
@@ -93,6 +96,9 @@ target_link_libraries(voxel_engine PRIVATE
     imgui::imgui
     miniz::miniz
 )
+if(WIN32)
+    target_link_libraries(voxel_engine PRIVATE shell32)
+endif()
 
 target_compile_definitions(voxel_engine PRIVATE
     GLM_FORCE_RADIANS

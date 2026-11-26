@@ -22,8 +22,14 @@ struct EngineConfig {
     // Mega Vertex Buffer pool size in MiB (VmaVirtualBlock sub-allocated)
     uint32_t vramPoolMB = 384;
 
+    // World persistence settings (UTF-8 strings)
+    std::string savesRootDir       = "saves";
+    std::string worldName          = "default_world";
+    bool        disablePersistence = false;
+
     // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
-    uint32_t smokeTestFrames = 0;
+    uint32_t smokeTestFrames   = 0;
+    bool     smokeVerifyLoaded = false;
 };
 
 } // namespace voxel

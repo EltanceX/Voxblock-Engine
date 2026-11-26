@@ -29,6 +29,9 @@ public:
     // Discards queued tasks that have not started executing yet
     void clearPending();
 
+    // Blocks until all queued and currently running tasks finish
+    void waitIdle();
+
     uint32_t workerCount() const noexcept { return static_cast<uint32_t>(m_workers.size()); }
     size_t   pendingCount() const noexcept { return m_pendingCount.load(std::memory_order_relaxed); }
     uint32_t activeCount() const noexcept { return m_activeCount.load(std::memory_order_relaxed); }
@@ -52,9 +55,11 @@ private:
     std::vector<std::thread>            m_workers;
     mutable std::mutex                  m_mutex;
     std::condition_variable             m_cv;
+    std::condition_variable             m_idleCv;
     std::priority_queue<PrioritizedTask> m_queue;
-    uint64_t                            m_nextSeq = 0;
-    bool                                m_stopping = false;
+    uint64_t                            m_nextSeq       = 0;
+    uint32_t                            m_inFlightTasks = 0;
+    bool                                m_stopping      = false;
 
     std::atomic<size_t>   m_pendingCount{ 0 };
     std::atomic<uint32_t> m_activeCount{ 0 };

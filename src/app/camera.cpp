@@ -50,6 +50,11 @@ bool Frustum::intersectsAABB(const glm::vec3& minP, const glm::vec3& maxP) const
     return true;
 }
 
+void Camera::setYawPitch(float yawDeg, float pitchDeg) {
+    m_yawDeg   = yawDeg;
+    m_pitchDeg = std::clamp(pitchDeg, -89.0f, 89.0f);
+}
+
 void Camera::lookAt(const glm::vec3& target) {
     const glm::vec3 dir = glm::normalize(target - m_position);
     m_pitchDeg = std::clamp(glm::degrees(std::asin(std::clamp(dir.y, -1.0f, 1.0f))), -89.0f, 89.0f);

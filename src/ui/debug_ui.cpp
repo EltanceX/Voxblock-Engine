@@ -260,6 +260,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                      RenderSettings&       renderSettings,
                                      TerrainParams&        terrainParams,
                                      StreamingSettings&    streamingSettings,
+                                     SaveSettings&         saveSettings,
                                      InteractionState&     interaction,
                                      const DebugUiContext& uiCtx) {
     DebugUiActions actions{};
@@ -283,7 +284,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M6)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M7)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
@@ -312,6 +313,89 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationEnabled() ? "ON" : "OFF",
                         vkCtx.validationErrorCount(),
                         vkCtx.validationWarningCount());
+        }
+
+        if (ImGui::CollapsingHeader("World & Saves (M7)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (uiCtx.persistence && uiCtx.persistence->isOpen()) {
+                const auto pStats = uiCtx.persistence->stats();
+                const auto& meta  = uiCtx.persistence->metadata();
+                ImGui::Text("Active World: %s  [%s]",
+                            meta.worldName.c_str(),
+                            uiCtx.persistence->activeFormatId().c_str());
+                ImGui::TextWrapped("Dir: %s", pathToUtf8(uiCtx.persistence->worldDir()).c_str());
+                ImGui::Text("Disk I/O: %llu loaded | %llu saved | Queue: %u | Last: %.0fs ago",
+                            static_cast<unsigned long long>(pStats.totalChunksLoaded),
+                            static_cast<unsigned long long>(pStats.totalChunksSaved),
+                            pStats.queuedWrites,
+                            pStats.secondsSinceSave);
+                if (uiCtx.world) {
+                    ImGui::Text("Unsaved Dirty Chunks: %u", uiCtx.world->stats().dirtyOnDiskCount);
+                }
+
+                if (ImGui::Button("Save World Now")) {
+                    actions.saveWorldNow = true;
+                }
+                ImGui::SameLine();
+                ImGui::Checkbox("Auto-Save", &saveSettings.autoSaveEnabled);
+                if (saveSettings.autoSaveEnabled) {
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(70.0f);
+                    ImGui::DragFloat("##AutoSaveSec", &saveSettings.autoSaveIntervalSec, 1.0f, 10.0f, 300.0f, "%.0fs");
+                }
+            } else {
+                ImGui::TextDisabled("Persistence: OFF (--no-save or Demo Mode)");
+            }
+
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(180.0f);
+            ImGui::InputText("New World", m_newWorldName, sizeof(m_newWorldName));
+            ImGui::SameLine();
+            if (ImGui::Button("Create & Open") && m_newWorldName[0] != '\0') {
+                actions.createNewWorld = true;
+                actions.newWorldName   = m_newWorldName;
+            }
+
+            if (uiCtx.savedWorlds) {
+                if (ImGui::Button("Refresh Saves")) {
+                    actions.refreshSavesList = true;
+                }
+                ImGui::SameLine();
+                ImGui::Text("Found %zu world(s) in saves/", uiCtx.savedWorlds->size());
+
+                if (!uiCtx.savedWorlds->empty() && ImGui::BeginChild("SavedWorldsList", ImVec2(0.0f, 92.0f), true)) {
+                    for (size_t i = 0; i < uiCtx.savedWorlds->size(); ++i) {
+                        const auto& entry = (*uiCtx.savedWorlds)[i];
+                        const bool  isCur = uiCtx.persistence && uiCtx.persistence->isOpen() &&
+                                            (uiCtx.persistence->worldDir() == entry.directory);
+                        char label[200];
+                        std::snprintf(label, sizeof(label), "%s  (seed=%d, %s)%s##save_%zu",
+                                      entry.metadata.worldName.c_str(),
+                                      entry.metadata.terrainParams.seed,
+                                      entry.formatId.c_str(),
+                                      isCur ? " [ACTIVE]" : "",
+                                      i);
+                        if (ImGui::Selectable(label, isCur) && !isCur) {
+                            actions.openSavedWorld = true;
+                            actions.openWorldDir   = entry.directory;
+                        }
+                    }
+                    ImGui::EndChild();
+                }
+            }
+
+            if (uiCtx.codecRegistry && ImGui::TreeNode("Registered World Codecs")) {
+                const auto formats = uiCtx.codecRegistry->listFormats();
+                for (const auto& f : formats) {
+                    ImGui::Text("- %s (%s) [R:%d W:%d Patch:%d]",
+                                f.displayName.c_str(),
+                                f.formatId.c_str(),
+                                f.capabilities.canRead ? 1 : 0,
+                                f.capabilities.canWrite ? 1 : 0,
+                                f.capabilities.supportsPatch ? 1 : 0);
+                }
+                ImGui::TextDisabled("Extensible via WorldCodecRegistry (M8/M9: MC Anvil; v3: Luanti/.vox)");
+                ImGui::TreePop();
+            }
         }
 
         if (ImGui::CollapsingHeader("Block Interaction & Palette (M5)", ImGuiTreeNodeFlags_DefaultOpen)) {

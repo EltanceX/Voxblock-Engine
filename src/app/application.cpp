@@ -11,6 +11,27 @@
 
 namespace voxel {
 
+namespace {
+
+std::string sanitizeWorldFolderName(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (ch < 32 || ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
+            ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*') {
+            out.push_back('_');
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+    if (out.empty()) out = "new_world";
+    return out;
+}
+
+} // namespace
+
 Application::~Application() {
     shutdown();
 }
@@ -34,6 +55,125 @@ void Application::syncFogToRenderDistance() {
     m_renderSettings.fogStart = std::max(32.0f, maxDist * 0.58f);
     m_renderSettings.fogEnd   = std::max(64.0f, maxDist * 0.96f);
     m_lastRenderDistance      = m_streamingSettings.renderDistance;
+}
+
+WorldMetadata Application::buildCurrentWorldMetadata() const {
+    WorldMetadata meta = m_activeWorldMeta;
+    meta.terrainParams      = m_terrainParams;
+    meta.playerPos          = m_camera.position();
+    meta.playerYawDeg       = m_camera.yawDeg();
+    meta.playerPitchDeg     = m_camera.pitchDeg();
+    meta.hasPlayerTransform = true;
+    meta.lastPlayedTs       = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return meta;
+}
+
+void Application::refreshSavedWorldsList() {
+    m_savedWorlds = WorldPersistence::scanSavesDirectory(m_savesRootDir, m_codecRegistry);
+}
+
+void Application::saveCurrentWorld(bool syncFlush) {
+    if (m_config.disablePersistence || !m_persistence.isOpen() || m_world.isDemoMode()) {
+        return;
+    }
+
+    const uint32_t dirtyQueued = m_world.flushDirtyChunksToDisk();
+    m_activeWorldMeta = buildCurrentWorldMetadata();
+    m_persistence.saveMetadataNow(m_activeWorldMeta);
+    if (syncFlush) {
+        m_persistence.flushAllSync();
+    }
+    m_autoSaveAccumSec = 0.0f;
+
+    if (dirtyQueued > 0 || syncFlush) {
+        log::info("Saved world '%s' (queuedDirty=%u, sync=%s)",
+                  m_activeWorldMeta.worldName.c_str(),
+                  dirtyQueued,
+                  syncFlush ? "YES" : "NO");
+    }
+}
+
+bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
+                                    const std::string&           displayName,
+                                    bool                         createIfMissing,
+                                    const TerrainParams*         newWorldParams) {
+    // 1. Flush & safely close currently open world before switching
+    if (m_persistence.isOpen()) {
+        if (!m_world.isDemoMode()) {
+            m_world.flushDirtyChunksToDisk();
+            const WorldMetadata outgoingMeta = buildCurrentWorldMetadata();
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(&outgoingMeta);
+        } else {
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(nullptr);
+        }
+    } else {
+        m_world.waitForWorkersIdle();
+    }
+
+    // 2. Prepare default metadata (will be overwritten if world.meta already exists)
+    WorldMetadata meta{};
+    meta.worldName               = displayName.empty() ? pathToUtf8(worldDir.filename()) : displayName;
+    meta.sourceFormat            = "voxel_native";
+    meta.terrainParams           = newWorldParams ? *newWorldParams : TerrainParams{};
+    meta.allowProceduralFallback = true;
+    meta.hasPlayerTransform      = false;
+
+    std::unique_ptr<IVoxelWorldCodec> codec = m_codecRegistry.createForPath(worldDir);
+    if (!codec) {
+        codec = m_codecRegistry.createByFormatId("voxel_native");
+    }
+
+    if (!m_persistence.openWorld(worldDir, m_blockRegistry, meta, createIfMissing, std::move(codec))) {
+        log::error("Failed to open world at %s", pathToUtf8(worldDir).c_str());
+        return false;
+    }
+
+    m_activeWorldMeta = meta;
+    m_terrainParams   = meta.terrainParams;
+    m_world.setAllowProceduralFallback(meta.allowProceduralFallback);
+    m_world.resetTerrain(m_terrainParams);
+    m_renderSettings.enableFog = true;
+    syncFogToRenderDistance();
+
+    if (meta.hasPlayerTransform) {
+        m_camera.setPosition(meta.playerPos);
+        m_camera.setYawPitch(meta.playerYawDeg, meta.playerPitchDeg);
+    } else {
+        resetCameraToWorldSpawn();
+        m_activeWorldMeta.spawnPos = m_camera.position();
+        m_activeWorldMeta          = buildCurrentWorldMetadata();
+        m_persistence.saveMetadataNow(m_activeWorldMeta);
+    }
+
+    m_autoSaveAccumSec = 0.0f;
+    refreshSavedWorldsList();
+    return true;
+}
+
+void Application::regenerateCurrentWorld() {
+    m_world.waitForWorkersIdle();
+
+    if (!m_config.disablePersistence && m_persistence.isOpen()) {
+        const std::filesystem::path dir   = m_persistence.worldDir();
+        const std::string           wname = m_activeWorldMeta.worldName;
+        m_persistence.closeWorld(nullptr);
+
+        // Clear old region delta files so regenerated terrain isn't mixed with old seed chunks
+        std::error_code ec;
+        std::filesystem::remove_all(dir / "regions", ec);
+        std::filesystem::remove(dir / "world.meta", ec);
+
+        TerrainParams nextParams = m_terrainParams;
+        openOrCreateWorld(dir, wname, true, &nextParams);
+        return;
+    }
+
+    m_world.resetTerrain(m_terrainParams);
+    m_renderSettings.enableFog = true;
+    syncFogToRenderDistance();
 }
 
 void Application::processPendingBlockActions() {
@@ -103,7 +243,6 @@ bool Application::init(const EngineConfig& config) {
 
     m_window.setMouseButtonCallback([this](int button, int action, int /*mods*/) {
         if (action != GLFW_PRESS) return;
-        // Block break/place/pick active when cursor is locked (FPS play mode)
         if (!m_camera.isCursorLocked()) return;
 
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
@@ -140,6 +279,9 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
+    registerBuiltinWorldCodecs(m_codecRegistry);
+    m_savesRootDir = pathFromUtf8(m_config.savesRootDir);
+
     m_world.init(&m_blockRegistry, m_terrainParams);
     m_world.setStreamingCallbacks(
         [this](const ChunkCoord& coord, const ChunkMeshData& mesh) -> bool {
@@ -152,9 +294,31 @@ bool Application::init(const EngineConfig& config) {
             m_renderer.clearChunkMeshes();
         });
 
+    if (!m_config.disablePersistence) {
+        m_world.setPersistenceCallbacks(
+            [this](const ChunkCoord& coord, ChunkVoxelData& outChunk) -> bool {
+                return m_persistence.tryLoadChunk(coord, outChunk);
+            },
+            [this](const ChunkCoord& coord, std::shared_ptr<const ChunkVoxelData> voxels) {
+                m_persistence.enqueueChunkSave(coord, std::move(voxels));
+            });
+    }
+
     m_camera.moveSpeed() = 40.0f;
-    resetCameraToWorldSpawn();
-    syncFogToRenderDistance();
+
+    if (!m_config.disablePersistence) {
+        const std::string safeFolder = sanitizeWorldFolderName(m_config.worldName);
+        const std::filesystem::path worldDir = m_savesRootDir / pathFromUtf8(safeFolder);
+        if (!openOrCreateWorld(worldDir, m_config.worldName, true, &m_terrainParams)) {
+            log::warn("Falling back to non-persistent world session");
+            resetCameraToWorldSpawn();
+            syncFogToRenderDistance();
+        }
+    } else {
+        resetCameraToWorldSpawn();
+        syncFogToRenderDistance();
+        refreshSavedWorldsList();
+    }
 
     if (!m_debugUi.init(m_window.handle(), m_renderer)) {
         shutdown();
@@ -162,7 +326,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M6 initialization complete (Mega-Buffer + Compute Frustum Culling + vkCmdDrawIndexedIndirectCount)");
+    log::info("M7 initialization complete (IVoxelWorldCodec + Native .vxr Persistence + GPU Indirect Culling)");
     return true;
 }
 
@@ -173,6 +337,12 @@ int Application::run() {
 
     uint32_t renderedFrames    = 0;
     bool     smokeEditedTested = false;
+    bool     smokeLoadedOk     = false;
+
+    // Deterministic world-space block coordinate near spawn for M7 round-trip verification
+    const ColumnSample spawnCol = m_world.generator().sampleColumn(16, 16);
+    const glm::ivec3   smokeBreakPos(16, spawnCol.surfaceY, 16);
+    const glm::ivec3   smokePlacePos(16, spawnCol.surfaceY + 1, 16);
 
     while (!m_window.shouldClose()) {
         m_window.pollEvents();
@@ -189,8 +359,8 @@ int Application::run() {
         m_debugUi.beginFrame();
         m_camera.update(m_window.handle(), dt, m_debugUi.wantsMouse(), m_debugUi.wantsKeyboard());
 
-        if (m_config.smokeTestFrames > 0) {
-            m_camera.setPosition(m_camera.position() + glm::vec3(1.2f, 0.0f, 0.8f));
+        if (m_config.smokeTestFrames > 0 && !m_config.smokeVerifyLoaded) {
+            m_camera.setPosition(m_camera.position() + glm::vec3(0.4f, 0.0f, 0.3f));
         }
 
         // Advance multithreaded streaming & budgeted uploads
@@ -208,18 +378,34 @@ int Application::run() {
         // Process queued Left/Right/Middle block edit clicks (0-frame latency remesh)
         processPendingBlockActions();
 
-        // In smoke test mode, exercise live setBlock + immediate remesh once nearby terrain has streamed in
-        if (m_config.smokeTestFrames > 0 && !smokeEditedTested && renderedFrames == 40) {
-            const glm::ivec3 testCol(static_cast<int>(std::floor(m_camera.position().x)),
-                                     0,
-                                     static_cast<int>(std::floor(m_camera.position().z)));
-            const ColumnSample col = m_world.generator().sampleColumn(testCol.x, testCol.z);
-            const glm::ivec3 surfacePos(testCol.x, col.surfaceY, testCol.z);
-            if (m_world.setBlock(surfacePos, Block::Air) &&
-                m_world.setBlock(surfacePos + glm::ivec3(0, 1, 0), Block::Glowstone)) {
-                smokeEditedTested = true;
-                log::info("Smoke test verified live CoW block break/place at (%d, %d, %d)",
-                          surfacePos.x, surfacePos.y, surfacePos.z);
+        // Periodic auto-save for modified chunks + world.meta
+        if (!m_config.disablePersistence && m_persistence.isOpen() &&
+            m_saveSettings.autoSaveEnabled && !m_world.isDemoMode()) {
+            m_autoSaveAccumSec += dt;
+            if (m_autoSaveAccumSec >= m_saveSettings.autoSaveIntervalSec) {
+                saveCurrentWorld(false);
+            }
+        }
+
+        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2)
+        if (m_config.smokeTestFrames > 0) {
+            if (!m_config.smokeVerifyLoaded && !smokeEditedTested && renderedFrames >= 25) {
+                if (m_world.setBlock(smokeBreakPos, Block::Air) &&
+                    m_world.setBlock(smokePlacePos, Block::Glowstone)) {
+                    smokeEditedTested = true;
+                    log::info("Smoke test verified live CoW block break/place at (%d, %d, %d)",
+                              smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
+                }
+            } else if (m_config.smokeVerifyLoaded && !smokeLoadedOk && renderedFrames >= 15) {
+                const BlockId bBreak = m_world.getBlock(smokeBreakPos);
+                const BlockId bPlace = m_world.getBlock(smokePlacePos);
+                const auto    pStats = m_persistence.stats();
+                if (bBreak == Block::Air && bPlace == Block::Glowstone && pStats.totalChunksLoaded > 0) {
+                    smokeLoadedOk = true;
+                    log::info("Smoke test verified .vxr disk reload at (%d, %d, %d): break=Air, place=Glowstone (diskLoaded=%llu)",
+                              smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z,
+                              static_cast<unsigned long long>(pStats.totalChunksLoaded));
+                }
             }
         }
 
@@ -230,22 +416,38 @@ int Application::run() {
         uiCtx.textureLayerNames  = &m_texturePack.layerNames;
         uiCtx.blockRegistry      = &m_blockRegistry;
         uiCtx.world              = &m_world;
+        uiCtx.persistence        = &m_persistence;
+        uiCtx.codecRegistry      = &m_codecRegistry;
+        uiCtx.savedWorlds        = &m_savedWorlds;
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
-            m_terrainParams, m_streamingSettings, m_interaction, uiCtx);
+            m_terrainParams, m_streamingSettings, m_saveSettings, m_interaction, uiCtx);
 
         if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
             syncFogToRenderDistance();
         }
 
-        if (actions.regenerateTerrain) {
-            m_world.resetTerrain(m_terrainParams);
-            m_renderSettings.enableFog = true;
-            syncFogToRenderDistance();
+        if (actions.saveWorldNow) {
+            saveCurrentWorld(true);
+            refreshSavedWorldsList();
+        } else if (actions.refreshSavesList) {
+            refreshSavedWorldsList();
+        } else if (actions.createNewWorld && !actions.newWorldName.empty()) {
+            const std::string safeFolder = sanitizeWorldFolderName(actions.newWorldName);
+            const std::filesystem::path newDir = m_savesRootDir / pathFromUtf8(safeFolder);
+            TerrainParams freshParams = m_terrainParams;
+            openOrCreateWorld(newDir, actions.newWorldName, true, &freshParams);
+        } else if (actions.openSavedWorld && !actions.openWorldDir.empty()) {
+            openOrCreateWorld(actions.openWorldDir, pathToUtf8(actions.openWorldDir.filename()), false, nullptr);
+        } else if (actions.regenerateTerrain) {
+            regenerateCurrentWorld();
         } else if (actions.rebuildAllMeshes) {
             m_world.rebuildAllMeshes();
         } else if (actions.loadDemoChunk) {
+            if (!m_config.disablePersistence && m_persistence.isOpen() && !m_world.isDemoMode()) {
+                saveCurrentWorld(true);
+            }
             m_world.loadDemoChunk();
             m_renderSettings.enableFog = false;
             resetCameraToWorldSpawn();
@@ -283,12 +485,15 @@ int Application::run() {
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
-            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, drawCalls=%u, indirectDraws=%u+%u, pool=%.1f/%.0fMB, dirty=%u, opaqueTris=%u, waterTris=%u); shutting down cleanly",
+            const auto  ps = m_persistence.stats();
+            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, drawCalls=%u, pool=%.1f/%.0fMB, dirty=%u, diskLoaded=%llu, diskSaved=%llu); shutting down cleanly",
                       renderedFrames, rs.gpuChunks, rs.visibleChunks, rs.culledChunks,
-                      rs.drawCalls, rs.gpuOpaqueDraws, rs.gpuWaterDraws,
+                      rs.drawCalls,
                       static_cast<double>(rs.poolUsedBytes) / (1024.0 * 1024.0),
                       static_cast<double>(rs.poolCapacityBytes) / (1024.0 * 1024.0),
-                      ws.dirtyOnDiskCount, rs.opaqueTriangles, rs.waterTriangles);
+                      ws.dirtyOnDiskCount,
+                      static_cast<unsigned long long>(ps.totalChunksLoaded),
+                      static_cast<unsigned long long>(ps.totalChunksSaved));
             break;
         }
     }
@@ -304,6 +509,11 @@ int Application::run() {
         log::error("Smoke test failed due to %u Vulkan validation error(s)", valErrors);
         return 2;
     }
+    if (m_config.smokeTestFrames > 0 && m_config.smokeVerifyLoaded && !smokeLoadedOk) {
+        log::error("Smoke test failed: expected persisted edit at (%d, %d, %d) was not loaded from .vxr!",
+                   smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
+        return 3;
+    }
     return 0;
 }
 
@@ -311,7 +521,19 @@ void Application::shutdown() {
     if (!m_initialized && !m_window.handle()) {
         return;
     }
-    m_world.shutdown();
+
+    // 1. Flush dirty chunks from World, stop workers so none access WorldPersistence, then close persistence
+    if (!m_config.disablePersistence && m_persistence.isOpen()) {
+        const uint32_t flushed = m_world.flushDirtyChunksToDisk();
+        const WorldMetadata finalMeta = buildCurrentWorldMetadata();
+        m_world.shutdown();
+        m_persistence.closeWorld(&finalMeta);
+        log::info("World persistence closed cleanly (finalDirtyFlushed=%u)", flushed);
+    } else {
+        m_world.shutdown();
+        m_persistence.closeWorld(nullptr);
+    }
+
     m_renderer.context().waitIdle();
     m_debugUi.shutdown();
     m_renderer.shutdown();

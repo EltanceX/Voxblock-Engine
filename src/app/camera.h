@@ -23,6 +23,7 @@ public:
     Camera() = default;
 
     void setPosition(const glm::vec3& pos) { m_position = pos; }
+    void setYawPitch(float yawDeg, float pitchDeg);
     void lookAt(const glm::vec3& target);
 
     void update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiCapturesKeyboard);

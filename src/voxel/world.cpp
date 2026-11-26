@@ -56,6 +56,34 @@ void World::setStreamingCallbacks(MeshUploadCallback  onUpload,
     m_onClearGpu = std::move(onClearGpu);
 }
 
+void World::setPersistenceCallbacks(ChunkDiskLoadCallback onDiskLoad,
+                                    ChunkDiskSaveCallback onDiskSave) {
+    m_onDiskLoad = std::move(onDiskLoad);
+    m_onDiskSave = std::move(onDiskSave);
+}
+
+uint32_t World::flushDirtyChunksToDisk() {
+    if (!m_onDiskSave || m_demoMode) {
+        return 0;
+    }
+
+    uint32_t flushed = 0;
+    for (auto& [coord, slot] : m_slots) {
+        if (slot.dirtyOnDisk && slot.voxels) {
+            m_onDiskSave(coord, slot.voxels);
+            slot.dirtyOnDisk = false;
+            flushed++;
+        }
+    }
+    return flushed;
+}
+
+void World::waitForWorkersIdle() {
+    m_worldEpoch++;
+    m_threadPool.clearPending();
+    m_threadPool.waitIdle();
+}
+
 void World::clearWorldState() {
     m_worldEpoch++;
     m_threadPool.clearPending();
@@ -264,12 +292,20 @@ bool World::hasAllNeighborsGenerated(const ChunkCoord& coord) const {
 }
 
 void World::submitTerrainJob(const ChunkCoord& coord, int distSq) {
-    const uint64_t epoch = m_worldEpoch;
-    auto gen = m_generator;
+    const uint64_t epoch              = m_worldEpoch;
+    auto           gen                = m_generator;
+    auto           diskLoad           = m_onDiskLoad;
+    const bool     proceduralFallback = m_allowProceduralFallback;
 
-    m_threadPool.enqueue(PRIORITY_BASE_GEN - distSq, [this, epoch, coord, gen]() {
+    m_threadPool.enqueue(PRIORITY_BASE_GEN - distSq, [this, epoch, coord, gen, diskLoad, proceduralFallback]() {
         auto voxels = std::make_shared<ChunkVoxelData>();
-        gen->generateChunk(coord, *voxels);
+        bool loaded = false;
+        if (diskLoad) {
+            loaded = diskLoad(coord, *voxels);
+        }
+        if (!loaded && proceduralFallback && gen) {
+            gen->generateChunk(coord, *voxels);
+        }
 
         std::lock_guard<std::mutex> lock(m_genDoneMutex);
         m_genDoneQueue.push_back(CompletedGenJob{ epoch, coord, std::move(voxels) });
@@ -429,6 +465,10 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
     uint32_t unloaded = 0;
     for (auto it = m_slots.begin(); it != m_slots.end();) {
         if (horizontalDistSq(it->first, camChunk) > unloadDistSq) {
+            if (it->second.dirtyOnDisk && it->second.voxels && m_onDiskSave) {
+                m_onDiskSave(it->first, it->second.voxels);
+                it->second.dirtyOnDisk = false;
+            }
             if (it->second.hasGpuMesh && m_onUnload) {
                 m_onUnload(it->first);
             }
