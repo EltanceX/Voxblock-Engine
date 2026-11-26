@@ -2,10 +2,21 @@
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
+
+#include <array>
 
 struct GLFWwindow;
 
 namespace voxel {
+
+struct Frustum {
+    // Normalized planes (a, b, c, d) where a*x + b*y + c*z + d >= 0 is inside
+    std::array<glm::vec4, 6> planes{};
+
+    static Frustum fromViewProjVulkan(const glm::mat4& vp) noexcept;
+    bool intersectsAABB(const glm::vec3& minP, const glm::vec3& maxP) const noexcept;
+};
 
 class Camera {
 public:
@@ -42,7 +53,7 @@ private:
     float     m_pitchDeg     = -24.0f;
     float     m_fovDeg       = 70.0f;
     float     m_nearPlane    = 0.1f;
-    float     m_farPlane     = 800.0f;
+    float     m_farPlane     = 1000.0f;
     float     m_moveSpeed    = 18.0f;
     float     m_sensitivity  = 0.12f;
 

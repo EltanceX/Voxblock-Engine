@@ -111,7 +111,7 @@ void World::loadDemoChunk() {
     slot.state  = ChunkState::Ready;
 
     if (m_registry && m_onUpload) {
-        const ChunkMeshData mesh = buildChunkMesh(*voxels, *m_registry, nullptr);
+        const ChunkMeshData mesh = buildChunkMesh(*voxels, *m_registry, nullptr, m_meshingMode);
         if (!mesh.empty() && m_onUpload(origin, mesh)) {
             slot.hasGpuMesh = true;
         }
@@ -154,7 +154,7 @@ void World::submitTerrainJob(const ChunkCoord& coord, int distSq) {
     });
 }
 
-void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq) {
+void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode) {
     if (!m_registry || !slot.voxels) return;
 
     // Zero-lock 3x3x3 immutable neighbor snapshot
@@ -178,7 +178,7 @@ void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int di
     const uint64_t       epoch    = m_worldEpoch;
     const BlockRegistry* registry = m_registry;
 
-    m_threadPool.enqueue(PRIORITY_BASE_MESH - distSq, [this, epoch, coord, registry, snap = std::move(snapshot)]() {
+    m_threadPool.enqueue(PRIORITY_BASE_MESH - distSq, [this, epoch, coord, registry, mode, snap = std::move(snapshot)]() {
         const ChunkVoxelData* center = snap[13].get();
         if (!center) return;
 
@@ -187,10 +187,10 @@ void World::submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int di
             nbPtrs.chunks[i] = snap[i].get();
         }
 
-        ChunkMeshData mesh = buildChunkMesh(*center, *registry, &nbPtrs);
+        ChunkMeshData mesh = buildChunkMesh(*center, *registry, &nbPtrs, mode);
 
         std::lock_guard<std::mutex> lock(m_meshDoneMutex);
-        m_meshDoneQueue.push_back(CompletedMeshJob{ epoch, coord, std::move(mesh) });
+        m_meshDoneQueue.push_back(CompletedMeshJob{ epoch, mode, coord, std::move(mesh) });
     });
 }
 
@@ -227,7 +227,7 @@ void World::drainCompletedMeshJobs() {
     }
 
     for (auto& job : local) {
-        if (job.epoch != m_worldEpoch) continue;
+        if (job.epoch != m_worldEpoch || job.mode != m_meshingMode) continue;
 
         auto it = m_slots.find(job.coord);
         if (it == m_slots.end()) continue;
@@ -390,7 +390,7 @@ void World::streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettin
             auto it = m_slots.find(meshCandidates[i].coord);
             if (it == m_slots.end()) continue;
             it->second.state = ChunkState::QueuedMesh;
-            submitMeshJob(it->first, it->second, meshCandidates[i].distSq);
+            submitMeshJob(it->first, it->second, meshCandidates[i].distSq, m_meshingMode);
         }
     }
 }
@@ -424,6 +424,14 @@ void World::refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame)
 }
 
 void World::update(const glm::vec3& cameraPos, const StreamingSettings& settings) {
+    const MeshingMode requestedMode = settings.useGreedyMeshing ? MeshingMode::Greedy : MeshingMode::Naive;
+    if (requestedMode != m_meshingMode) {
+        m_meshingMode = requestedMode;
+        log::info("Meshing mode switched to: %s (rebuilding loaded meshes)",
+                  m_meshingMode == MeshingMode::Greedy ? "Greedy" : "Naive");
+        rebuildAllMeshes();
+    }
+
     if (m_demoMode) {
         refreshStats(0, 0);
         return;

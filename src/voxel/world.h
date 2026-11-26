@@ -39,6 +39,7 @@ struct StreamingSettings {
     int   maxUploadsPerFrame  = 10;
     float uploadBudgetMs      = 2.5f;
     bool  freezeStreaming     = false;
+    bool  useGreedyMeshing    = true;
 };
 
 struct WorldStats {
@@ -108,6 +109,7 @@ private:
 
     struct CompletedMeshJob {
         uint64_t      epoch = 0;
+        MeshingMode   mode  = MeshingMode::Greedy;
         ChunkCoord    coord{};
         ChunkMeshData mesh;
     };
@@ -115,7 +117,7 @@ private:
     void clearWorldState();
     bool hasAllNeighborsGenerated(const ChunkCoord& coord) const;
     void submitTerrainJob(const ChunkCoord& coord, int distSq);
-    void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq);
+    void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq, MeshingMode mode);
     void drainCompletedGenJobs();
     void drainCompletedMeshJobs();
     void processBudgetedUploads(const StreamingSettings& settings);
@@ -141,9 +143,10 @@ private:
     ChunkUnloadCallback m_onUnload;
     ClearGpuCallback    m_onClearGpu;
 
-    uint64_t   m_worldEpoch = 1;
-    bool       m_demoMode   = false;
-    WorldStats m_stats{};
+    uint64_t    m_worldEpoch = 1;
+    bool        m_demoMode   = false;
+    MeshingMode m_meshingMode = MeshingMode::Greedy;
+    WorldStats  m_stats{};
 };
 
 } // namespace voxel

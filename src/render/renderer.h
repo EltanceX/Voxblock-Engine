@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/camera.h"
 #include "core/types.h"
 #include "render/texture_array.h"
 #include "render/vk_buffer.h"
@@ -32,21 +33,29 @@ struct SkySettings {
 };
 
 struct RenderSettings {
-    bool  wireframe       = false;
-    bool  enableAO        = true;
-    float aoStrength      = 1.0f;
-    bool  renderWater     = true;
-    bool  enableFog       = true;
-    float fogStart        = 110.0f;
-    float fogEnd          = 210.0f;
-    float sunAzimuthDeg   = 42.0f;
-    float sunElevationDeg = 56.0f;
-    float ambientStrength = 0.32f;
+    bool      wireframe            = false;
+    bool      enableFrustumCulling = true;
+    bool      freezeFrustum        = false;
+    bool      showGreedyBorders    = false;
+    bool      showGreedyHeatmap    = false;
+    glm::vec3 greedyBorderColor    = { 0.10f, 0.95f, 1.00f };
+    float     greedyBorderWidthPx  = 1.25f;
+    bool      enableAO             = true;
+    float     aoStrength           = 1.0f;
+    bool      renderWater          = true;
+    bool      enableFog            = true;
+    float     fogStart             = 110.0f;
+    float     fogEnd               = 210.0f;
+    float     sunAzimuthDeg        = 42.0f;
+    float     sunElevationDeg      = 56.0f;
+    float     ambientStrength      = 0.32f;
 };
 
 struct RenderFrameStats {
     uint64_t frameIndex         = 0;
     uint32_t gpuChunks          = 0;
+    uint32_t visibleChunks      = 0;
+    uint32_t culledChunks       = 0;
     uint32_t drawCalls          = 0;
     uint32_t opaqueTriangles    = 0;
     uint32_t waterTriangles     = 0;
@@ -165,6 +174,14 @@ private:
     VkPipeline       m_voxelWaterPipeline     = VK_NULL_HANDLE;
 
     std::unordered_map<ChunkCoord, ChunkGpuMesh, ChunkCoordHash> m_chunkMeshes;
+
+    struct VisibleChunkRef {
+        ChunkCoord          coord;
+        const ChunkGpuMesh* mesh;
+    };
+    std::vector<VisibleChunkRef> m_visibleChunks;
+    Frustum                      m_frozenFrustum{};
+    bool                         m_hasFrozenFrustum = false;
 
     uint32_t         m_currentFrame = 0;
     RenderFrameStats m_stats{};

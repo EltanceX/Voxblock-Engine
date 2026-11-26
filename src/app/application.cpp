@@ -92,7 +92,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M3 streaming initialization complete (RMB/Tab: Look, WASD+Space/Shift: Fly, Ctrl: Boost, F1: Debug UI)");
+    log::info("M4 initialization complete (Greedy Meshing + Frustum Culling + Streaming)");
     return true;
 }
 
@@ -177,8 +177,10 @@ int Application::run() {
         renderedFrames++;
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
             const auto& ws = m_world.stats();
-            log::info("Smoke test reached %u frames (gpuChunks=%u, slots=%u, emptySkipped=%u); shutting down cleanly",
-                      renderedFrames, ws.readyGpuChunks, ws.totalSlots, ws.emptySkipped);
+            const auto& rs = m_renderer.stats();
+            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, opaqueTris=%u, waterTris=%u, emptySkipped=%u); shutting down cleanly",
+                      renderedFrames, rs.gpuChunks, rs.visibleChunks, rs.culledChunks,
+                      rs.opaqueTriangles, rs.waterTriangles, ws.emptySkipped);
             break;
         }
     }

@@ -181,9 +181,9 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     const auto  memStats  = vkCtx.queryDeviceLocalMemory();
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(400.0f, 670.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(410.0f, 680.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M3)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M4)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
@@ -192,7 +192,8 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                              static_cast<int>(FRAME_HISTORY_SIZE),
                              static_cast<int>(m_historyOffset),
                              nullptr, 0.0f, 33.3f, ImVec2(0.0f, 44.0f));
-            ImGui::Text("GPU Chunks: %u | Draw Calls: %u", stats.gpuChunks, stats.drawCalls);
+            ImGui::Text("Chunks: %u vis / %u culled / %u GPU | DC: %u",
+                        stats.visibleChunks, stats.culledChunks, stats.gpuChunks, stats.drawCalls);
             ImGui::Text("Tris: %u opaque + %u water", stats.opaqueTriangles, stats.waterTriangles);
 
             const double usedMB   = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
@@ -203,6 +204,26 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationEnabled() ? "ON" : "OFF",
                         vkCtx.validationErrorCount(),
                         vkCtx.validationWarningCount());
+        }
+
+        if (ImGui::CollapsingHeader("Meshing & Culling (M4)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Checkbox("Greedy Meshing", &streamingSettings.useGreedyMeshing);
+            ImGui::SameLine();
+            ImGui::Checkbox("Frustum Culling", &renderSettings.enableFrustumCulling);
+
+            ImGui::Checkbox("Greedy Quad Borders", &renderSettings.showGreedyBorders);
+            ImGui::SameLine();
+            ImGui::Checkbox("Freeze Frustum", &renderSettings.freezeFrustum);
+
+            if (renderSettings.showGreedyBorders) {
+                ImGui::Checkbox("Quad Area Heatmap", &renderSettings.showGreedyHeatmap);
+                ImGui::ColorEdit3("Border Color", &renderSettings.greedyBorderColor.x);
+                ImGui::SliderFloat("Border Width (px)", &renderSettings.greedyBorderWidthPx, 0.6f, 3.0f, "%.2f");
+            }
+
+            if (vkCtx.supportsWireframe()) {
+                ImGui::Checkbox("Triangle Wireframe (VK_POLYGON_MODE_LINE)", &renderSettings.wireframe);
+            }
         }
 
         if (ImGui::CollapsingHeader("Streaming Chunk System (M3)", ImGuiTreeNodeFlags_DefaultOpen)) {

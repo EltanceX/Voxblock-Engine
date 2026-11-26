@@ -5,10 +5,11 @@ layout(location = 1) in uint inWord1;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
-    vec4 cameraPos; // xyz = world pos, w = elapsed time
-    vec4 sunDir;    // xyz = normalized sun dir, w = ambientStrength
-    vec4 fogColor;  // rgb = fog color, w = fogStart
-    vec4 fogParams; // x = fogEnd, y = aoStrength, z = enableFog (0/1), w = unused
+    vec4 cameraPos;    // xyz = world pos, w = elapsed time
+    vec4 sunDir;       // xyz = normalized sun dir, w = ambientStrength
+    vec4 fogColor;     // rgb = fog color, w = fogStart
+    vec4 fogParams;    // x = fogEnd, y = aoStrength, z = enableFog (0/1), w = debugFlags (bit0: greedyBorders, bit1: quadTint)
+    vec4 debugOverlay; // rgb = greedy border color, w = border thickness (px)
 } ubo;
 
 layout(push_constant) uniform ChunkPushConstants {
@@ -21,6 +22,7 @@ layout(location = 2) flat out uint outFlags;
 layout(location = 3) out float outShade;
 layout(location = 4) out float outFogFactor;
 layout(location = 5) out vec3 outWorldPos;
+layout(location = 6) flat out vec2 outQuadSize;
 
 const vec3 NORMALS[6] = vec3[6](
     vec3( 1.0,  0.0,  0.0),
@@ -31,7 +33,6 @@ const vec3 NORMALS[6] = vec3[6](
     vec3( 0.0,  0.0, -1.0)
 );
 
-// Subtle directional shading weights + 4-level vertex AO curve
 const float FACE_SHADE[6] = float[6](0.82, 0.78, 1.00, 0.56, 0.88, 0.84);
 const float AO_CURVE[4]   = float[4](0.46, 0.68, 0.85, 1.00);
 
@@ -60,7 +61,8 @@ void main() {
     outWorldPos   = worldPos;
     gl_Position   = ubo.viewProj * vec4(worldPos, 1.0);
 
-    outUV = CORNER_UV[uvCorner] * vec2(quadW, quadH);
+    outQuadSize = vec2(quadW, quadH);
+    outUV       = CORNER_UV[uvCorner] * outQuadSize;
 
     vec3 N = NORMALS[faceDir];
     float ndotl = max(dot(N, normalize(ubo.sunDir.xyz)), 0.0);

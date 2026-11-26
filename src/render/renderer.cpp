@@ -27,10 +27,11 @@ struct SkyPushConstants {
 
 struct FrameUniformData {
     glm::mat4 viewProj;
-    glm::vec4 cameraPos; // xyz = pos, w = elapsed time
-    glm::vec4 sunDir;    // xyz = normalized sun dir, w = ambientStrength
-    glm::vec4 fogColor;  // rgb = fog color, w = fogStart
-    glm::vec4 fogParams; // x = fogEnd, y = aoStrength, z = enableFog, w = unused
+    glm::vec4 cameraPos;    // xyz = pos, w = elapsed time
+    glm::vec4 sunDir;       // xyz = normalized sun dir, w = ambientStrength
+    glm::vec4 fogColor;     // rgb = fog color, w = fogStart
+    glm::vec4 fogParams;    // x = fogEnd, y = aoStrength, z = enableFog, w = debugFlags
+    glm::vec4 debugOverlay; // rgb = greedy border color, w = border thickness (px)
 };
 
 struct ChunkPushConstants {
@@ -830,16 +831,21 @@ bool Renderer::renderFrame(float elapsedSeconds,
     }
 
     // Update per-frame UBO
+    uint32_t debugFlags = 0u;
+    if (renderSettings.showGreedyBorders) debugFlags |= 1u;
+    if (renderSettings.showGreedyHeatmap) debugFlags |= 2u;
+
     FrameUniformData ubo{};
-    ubo.viewProj  = viewProj;
-    ubo.cameraPos = glm::vec4(cameraPos, elapsedSeconds);
-    ubo.sunDir    = glm::vec4(computeSunDirection(renderSettings.sunAzimuthDeg, renderSettings.sunElevationDeg),
-                              renderSettings.ambientStrength);
-    ubo.fogColor  = glm::vec4(sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b, renderSettings.fogStart);
-    ubo.fogParams = glm::vec4(renderSettings.fogEnd,
-                              renderSettings.enableAO ? renderSettings.aoStrength : 0.0f,
-                              renderSettings.enableFog ? 1.0f : 0.0f,
-                              0.0f);
+    ubo.viewProj     = viewProj;
+    ubo.cameraPos    = glm::vec4(cameraPos, elapsedSeconds);
+    ubo.sunDir       = glm::vec4(computeSunDirection(renderSettings.sunAzimuthDeg, renderSettings.sunElevationDeg),
+                                 renderSettings.ambientStrength);
+    ubo.fogColor     = glm::vec4(sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b, renderSettings.fogStart);
+    ubo.fogParams    = glm::vec4(renderSettings.fogEnd,
+                                 renderSettings.enableAO ? renderSettings.aoStrength : 0.0f,
+                                 renderSettings.enableFog ? 1.0f : 0.0f,
+                                 static_cast<float>(debugFlags));
+    ubo.debugOverlay = glm::vec4(renderSettings.greedyBorderColor, renderSettings.greedyBorderWidthPx);
     std::memcpy(frame.frameUbo.mapped, &ubo, sizeof(FrameUniformData));
     vmaFlushAllocation(m_context.allocator(), frame.frameUbo.allocation, 0, sizeof(FrameUniformData));
 
@@ -945,12 +951,45 @@ bool Renderer::renderFrame(float elapsedSeconds,
                        0, sizeof(SkyPushConstants), &skyPc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 
-    uint32_t drawCalls  = 1;
-    uint32_t opaqueTris = 0;
-    uint32_t waterTris  = 0;
+    uint32_t drawCalls     = 1;
+    uint32_t opaqueTris    = 0;
+    uint32_t waterTris     = 0;
+    uint32_t visibleCount  = 0;
+    uint32_t culledCount   = 0;
 
-    // Pass 2 & 3: Voxel Chunks (Opaque -> Water)
-    if (!m_chunkMeshes.empty() && m_textureArray.imageView() != VK_NULL_HANDLE) {
+    // CPU AABB Frustum Culling (with optional Freeze Frustum debug snapshot)
+    if (renderSettings.freezeFrustum) {
+        if (!m_hasFrozenFrustum) {
+            m_frozenFrustum    = Frustum::fromViewProjVulkan(viewProj);
+            m_hasFrozenFrustum = true;
+        }
+    } else {
+        m_hasFrozenFrustum = false;
+    }
+    const Frustum activeFrustum = m_hasFrozenFrustum
+        ? m_frozenFrustum
+        : Frustum::fromViewProjVulkan(viewProj);
+
+    m_visibleChunks.clear();
+    m_visibleChunks.reserve(m_chunkMeshes.size());
+
+    for (const auto& [coord, mesh] : m_chunkMeshes) {
+        if (renderSettings.enableFrustumCulling) {
+            const glm::vec3 minP(static_cast<float>(coord.x * CHUNK_SIZE),
+                                 static_cast<float>(coord.y * CHUNK_SIZE),
+                                 static_cast<float>(coord.z * CHUNK_SIZE));
+            const glm::vec3 maxP = minP + glm::vec3(static_cast<float>(CHUNK_SIZE));
+            if (!activeFrustum.intersectsAABB(minP, maxP)) {
+                culledCount++;
+                continue;
+            }
+        }
+        m_visibleChunks.push_back(VisibleChunkRef{ coord, &mesh });
+        visibleCount++;
+    }
+
+    // Pass 2 & 3: Visible Voxel Chunks (Opaque -> Water)
+    if (!m_visibleChunks.empty() && m_textureArray.imageView() != VK_NULL_HANDLE) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_voxelPipelineLayout,
                                 0, 1, &frame.descriptorSet, 0, nullptr);
         vkCmdBindIndexBuffer(cmd, m_sharedIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -960,11 +999,12 @@ bool Renderer::renderFrame(float elapsedSeconds,
                           useWire ? m_voxelWireframePipeline : m_voxelOpaquePipeline);
 
         const VkDeviceSize vbOffset = 0;
-        for (const auto& [coord, mesh] : m_chunkMeshes) {
+        for (const auto& ref : m_visibleChunks) {
+            const ChunkGpuMesh& mesh = *ref.mesh;
             if (mesh.opaqueQuadCount == 0 || !mesh.opaqueVertexBuffer.buffer) continue;
 
             ChunkPushConstants pc{};
-            pc.chunkOrigin = glm::ivec4(coord * CHUNK_SIZE, 0);
+            pc.chunkOrigin = glm::ivec4(ref.coord * CHUNK_SIZE, 0);
             vkCmdPushConstants(cmd, m_voxelPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
                                0, sizeof(ChunkPushConstants), &pc);
             vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.opaqueVertexBuffer.buffer, &vbOffset);
@@ -977,11 +1017,12 @@ bool Renderer::renderFrame(float elapsedSeconds,
         if (renderSettings.renderWater) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               useWire ? m_voxelWireframePipeline : m_voxelWaterPipeline);
-            for (const auto& [coord, mesh] : m_chunkMeshes) {
+            for (const auto& ref : m_visibleChunks) {
+                const ChunkGpuMesh& mesh = *ref.mesh;
                 if (mesh.waterQuadCount == 0 || !mesh.waterVertexBuffer.buffer) continue;
 
                 ChunkPushConstants pc{};
-                pc.chunkOrigin = glm::ivec4(coord * CHUNK_SIZE, 0);
+                pc.chunkOrigin = glm::ivec4(ref.coord * CHUNK_SIZE, 0);
                 vkCmdPushConstants(cmd, m_voxelPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
                                    0, sizeof(ChunkPushConstants), &pc);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.waterVertexBuffer.buffer, &vbOffset);
@@ -994,6 +1035,8 @@ bool Renderer::renderFrame(float elapsedSeconds,
     }
 
     m_stats.gpuChunks       = static_cast<uint32_t>(m_chunkMeshes.size());
+    m_stats.visibleChunks   = visibleCount;
+    m_stats.culledChunks    = culledCount;
     m_stats.drawCalls       = drawCalls;
     m_stats.opaqueTriangles = opaqueTris;
     m_stats.waterTriangles  = waterTris;

@@ -10,6 +10,11 @@ namespace voxel {
 class BlockRegistry;
 struct ChunkVoxelData;
 
+enum class MeshingMode : uint8_t {
+    Greedy = 0, // 2D slice greedy quad merging (fewer quads/tris, lower VRAM)
+    Naive       // Per-face culling only (useful for A/B comparison)
+};
+
 // Optional 3x3x3 neighbor pointers around the center chunk.
 // Index = (dx + 1) + (dz + 1) * 3 + (dy + 1) * 9, where dx,dy,dz in {-1, 0, +1}.
 struct ChunkNeighborPointers {
@@ -34,9 +39,10 @@ struct ChunkMeshData {
 };
 
 // Thread-safe pure meshing function using a 34x34x34 local padded volume,
-// face culling, 4-level vertex AO, and anisotropy-fixing quad diagonal flip.
+// face culling, 4-level vertex AO (with diagonal flip), and optional 2D Greedy Meshing.
 ChunkMeshData buildChunkMesh(const ChunkVoxelData&        center,
                              const BlockRegistry&         registry,
-                             const ChunkNeighborPointers* neighbors = nullptr);
+                             const ChunkNeighborPointers* neighbors = nullptr,
+                             MeshingMode                  mode      = MeshingMode::Greedy);
 
 } // namespace voxel

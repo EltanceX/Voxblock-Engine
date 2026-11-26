@@ -9,6 +9,47 @@
 
 namespace voxel {
 
+Frustum Frustum::fromViewProjVulkan(const glm::mat4& vp) noexcept {
+    // GLM matrices are column-major: row(r) = (vp[0][r], vp[1][r], vp[2][r], vp[3][r])
+    auto row = [&](int r) -> glm::vec4 {
+        return { vp[0][r], vp[1][r], vp[2][r], vp[3][r] };
+    };
+
+    const glm::vec4 r0 = row(0);
+    const glm::vec4 r1 = row(1);
+    const glm::vec4 r2 = row(2);
+    const glm::vec4 r3 = row(3);
+
+    Frustum f{};
+    f.planes[0] = r3 + r0; // Left   (x >= -w)
+    f.planes[1] = r3 - r0; // Right  (x <=  w)
+    f.planes[2] = r3 + r1; // Bottom (y >= -w)
+    f.planes[3] = r3 - r1; // Top    (y <=  w)
+    f.planes[4] = r2;      // Near   (z >=  0 in Vulkan [0, 1] NDC)
+    f.planes[5] = r3 - r2; // Far    (z <=  w)
+
+    for (auto& p : f.planes) {
+        const float len = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+        if (len > 1e-6f) {
+            p /= len;
+        }
+    }
+    return f;
+}
+
+bool Frustum::intersectsAABB(const glm::vec3& minP, const glm::vec3& maxP) const noexcept {
+    for (const glm::vec4& p : planes) {
+        // Select p-vertex (corner farthest along plane normal)
+        const float px = (p.x >= 0.0f) ? maxP.x : minP.x;
+        const float py = (p.y >= 0.0f) ? maxP.y : minP.y;
+        const float pz = (p.z >= 0.0f) ? maxP.z : minP.z;
+        if (p.x * px + p.y * py + p.z * pz + p.w < 0.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void Camera::lookAt(const glm::vec3& target) {
     const glm::vec3 dir = glm::normalize(target - m_position);
     m_pitchDeg = std::clamp(glm::degrees(std::asin(std::clamp(dir.y, -1.0f, 1.0f))), -89.0f, 89.0f);
