@@ -21,6 +21,8 @@ voxel::EngineConfig parseArgs(int argc, char** argv) {
             cfg.enableValidation = false;
         } else if (arg == "--no-vsync") {
             cfg.vsync = false;
+        } else if (arg == "--vram-pool-mb" && i + 1 < argc) {
+            cfg.vramPoolMB = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--smoke-frames" && i + 1 < argc) {
             cfg.smokeTestFrames = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--width" && i + 1 < argc) {

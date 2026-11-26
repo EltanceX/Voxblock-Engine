@@ -19,6 +19,9 @@ struct EngineConfig {
 #endif
     bool vsync = true;
 
+    // Mega Vertex Buffer pool size in MiB (VmaVirtualBlock sub-allocated)
+    uint32_t vramPoolMB = 384;
+
     // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
     uint32_t smokeTestFrames = 0;
 };

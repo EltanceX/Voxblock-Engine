@@ -12,9 +12,19 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 debugOverlay; // rgb = greedy border color, w = border thickness (px)
 } ubo;
 
-layout(push_constant) uniform ChunkPushConstants {
-    ivec4 chunkOrigin; // xyz = chunkCoord * 32
-} pc;
+struct ChunkGpuMeta {
+    ivec4 chunkOrigin;
+    vec4  aabbMin;
+    vec4  aabbMax;
+    uint  opaqueVertOff;
+    uint  opaqueIndexCnt;
+    uint  waterVertOff;
+    uint  waterIndexCnt;
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer ChunkMetaBuf {
+    ChunkGpuMeta chunks[];
+};
 
 layout(location = 0) out vec2 outUV;
 layout(location = 1) flat out uint outTexLayer;
@@ -57,7 +67,8 @@ void main() {
     float quadW = float(max(1u, bitfieldExtract(inWord1, 16, 6)));
     float quadH = float(max(1u, bitfieldExtract(inWord1, 22, 6)));
 
-    vec3 worldPos = vec3(pc.chunkOrigin.xyz) + vec3(lx, ly, lz);
+    ivec3 chunkOrigin = chunks[gl_BaseInstance].chunkOrigin.xyz;
+    vec3  worldPos    = vec3(chunkOrigin) + vec3(lx, ly, lz);
     outWorldPos   = worldPos;
     gl_Position   = ubo.viewProj * vec4(worldPos, 1.0);
 

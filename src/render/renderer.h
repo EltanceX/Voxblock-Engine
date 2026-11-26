@@ -2,6 +2,7 @@
 
 #include "app/camera.h"
 #include "core/types.h"
+#include "render/gpu_chunk_pool.h"
 #include "render/texture_array.h"
 #include "render/vk_buffer.h"
 #include "render/vk_context.h"
@@ -16,7 +17,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace voxel {
@@ -33,6 +33,7 @@ struct SkySettings {
 };
 
 struct RenderSettings {
+    bool      useGpuIndirect       = true; // M6: Compute culling + vkCmdDrawIndexedIndirectCount
     bool      wireframe            = false;
     bool      enableFrustumCulling = true;
     bool      freezeFrustum        = false;
@@ -63,10 +64,17 @@ struct RenderFrameStats {
     uint32_t gpuChunks          = 0;
     uint32_t visibleChunks      = 0;
     uint32_t culledChunks       = 0;
-    uint32_t drawCalls          = 0;
+    uint32_t drawCalls          = 0; // CPU-submitted Vulkan draw commands
+    uint32_t gpuOpaqueDraws     = 0; // Indirect sub-draws emitted by compute shader
+    uint32_t gpuWaterDraws      = 0;
     uint32_t opaqueTriangles    = 0;
     uint32_t waterTriangles     = 0;
     uint32_t stagedBytesLast    = 0;
+    bool     usingGpuIndirect   = true;
+    uint64_t poolUsedBytes      = 0;
+    uint64_t poolCapacityBytes  = 0;
+    uint32_t poolAllocations    = 0;
+    uint32_t highWaterSlot      = 0;
 };
 
 class Renderer {
@@ -80,17 +88,21 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    bool init(Window& window, const std::string& shaderDir, bool enableValidation, bool vsync);
+    bool init(Window& window,
+              const std::string& shaderDir,
+              bool enableValidation,
+              bool vsync,
+              uint32_t vramPoolMB = 384);
     void shutdown();
 
     bool uploadTexturePack(const TexturePackData& packData);
 
-    // Waits on the current frame fence, frees deferred buffers, and readies per-frame staging.
-    // Must be called before World::update() uploads streaming chunks for this frame.
+    // Waits on the current frame fence, reads back GPU cull stats, frees deferred Mega-Buffer slices,
+    // and readies per-frame staging. Must be called before World::update() uploads streaming chunks.
     bool beginFrame();
 
     // Enqueues chunk upload into the active frame's mapped staging ring buffer (zero GPU stall).
-    // Returns false if this frame's staging budget is full (caller retries next frame).
+    // Returns false if this frame's staging budget or Mega-Buffer pool is full (caller retries next frame).
     bool uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData);
     void removeChunkMesh(const ChunkCoord& coord);
     void clearChunkMeshes();
@@ -112,31 +124,38 @@ public:
     const RenderFrameStats& stats() const { return m_stats; }
 
 private:
-    struct StagedBufferCopy {
-        VkDeviceSize srcOffset = 0;
-        VkDeviceSize size      = 0;
-        VkBuffer     dstBuffer = VK_NULL_HANDLE;
+    struct GpuCullReadback {
+        uint32_t opaqueDrawCount = 0;
+        uint32_t waterDrawCount  = 0;
+        uint32_t visibleChunks   = 0;
+        uint32_t culledChunks    = 0;
+        uint32_t opaqueTriangles = 0;
+        uint32_t waterTriangles  = 0;
     };
+    static_assert(sizeof(GpuCullReadback) == 24);
 
     struct FrameData {
-        VkCommandPool                 commandPool             = VK_NULL_HANDLE;
-        VkCommandBuffer               commandBuffer           = VK_NULL_HANDLE;
-        VkSemaphore                   imageAvailableSemaphore = VK_NULL_HANDLE;
-        VkFence                       inFlightFence           = VK_NULL_HANDLE;
-        AllocatedBuffer               frameUbo{};
-        VkDescriptorSet               descriptorSet           = VK_NULL_HANDLE;
-        AllocatedBuffer               stagingBuffer{};
-        VkDeviceSize                  stagingCursor           = 0;
-        std::vector<StagedBufferCopy> stagedCopies;
-        bool                          stagedSubmitted         = true;
-        std::vector<AllocatedBuffer>  pendingDestroys;
-    };
+        VkCommandPool                commandPool             = VK_NULL_HANDLE;
+        VkCommandBuffer              commandBuffer           = VK_NULL_HANDLE;
+        VkSemaphore                  imageAvailableSemaphore = VK_NULL_HANDLE;
+        VkFence                      inFlightFence           = VK_NULL_HANDLE;
 
-    struct ChunkGpuMesh {
-        AllocatedBuffer opaqueVertexBuffer{};
-        uint32_t        opaqueQuadCount = 0;
-        AllocatedBuffer waterVertexBuffer{};
-        uint32_t        waterQuadCount  = 0;
+        AllocatedBuffer              frameUbo{};
+        VkDescriptorSet              descriptorSet           = VK_NULL_HANDLE;
+
+        AllocatedBuffer              cullUbo{};
+        AllocatedBuffer              opaqueIndirectBuf{};
+        AllocatedBuffer              waterIndirectBuf{};
+        AllocatedBuffer              drawCountBuf{};
+        AllocatedBuffer              countReadbackBuf{};
+        VkDescriptorSet              cullDescriptorSet       = VK_NULL_HANDLE;
+        bool                         hasValidReadback        = false;
+
+        AllocatedBuffer              stagingBuffer{};
+        VkDeviceSize                 stagingCursor           = 0;
+        std::vector<VkBufferCopy>    stagedVertexCopies;
+        bool                         stagedSubmitted         = true;
+        std::vector<MegaBufferSlice> pendingVirtualFrees;
     };
 
     bool createFrameSyncObjects();
@@ -150,16 +169,19 @@ private:
     void destroySkyPipeline();
     bool createVoxelPipelines(const std::string& shaderDir);
     void destroyVoxelPipelines();
+    bool createCullPipeline(const std::string& shaderDir);
+    void destroyCullPipeline();
     bool createDebugLinePipeline(const std::string& shaderDir);
     void destroyDebugLinePipeline();
     bool handleSwapchainRecreate();
     void updateDescriptorTextureBindings();
-    void deferDestroyBuffer(AllocatedBuffer& buf);
+    void deferFreeSlice(MegaBufferSlice& slice);
 
     Window*           m_window = nullptr;
     VulkanContext     m_context;
     VulkanSwapchain   m_swapchain;
     ImmediateUploader m_uploader;
+    GpuChunkPool      m_chunkPool;
     TextureArray      m_textureArray;
     std::string       m_shaderDir;
     bool              m_vsync          = true;
@@ -170,31 +192,34 @@ private:
     std::vector<VkSemaphore>                    m_renderFinishedSemaphores;
 
     VkDescriptorSetLayout m_globalSetLayout      = VK_NULL_HANDLE;
-    VkDescriptorPool      m_globalDescriptorPool = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_cullSetLayout        = VK_NULL_HANDLE;
+    VkDescriptorPool      m_descriptorPool       = VK_NULL_HANDLE;
 
     AllocatedBuffer m_sharedIndexBuffer{};
     uint32_t        m_maxIndexedQuads = 0;
 
-    VkPipelineLayout m_skyPipelineLayout      = VK_NULL_HANDLE;
-    VkPipeline       m_skyPipeline            = VK_NULL_HANDLE;
+    VkPipelineLayout m_skyPipelineLayout       = VK_NULL_HANDLE;
+    VkPipeline       m_skyPipeline             = VK_NULL_HANDLE;
 
-    VkPipelineLayout m_voxelPipelineLayout    = VK_NULL_HANDLE;
-    VkPipeline       m_voxelOpaquePipeline    = VK_NULL_HANDLE;
-    VkPipeline       m_voxelWireframePipeline = VK_NULL_HANDLE;
-    VkPipeline       m_voxelWaterPipeline     = VK_NULL_HANDLE;
+    VkPipelineLayout m_voxelPipelineLayout     = VK_NULL_HANDLE;
+    VkPipeline       m_voxelOpaquePipeline     = VK_NULL_HANDLE;
+    VkPipeline       m_voxelWireframePipeline  = VK_NULL_HANDLE;
+    VkPipeline       m_voxelWaterPipeline      = VK_NULL_HANDLE;
+
+    VkPipelineLayout m_cullPipelineLayout      = VK_NULL_HANDLE;
+    VkPipeline       m_cullPipeline            = VK_NULL_HANDLE;
 
     VkPipelineLayout m_debugLinePipelineLayout = VK_NULL_HANDLE;
     VkPipeline       m_debugLinePipeline       = VK_NULL_HANDLE;
 
-    std::unordered_map<ChunkCoord, ChunkGpuMesh, ChunkCoordHash> m_chunkMeshes;
+    // Reusable per-frame scratch vectors (zero per-frame heap alloc)
+    std::vector<uint32_t>     m_dirtyMetaSlotsScratch;
+    std::vector<VkBufferCopy> m_stagedMetaCopiesScratch;
+    std::vector<uint32_t>     m_cpuVisibleSlotsScratch;
 
-    struct VisibleChunkRef {
-        ChunkCoord          coord;
-        const ChunkGpuMesh* mesh;
-    };
-    std::vector<VisibleChunkRef> m_visibleChunks;
-    Frustum                      m_frozenFrustum{};
-    bool                         m_hasFrozenFrustum = false;
+    Frustum         m_frozenFrustum{};
+    bool            m_hasFrozenFrustum = false;
+    GpuCullReadback m_lastGpuCullStats{};
 
     uint32_t         m_currentFrame = 0;
     RenderFrameStats m_stats{};

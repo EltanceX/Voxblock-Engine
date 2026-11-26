@@ -139,7 +139,10 @@ bool ImmediateUploader::submit(const std::function<void(VkCommandBuffer)>& recor
     return true;
 }
 
-bool ImmediateUploader::uploadBufferData(const void* data, VkDeviceSize size, VkBuffer dstBuffer) const {
+bool ImmediateUploader::uploadBufferData(const void* data,
+                                         VkDeviceSize size,
+                                         VkBuffer dstBuffer,
+                                         VkDeviceSize dstOffset) const {
     if (!m_ctx || !data || size == 0 || dstBuffer == VK_NULL_HANDLE) {
         return false;
     }
@@ -158,7 +161,7 @@ bool ImmediateUploader::uploadBufferData(const void* data, VkDeviceSize size, Vk
     const bool ok = submit([&](VkCommandBuffer cmd) {
         VkBufferCopy copy{};
         copy.srcOffset = 0;
-        copy.dstOffset = 0;
+        copy.dstOffset = dstOffset;
         copy.size      = size;
         vkCmdCopyBuffer(cmd, staging.buffer, dstBuffer, 1, &copy);
     });

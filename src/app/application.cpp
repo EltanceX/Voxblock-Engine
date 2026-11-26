@@ -127,7 +127,8 @@ bool Application::init(const EngineConfig& config) {
         }
     });
 
-    if (!m_renderer.init(m_window, m_config.shaderDir, m_config.enableValidation, m_config.vsync)) {
+    if (!m_renderer.init(m_window, m_config.shaderDir, m_config.enableValidation,
+                         m_config.vsync, m_config.vramPoolMB)) {
         shutdown();
         return false;
     }
@@ -161,7 +162,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M5 initialization complete (81 blocks, y=[-64,319], DDA Raycast Break/Place, Greedy + Frustum)");
+    log::info("M6 initialization complete (Mega-Buffer + Compute Frustum Culling + vkCmdDrawIndexedIndirectCount)");
     return true;
 }
 
@@ -282,8 +283,11 @@ int Application::run() {
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
-            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, dirty=%u, opaqueTris=%u, waterTris=%u); shutting down cleanly",
+            log::info("Smoke test reached %u frames (gpuChunks=%u, visible=%u, culled=%u, drawCalls=%u, indirectDraws=%u+%u, pool=%.1f/%.0fMB, dirty=%u, opaqueTris=%u, waterTris=%u); shutting down cleanly",
                       renderedFrames, rs.gpuChunks, rs.visibleChunks, rs.culledChunks,
+                      rs.drawCalls, rs.gpuOpaqueDraws, rs.gpuWaterDraws,
+                      static_cast<double>(rs.poolUsedBytes) / (1024.0 * 1024.0),
+                      static_cast<double>(rs.poolCapacityBytes) / (1024.0 * 1024.0),
                       ws.dirtyOnDiskCount, rs.opaqueTriangles, rs.waterTriangles);
             break;
         }

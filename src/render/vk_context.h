@@ -47,6 +47,7 @@ public:
     uint32_t                 apiVersion() const { return m_apiVersion; }
     bool                     validationEnabled() const { return m_validationEnabled; }
     bool                     supportsWireframe() const { return m_supportsWireframe; }
+    uint32_t                 maxDrawIndirectCount() const { return m_maxDrawIndirectCount; }
 
     uint32_t validationErrorCount() const { return m_validationErrors.load(std::memory_order_relaxed); }
     uint32_t validationWarningCount() const { return m_validationWarnings.load(std::memory_order_relaxed); }
@@ -73,8 +74,9 @@ private:
 
     std::string m_gpuName;
     uint32_t    m_apiVersion        = VK_API_VERSION_1_3;
-    bool        m_validationEnabled = false;
-    bool        m_supportsWireframe = false;
+    bool        m_validationEnabled    = false;
+    bool        m_supportsWireframe    = false;
+    uint32_t    m_maxDrawIndirectCount = 0;
 
     std::atomic<uint32_t> m_validationErrors{ 0 };
     std::atomic<uint32_t> m_validationWarnings{ 0 };

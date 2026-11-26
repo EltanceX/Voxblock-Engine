@@ -1,0 +1,106 @@
+#version 460
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct ChunkGpuMeta {
+    ivec4 chunkOrigin;    // xyz = chunkCoord * 32, w = flags (bit0: active)
+    vec4  aabbMin;        // xyz = world AABB min
+    vec4  aabbMax;        // xyz = world AABB max
+    uint  opaqueVertOff;
+    uint  opaqueIndexCnt;
+    uint  waterVertOff;
+    uint  waterIndexCnt;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(set = 0, binding = 0) uniform CullUBO {
+    vec4  planes[6];
+    uvec4 params; // x = highWaterSlot, y = enableCulling, z = renderWater, w = maxDraws
+} ubo;
+
+layout(std430, set = 0, binding = 1) readonly buffer ChunkMetaBuf {
+    ChunkGpuMeta chunks[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OpaqueCmdBuf {
+    DrawIndexedIndirectCommand opaqueCmds[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer WaterCmdBuf {
+    DrawIndexedIndirectCommand waterCmds[];
+};
+
+// [0]=opaqueDrawCount, [1]=waterDrawCount, [2]=visibleChunks,
+// [3]=culledChunks, [4]=opaqueTris, [5]=waterTris
+layout(std430, set = 0, binding = 4) buffer DrawCountBuf {
+    uint drawCounts[6];
+};
+
+bool isVisibleAABB(vec3 minP, vec3 maxP) {
+    for (int i = 0; i < 6; ++i) {
+        vec4 p = ubo.planes[i];
+        vec3 pv = vec3(
+            p.x >= 0.0 ? maxP.x : minP.x,
+            p.y >= 0.0 ? maxP.y : minP.y,
+            p.z >= 0.0 ? maxP.z : minP.z
+        );
+        if (dot(p.xyz, pv) + p.w < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= ubo.params.x) {
+        return;
+    }
+
+    ChunkGpuMeta m = chunks[idx];
+    if ((m.chunkOrigin.w & 1u) == 0u) {
+        return; // Inactive slot
+    }
+
+    if (ubo.params.y != 0u && !isVisibleAABB(m.aabbMin.xyz, m.aabbMax.xyz)) {
+        atomicAdd(drawCounts[3], 1u);
+        return;
+    }
+
+    atomicAdd(drawCounts[2], 1u);
+
+    if (m.opaqueIndexCnt > 0u) {
+        uint outIdx = atomicAdd(drawCounts[0], 1u);
+        if (outIdx < ubo.params.w) {
+            opaqueCmds[outIdx] = DrawIndexedIndirectCommand(
+                m.opaqueIndexCnt,
+                1u,
+                0u,
+                int(m.opaqueVertOff),
+                idx
+            );
+            atomicAdd(drawCounts[4], m.opaqueIndexCnt / 3u);
+        }
+    }
+
+    if (ubo.params.z != 0u && m.waterIndexCnt > 0u) {
+        uint outIdx = atomicAdd(drawCounts[1], 1u);
+        if (outIdx < ubo.params.w) {
+            waterCmds[outIdx] = DrawIndexedIndirectCommand(
+                m.waterIndexCnt,
+                1u,
+                0u,
+                int(m.waterVertOff),
+                idx
+            );
+            atomicAdd(drawCounts[5], m.waterIndexCnt / 3u);
+        }
+    }
+}

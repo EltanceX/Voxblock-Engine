@@ -72,6 +72,14 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
         return false;
     }
 
+    VkPhysicalDeviceVulkan11Features features11{};
+    features11.sType                = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    features11.shaderDrawParameters = VK_TRUE;
+
+    VkPhysicalDeviceVulkan12Features features12{};
+    features12.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    features12.drawIndirectCount = VK_TRUE;
+
     VkPhysicalDeviceVulkan13Features features13{};
     features13.sType                          = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     features13.dynamicRendering               = VK_TRUE;
@@ -81,10 +89,13 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
     VkPhysicalDeviceFeatures features10{};
     features10.samplerAnisotropy = VK_TRUE;
     features10.fillModeNonSolid  = VK_TRUE;
+    features10.multiDrawIndirect = VK_TRUE;
 
     vkb::PhysicalDeviceSelector selector{ m_vkbInstance };
     auto physRet = selector
         .set_minimum_version(1, 3)
+        .set_required_features_11(features11)
+        .set_required_features_12(features12)
         .set_required_features_13(features13)
         .set_required_features(features10)
         .set_surface(m_surface)
@@ -96,6 +107,8 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
         features10.fillModeNonSolid = VK_FALSE;
         physRet = selector
             .set_minimum_version(1, 3)
+            .set_required_features_11(features11)
+            .set_required_features_12(features12)
             .set_required_features_13(features13)
             .set_required_features(features10)
             .set_surface(m_surface)
@@ -111,10 +124,11 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
         m_supportsWireframe = true;
     }
 
-    m_vkbPhysicalDevice = physRet.value();
-    m_physicalDevice    = m_vkbPhysicalDevice.physical_device;
-    m_gpuName           = m_vkbPhysicalDevice.properties.deviceName;
-    m_apiVersion        = m_vkbPhysicalDevice.properties.apiVersion;
+    m_vkbPhysicalDevice    = physRet.value();
+    m_physicalDevice       = m_vkbPhysicalDevice.physical_device;
+    m_gpuName              = m_vkbPhysicalDevice.properties.deviceName;
+    m_apiVersion           = m_vkbPhysicalDevice.properties.apiVersion;
+    m_maxDrawIndirectCount = m_vkbPhysicalDevice.properties.limits.maxDrawIndirectCount;
 
     vkb::DeviceBuilder deviceBuilder{ m_vkbPhysicalDevice };
     auto devRet = deviceBuilder.build();
@@ -149,12 +163,13 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
         return false;
     }
 
-    log::info("Vulkan 1.3 initialized on GPU: %s (API %u.%u.%u, Validation=%s)",
+    log::info("Vulkan 1.3 initialized on GPU: %s (API %u.%u.%u, Validation=%s, maxDrawIndirectCount=%u)",
               m_gpuName.c_str(),
               VK_API_VERSION_MAJOR(m_apiVersion),
               VK_API_VERSION_MINOR(m_apiVersion),
               VK_API_VERSION_PATCH(m_apiVersion),
-              m_validationEnabled ? "ON" : "OFF");
+              m_validationEnabled ? "ON" : "OFF",
+              m_maxDrawIndirectCount);
     return true;
 }
 

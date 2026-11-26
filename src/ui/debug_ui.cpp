@@ -283,24 +283,32 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M5)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M6)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
-            ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
+            ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
+                        io.Framerate, frameMs,
+                        stats.usingGpuIndirect ? "GPU Indirect" : "CPU Direct (A/B)");
             ImGui::PlotLines("Frame ms",
                              m_frameTimesMs.data(),
                              static_cast<int>(FRAME_HISTORY_SIZE),
                              static_cast<int>(m_historyOffset),
                              nullptr, 0.0f, 33.3f, ImVec2(0.0f, 44.0f));
-            ImGui::Text("Chunks: %u vis / %u culled / %u GPU | DC: %u",
-                        stats.visibleChunks, stats.culledChunks, stats.gpuChunks, stats.drawCalls);
+            ImGui::Text("Chunks: %u vis / %u culled / %u GPU (slots:%u)",
+                        stats.visibleChunks, stats.culledChunks, stats.gpuChunks, stats.highWaterSlot);
+            ImGui::Text("CPU Draw Calls: %u | Sub-Draws: %u opaque + %u water",
+                        stats.drawCalls, stats.gpuOpaqueDraws, stats.gpuWaterDraws);
             ImGui::Text("Tris: %u opaque + %u water", stats.opaqueTriangles, stats.waterTriangles);
 
-            const double usedMB   = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
-            const double budgetMB = static_cast<double>(memStats.budgetBytes) / (1024.0 * 1024.0);
-            const double stagedKB = static_cast<double>(stats.stagedBytesLast) / 1024.0;
-            ImGui::Text("VRAM (VMA): %.1f / %.1f MB | Staged: %.0f KB", usedMB, budgetMB, stagedKB);
-            ImGui::Text("Validation: %s (E:%u W:%u)",
+            const double poolUsedMB = static_cast<double>(stats.poolUsedBytes) / (1024.0 * 1024.0);
+            const double poolCapMB  = static_cast<double>(stats.poolCapacityBytes) / (1024.0 * 1024.0);
+            const double usedMB     = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
+            const double budgetMB   = static_cast<double>(memStats.budgetBytes) / (1024.0 * 1024.0);
+            const double stagedKB   = static_cast<double>(stats.stagedBytesLast) / 1024.0;
+            ImGui::Text("MegaPool: %.1f / %.0f MB (%u slices) | Staged: %.0f KB",
+                        poolUsedMB, poolCapMB, stats.poolAllocations, stagedKB);
+            ImGui::Text("VRAM (VMA): %.1f / %.1f MB | Val: %s (E:%u W:%u)",
+                        usedMB, budgetMB,
                         vkCtx.validationEnabled() ? "ON" : "OFF",
                         vkCtx.validationErrorCount(),
                         vkCtx.validationWarningCount());
@@ -354,14 +362,16 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             }
         }
 
-        if (ImGui::CollapsingHeader("Meshing & Culling (M4)")) {
-            ImGui::Checkbox("Greedy Meshing", &streamingSettings.useGreedyMeshing);
+        if (ImGui::CollapsingHeader("Meshing & GPU Culling (M4/M6)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Checkbox("GPU Indirect Culling (M6)", &renderSettings.useGpuIndirect);
             ImGui::SameLine();
             ImGui::Checkbox("Frustum Culling", &renderSettings.enableFrustumCulling);
 
-            ImGui::Checkbox("Greedy Quad Borders", &renderSettings.showGreedyBorders);
+            ImGui::Checkbox("Greedy Meshing", &streamingSettings.useGreedyMeshing);
             ImGui::SameLine();
             ImGui::Checkbox("Freeze Frustum", &renderSettings.freezeFrustum);
+
+            ImGui::Checkbox("Greedy Quad Borders", &renderSettings.showGreedyBorders);
 
             if (renderSettings.showGreedyBorders) {
                 ImGui::Checkbox("Quad Area Heatmap", &renderSettings.showGreedyHeatmap);

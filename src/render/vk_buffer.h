@@ -40,7 +40,7 @@ public:
     void shutdown();
 
     bool submit(const std::function<void(VkCommandBuffer)>& recordFn) const;
-    bool uploadBufferData(const void* data, VkDeviceSize size, VkBuffer dstBuffer) const;
+    bool uploadBufferData(const void* data, VkDeviceSize size, VkBuffer dstBuffer, VkDeviceSize dstOffset = 0) const;
 
 private:
     const VulkanContext* m_ctx           = nullptr;

@@ -28,6 +28,7 @@ set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/voxel_water.frag"
     "${SHADER_SRC_DIR}/debug_line.vert"
     "${SHADER_SRC_DIR}/debug_line.frag"
+    "${SHADER_SRC_DIR}/cull_chunks.comp"
 )
 
 set(SHADER_SPV_OUTPUTS "")
@@ -69,6 +70,7 @@ add_executable(voxel_engine
     src/render/vk_swapchain.cpp
     src/render/vk_buffer.cpp
     src/render/vk_pipeline.cpp
+    src/render/gpu_chunk_pool.cpp
     src/render/texture_array.cpp
     src/render/renderer.cpp
     src/ui/debug_ui.cpp
