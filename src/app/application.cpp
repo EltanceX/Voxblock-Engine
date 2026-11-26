@@ -4,6 +4,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <chrono>
 
 namespace voxel {
@@ -18,38 +19,19 @@ void Application::resetCameraToWorldSpawn() {
     if (m_world.isDemoMode()) {
         m_camera.lookAt({ 16.0f, 13.0f, 16.0f });
     } else {
-        m_camera.lookAt({ spawn.x + 36.0f, spawn.y - 14.0f, spawn.z + 36.0f });
+        m_camera.lookAt({ spawn.x + 48.0f, spawn.y - 16.0f, spawn.z + 48.0f });
     }
 }
 
-void Application::rebuildTerrainWorld(bool resetCamera) {
-    m_renderer.clearChunkMeshes();
-    m_world.buildStaticTerrain(
-        m_worldRadius, m_terrainParams, m_blockRegistry,
-        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) {
-            m_renderer.uploadChunkMesh(coord, mesh);
-        });
-
-    // Scale fog gracefully to match current static world extent
-    const float worldHalfExtent = static_cast<float>(m_worldRadius) * CHUNK_SIZE + CHUNK_SIZE * 0.5f;
-    m_renderSettings.enableFog = true;
-    m_renderSettings.fogStart  = worldHalfExtent * 0.65f;
-    m_renderSettings.fogEnd    = worldHalfExtent * 1.45f;
-
-    if (resetCamera) {
-        resetCameraToWorldSpawn();
+void Application::syncFogToRenderDistance() {
+    if (m_world.isDemoMode()) {
+        m_renderSettings.enableFog = false;
+        return;
     }
-}
-
-void Application::loadDemoWorld() {
-    m_renderer.clearChunkMeshes();
-    m_world.buildDemoChunk(
-        m_blockRegistry,
-        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) {
-            m_renderer.uploadChunkMesh(coord, mesh);
-        });
-    m_renderSettings.enableFog = false;
-    resetCameraToWorldSpawn();
+    const float maxDist = static_cast<float>(std::max(3, m_streamingSettings.renderDistance)) * CHUNK_SIZE;
+    m_renderSettings.fogStart = std::max(32.0f, maxDist * 0.58f);
+    m_renderSettings.fogEnd   = std::max(64.0f, maxDist * 0.96f);
+    m_lastRenderDistance      = m_streamingSettings.renderDistance;
 }
 
 bool Application::init(const EngineConfig& config) {
@@ -80,7 +62,6 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    // Load Quadral texture pack and upload Texture2DArray to GPU
     m_resourcePackLoaded = loadQuadralTexturePack(m_config.resourcePackPath, m_blockRegistry, m_texturePack);
     if (!m_renderer.uploadTexturePack(m_texturePack)) {
         log::error("Failed to upload Texture2DArray to GPU");
@@ -88,9 +69,22 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    // Generate M2 multi-chunk procedural terrain world with seamless 26-neighbor stitching
-    m_camera.moveSpeed() = 32.0f;
-    rebuildTerrainWorld(true);
+    // Initialize multithreaded streaming World
+    m_world.init(&m_blockRegistry, m_terrainParams);
+    m_world.setStreamingCallbacks(
+        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) -> bool {
+            return m_renderer.uploadChunkMesh(coord, mesh);
+        },
+        [this](const ChunkCoord& coord) {
+            m_renderer.removeChunkMesh(coord);
+        },
+        [this]() {
+            m_renderer.clearChunkMeshes();
+        });
+
+    m_camera.moveSpeed() = 40.0f;
+    resetCameraToWorldSpawn();
+    syncFogToRenderDistance();
 
     if (!m_debugUi.init(m_window.handle(), m_renderer)) {
         shutdown();
@@ -98,7 +92,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M2 initialization complete (RMB/Tab: Look, WASD+Space/Shift: Fly, Ctrl: Boost, F1: Debug UI)");
+    log::info("M3 streaming initialization complete (RMB/Tab: Look, WASD+Space/Shift: Fly, Ctrl: Boost, F1: Debug UI)");
     return true;
 }
 
@@ -117,8 +111,21 @@ int Application::run() {
         const float elapsed = std::chrono::duration<float>(now - startTime).count();
         lastTime            = now;
 
+        // Wait on frame fence & prepare per-frame zero-stall staging ring buffer
+        if (!m_renderer.beginFrame()) {
+            break;
+        }
+
         m_debugUi.beginFrame();
         m_camera.update(m_window.handle(), dt, m_debugUi.wantsMouse(), m_debugUi.wantsKeyboard());
+
+        // In smoke-test mode, gently glide camera forward to exercise streaming + unloading
+        if (m_config.smokeTestFrames > 0) {
+            m_camera.setPosition(m_camera.position() + glm::vec3(1.5f, 0.0f, 1.0f));
+        }
+
+        // Advance multithreaded chunk streaming & budgeted GPU staging uploads
+        m_world.update(m_camera.position(), m_streamingSettings);
 
         DebugUiContext uiCtx{};
         uiCtx.deltaSeconds       = dt;
@@ -130,12 +137,22 @@ int Application::run() {
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
-            m_terrainParams, m_worldRadius, uiCtx);
+            m_terrainParams, m_streamingSettings, uiCtx);
+
+        if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
+            syncFogToRenderDistance();
+        }
 
         if (actions.regenerateTerrain) {
-            rebuildTerrainWorld(false);
+            m_world.resetTerrain(m_terrainParams);
+            m_renderSettings.enableFog = true;
+            syncFogToRenderDistance();
+        } else if (actions.rebuildAllMeshes) {
+            m_world.rebuildAllMeshes();
         } else if (actions.loadDemoChunk) {
-            loadDemoWorld();
+            m_world.loadDemoChunk();
+            m_renderSettings.enableFog = false;
+            resetCameraToWorldSpawn();
         }
         if (actions.resetCameraSpawn) {
             resetCameraToWorldSpawn();
@@ -159,7 +176,9 @@ int Application::run() {
 
         renderedFrames++;
         if (m_config.smokeTestFrames > 0 && renderedFrames >= m_config.smokeTestFrames) {
-            log::info("Smoke test reached %u frames; shutting down cleanly", renderedFrames);
+            const auto& ws = m_world.stats();
+            log::info("Smoke test reached %u frames (gpuChunks=%u, slots=%u, emptySkipped=%u); shutting down cleanly",
+                      renderedFrames, ws.readyGpuChunks, ws.totalSlots, ws.emptySkipped);
             break;
         }
     }
@@ -182,6 +201,8 @@ void Application::shutdown() {
     if (!m_initialized && !m_window.handle()) {
         return;
     }
+    // Shut down worker threads before tearing down GPU resources
+    m_world.shutdown();
     m_renderer.context().waitIdle();
     m_debugUi.shutdown();
     m_renderer.shutdown();

@@ -18,6 +18,7 @@ class World;
 struct SkySettings;
 struct RenderSettings;
 struct TerrainParams;
+struct StreamingSettings;
 
 struct DebugUiContext {
     float                           deltaSeconds       = 0.0f;
@@ -30,6 +31,7 @@ struct DebugUiContext {
 
 struct DebugUiActions {
     bool regenerateTerrain = false;
+    bool rebuildAllMeshes  = false;
     bool loadDemoChunk     = false;
     bool resetCameraSpawn  = false;
 };
@@ -56,7 +58,7 @@ public:
                                 SkySettings&          sky,
                                 RenderSettings&       renderSettings,
                                 TerrainParams&        terrainParams,
-                                int&                  worldRadius,
+                                StreamingSettings&    streamingSettings,
                                 const DebugUiContext& ctx);
     void endFrameAndRender(VkCommandBuffer cmd);
 

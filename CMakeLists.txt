@@ -54,6 +54,7 @@ add_executable(voxel_engine
     src/app/window.cpp
     src/app/camera.cpp
     src/app/application.cpp
+    src/jobs/thread_pool.cpp
     src/assets/zip_reader.cpp
     src/assets/block_registry.cpp
     src/assets/texture_pack.cpp

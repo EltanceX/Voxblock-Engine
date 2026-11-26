@@ -37,6 +37,10 @@ struct ChunkPushConstants {
     glm::ivec4 chunkOrigin; // xyz = chunkCoord * CHUNK_SIZE
 };
 
+inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
+    return (value + alignment - 1u) & ~(alignment - 1u);
+}
+
 void transitionImageLayout(VkCommandBuffer       cmd,
                            VkImage               image,
                            VkImageAspectFlags    aspectMask,
@@ -72,8 +76,8 @@ void transitionImageLayout(VkCommandBuffer       cmd,
 }
 
 glm::vec3 computeSunDirection(float azimuthDeg, float elevationDeg) {
-    const float az = glm::radians(azimuthDeg);
-    const float el = glm::radians(elevationDeg);
+    const float az    = glm::radians(azimuthDeg);
+    const float el    = glm::radians(elevationDeg);
     const float cosEl = std::cos(el);
     return glm::normalize(glm::vec3(std::cos(az) * cosEl, std::sin(el), std::sin(az) * cosEl));
 }
@@ -123,7 +127,6 @@ bool Renderer::init(Window& window, const std::string& shaderDir, bool enableVal
 void Renderer::shutdown() {
     m_context.waitIdle();
 
-    // Immediately destroy all GPU chunk buffers and deferred queues
     for (auto& [coord, mesh] : m_chunkMeshes) {
         destroyBuffer(m_context.allocator(), mesh.opaqueVertexBuffer);
         destroyBuffer(m_context.allocator(), mesh.waterVertexBuffer);
@@ -135,6 +138,7 @@ void Renderer::shutdown() {
             destroyBuffer(m_context.allocator(), buf);
         }
         frame.pendingDestroys.clear();
+        frame.stagedCopies.clear();
     }
 
     destroyVoxelPipelines();
@@ -147,7 +151,8 @@ void Renderer::shutdown() {
     m_uploader.shutdown();
     m_swapchain.shutdown();
     m_context.shutdown();
-    m_window = nullptr;
+    m_window        = nullptr;
+    m_framePrepared = false;
 }
 
 bool Renderer::uploadTexturePack(const TexturePackData& packData) {
@@ -166,32 +171,118 @@ void Renderer::deferDestroyBuffer(AllocatedBuffer& buf) {
     }
 }
 
+bool Renderer::beginFrame() {
+    if (m_window->consumeResizedFlag() || m_swapchainDirty) {
+        if (!handleSwapchainRecreate()) {
+            return false;
+        }
+    }
+
+    FrameData& frame = m_frames[m_currentFrame];
+    VkDevice   dev   = m_context.device();
+
+    if (vkWaitForFences(dev, 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        log::error("vkWaitForFences failed");
+        return false;
+    }
+
+    // Release GPU buffers retired during this frame slot 2 frames ago
+    for (auto& buf : frame.pendingDestroys) {
+        destroyBuffer(m_context.allocator(), buf);
+    }
+    frame.pendingDestroys.clear();
+
+    // Only reset staging cursor if the previous batch of copies was actually submitted
+    if (frame.stagedSubmitted) {
+        frame.stagingCursor = 0;
+        frame.stagedCopies.clear();
+        frame.stagedSubmitted = false;
+    }
+
+    m_framePrepared = true;
+    return true;
+}
+
 bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData) {
     if (meshData.empty()) {
         removeChunkMesh(coord);
         return true;
     }
 
-    ChunkGpuMesh gpuMesh{};
+    const VkDeviceSize opaqueBytes = meshData.opaqueVertices.size() * sizeof(PackedVoxelVertex);
+    const VkDeviceSize waterBytes  = meshData.waterVertices.size() * sizeof(PackedVoxelVertex);
 
-    auto uploadVertexList = [&](const std::vector<PackedVoxelVertex>& verts,
-                                AllocatedBuffer&                      outBuf,
-                                uint32_t&                             outQuads) -> bool {
-        if (verts.empty()) return true;
-        const uint32_t quads = static_cast<uint32_t>(verts.size() / 4);
-        if (quads > m_maxIndexedQuads) {
-            log::warn("Chunk mesh quad count (%u) exceeds shared index capacity (%u); clamping",
-                      quads, m_maxIndexedQuads);
+    // Zero-stall async path: write directly into current frame's mapped staging ring buffer
+    if (m_framePrepared) {
+        FrameData& frame = m_frames[m_currentFrame];
+        const VkDeviceSize alignedOpaque = alignUp(opaqueBytes, 16);
+        const VkDeviceSize alignedWater  = alignUp(waterBytes, 16);
+        const VkDeviceSize totalNeeded   = alignedOpaque + alignedWater;
+
+        if (frame.stagingCursor + totalNeeded > FRAME_STAGING_BYTES) {
+            return false; // Frame staging buffer full; caller will retry next frame
         }
 
-        const VkDeviceSize byteSize = verts.size() * sizeof(PackedVoxelVertex);
+        ChunkGpuMesh gpuMesh{};
+        auto stageVertexList = [&](const std::vector<PackedVoxelVertex>& verts,
+                                   VkDeviceSize                          byteSize,
+                                   AllocatedBuffer&                      outBuf,
+                                   uint32_t&                             outQuads) -> bool {
+            if (verts.empty() || byteSize == 0) return true;
+            const uint32_t quads = static_cast<uint32_t>(verts.size() / 4);
+            if (quads > m_maxIndexedQuads) {
+                log::warn("Chunk mesh quad count (%u) exceeds shared index capacity (%u); clamping",
+                          quads, m_maxIndexedQuads);
+            }
+
+            outBuf = createBuffer(
+                m_context.allocator(), byteSize,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VMA_MEMORY_USAGE_AUTO, 0);
+            if (!outBuf.buffer) {
+                return false;
+            }
+
+            const VkDeviceSize offset = alignUp(frame.stagingCursor, 16);
+            std::memcpy(static_cast<uint8_t*>(frame.stagingBuffer.mapped) + offset,
+                        verts.data(), static_cast<size_t>(byteSize));
+            frame.stagingCursor = offset + byteSize;
+            frame.stagedCopies.push_back(StagedBufferCopy{ offset, byteSize, outBuf.buffer });
+            outQuads = std::min(quads, m_maxIndexedQuads);
+            return true;
+        };
+
+        if (!stageVertexList(meshData.opaqueVertices, opaqueBytes, gpuMesh.opaqueVertexBuffer, gpuMesh.opaqueQuadCount) ||
+            !stageVertexList(meshData.waterVertices, waterBytes, gpuMesh.waterVertexBuffer, gpuMesh.waterQuadCount)) {
+            deferDestroyBuffer(gpuMesh.opaqueVertexBuffer);
+            deferDestroyBuffer(gpuMesh.waterVertexBuffer);
+            return false;
+        }
+
+        auto it = m_chunkMeshes.find(coord);
+        if (it != m_chunkMeshes.end()) {
+            deferDestroyBuffer(it->second.opaqueVertexBuffer);
+            deferDestroyBuffer(it->second.waterVertexBuffer);
+            it->second = gpuMesh;
+        } else {
+            m_chunkMeshes.emplace(coord, gpuMesh);
+        }
+        return true;
+    }
+
+    // Immediate fallback path (used only before the frame loop begins, e.g. M1 Demo Chunk)
+    ChunkGpuMesh gpuMesh{};
+    auto uploadImmediate = [&](const std::vector<PackedVoxelVertex>& verts,
+                               VkDeviceSize                          byteSize,
+                               AllocatedBuffer&                      outBuf,
+                               uint32_t&                             outQuads) -> bool {
+        if (verts.empty() || byteSize == 0) return true;
+        const uint32_t quads = static_cast<uint32_t>(verts.size() / 4);
         outBuf = createBuffer(
             m_context.allocator(), byteSize,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VMA_MEMORY_USAGE_AUTO, 0);
-        if (!outBuf.buffer) {
-            return false;
-        }
+        if (!outBuf.buffer) return false;
         if (!m_uploader.uploadBufferData(verts.data(), byteSize, outBuf.buffer)) {
             destroyBuffer(m_context.allocator(), outBuf);
             return false;
@@ -200,8 +291,8 @@ bool Renderer::uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& mes
         return true;
     };
 
-    if (!uploadVertexList(meshData.opaqueVertices, gpuMesh.opaqueVertexBuffer, gpuMesh.opaqueQuadCount) ||
-        !uploadVertexList(meshData.waterVertices, gpuMesh.waterVertexBuffer, gpuMesh.waterQuadCount)) {
+    if (!uploadImmediate(meshData.opaqueVertices, opaqueBytes, gpuMesh.opaqueVertexBuffer, gpuMesh.opaqueQuadCount) ||
+        !uploadImmediate(meshData.waterVertices, waterBytes, gpuMesh.waterVertexBuffer, gpuMesh.waterQuadCount)) {
         destroyBuffer(m_context.allocator(), gpuMesh.opaqueVertexBuffer);
         destroyBuffer(m_context.allocator(), gpuMesh.waterVertexBuffer);
         return false;
@@ -287,6 +378,19 @@ bool Renderer::createFrameSyncObjects() {
             log::error("Failed to create per-frame UBO");
             return false;
         }
+
+        frame.stagingBuffer = createBuffer(
+            m_context.allocator(), FRAME_STAGING_BYTES,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VMA_MEMORY_USAGE_AUTO,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        if (!frame.stagingBuffer.buffer || !frame.stagingBuffer.mapped) {
+            log::error("Failed to create per-frame staging buffer (%.1f MB)",
+                       static_cast<double>(FRAME_STAGING_BYTES) / (1024.0 * 1024.0));
+            return false;
+        }
+        frame.stagingCursor   = 0;
+        frame.stagedSubmitted = true;
     }
     return true;
 }
@@ -296,6 +400,7 @@ void Renderer::destroyFrameSyncObjects() {
     if (dev == VK_NULL_HANDLE) return;
 
     for (auto& frame : m_frames) {
+        destroyBuffer(m_context.allocator(), frame.stagingBuffer);
         destroyBuffer(m_context.allocator(), frame.frameUbo);
         if (frame.inFlightFence != VK_NULL_HANDLE) {
             vkDestroyFence(dev, frame.inFlightFence, nullptr);
@@ -600,7 +705,6 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
     attrs[1].format   = VK_FORMAT_R32_UINT;
     attrs[1].offset   = offsetof(PackedVoxelVertex, word1);
 
-    // 1. Opaque + AlphaTest pipeline
     {
         GraphicsPipelineBuilder builder;
         m_voxelOpaquePipeline = builder
@@ -616,7 +720,6 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
             .build(m_context.device(), m_voxelPipelineLayout);
     }
 
-    // 2. Wireframe debug pipeline (optional)
     if (m_context.supportsWireframe()) {
         GraphicsPipelineBuilder builder;
         m_voxelWireframePipeline = builder
@@ -632,7 +735,6 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
             .build(m_context.device(), m_voxelPipelineLayout);
     }
 
-    // 3. Translucent water pipeline (depth test ON, depth write OFF, alpha blend ON, no cull so water is visible from below)
     {
         GraphicsPipelineBuilder builder;
         m_voxelWaterPipeline = builder
@@ -702,25 +804,14 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const SkySettings& sky,
                            const RenderSettings& renderSettings,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
-    if (m_window->consumeResizedFlag() || m_swapchainDirty) {
-        if (!handleSwapchainRecreate()) {
+    if (!m_framePrepared) {
+        if (!beginFrame()) {
             return false;
         }
     }
 
     FrameData& frame = m_frames[m_currentFrame];
     VkDevice   dev   = m_context.device();
-
-    if (vkWaitForFences(dev, 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-        log::error("vkWaitForFences failed");
-        return false;
-    }
-
-    // Safe deferred release of buffers retired in this frame slot
-    for (auto& buf : frame.pendingDestroys) {
-        destroyBuffer(m_context.allocator(), buf);
-    }
-    frame.pendingDestroys.clear();
 
     uint32_t imageIndex = 0;
     VkResult acquireRes = vkAcquireNextImageKHR(
@@ -729,10 +820,12 @@ bool Renderer::renderFrame(float elapsedSeconds,
 
     if (acquireRes == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainDirty = true;
-        return true;
+        m_framePrepared  = false;
+        return true; // stagedCopies preserved and will submit on next frame!
     }
     if (acquireRes != VK_SUCCESS && acquireRes != VK_SUBOPTIMAL_KHR) {
         log::error("vkAcquireNextImageKHR failed (%d)", static_cast<int>(acquireRes));
+        m_framePrepared = false;
         return false;
     }
 
@@ -748,6 +841,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                               renderSettings.enableFog ? 1.0f : 0.0f,
                               0.0f);
     std::memcpy(frame.frameUbo.mapped, &ubo, sizeof(FrameUniformData));
+    vmaFlushAllocation(m_context.allocator(), frame.frameUbo.allocation, 0, sizeof(FrameUniformData));
 
     vkResetFences(dev, 1, &frame.inFlightFence);
     vkResetCommandBuffer(frame.commandBuffer, 0);
@@ -757,6 +851,34 @@ bool Renderer::renderFrame(float elapsedSeconds,
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &beginInfo);
+
+    // Record zero-stall async chunk buffer copies staged this frame
+    if (!frame.stagedCopies.empty()) {
+        vmaFlushAllocation(m_context.allocator(), frame.stagingBuffer.allocation, 0, frame.stagingCursor);
+
+        for (const auto& c : frame.stagedCopies) {
+            VkBufferCopy region{};
+            region.srcOffset = c.srcOffset;
+            region.dstOffset = 0;
+            region.size      = c.size;
+            vkCmdCopyBuffer(cmd, frame.stagingBuffer.buffer, c.dstBuffer, 1, &region);
+        }
+
+        VkMemoryBarrier2 transferToVertex{};
+        transferToVertex.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        transferToVertex.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+        transferToVertex.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        transferToVertex.dstStageMask  = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
+        transferToVertex.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
+
+        VkDependencyInfo dep{};
+        dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers    = &transferToVertex;
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
+
+    m_stats.stagedBytesLast = static_cast<uint32_t>(frame.stagingCursor);
 
     transitionImageLayout(
         cmd, m_swapchain.image(imageIndex), VK_IMAGE_ASPECT_COLOR_BIT,
@@ -917,8 +1039,10 @@ bool Renderer::renderFrame(float elapsedSeconds,
 
     if (vkQueueSubmit2(m_context.graphicsQueue(), 1, &submitInfo, frame.inFlightFence) != VK_SUCCESS) {
         log::error("vkQueueSubmit2 failed");
+        m_framePrepared = false;
         return false;
     }
+    frame.stagedSubmitted = true;
 
     VkSwapchainKHR swapchains[] = { m_swapchain.swapchain() };
     VkPresentInfoKHR presentInfo{};
@@ -934,10 +1058,12 @@ bool Renderer::renderFrame(float elapsedSeconds,
         m_swapchainDirty = true;
     } else if (presentRes != VK_SUCCESS) {
         log::error("vkQueuePresentKHR failed (%d)", static_cast<int>(presentRes));
+        m_framePrepared = false;
         return false;
     }
 
-    m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    m_currentFrame  = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    m_framePrepared = false;
     m_stats.frameIndex++;
     return true;
 }

@@ -25,28 +25,24 @@ public:
     void shutdown();
 
 private:
-    void rebuildTerrainWorld(bool resetCamera);
-    void loadDemoWorld();
     void resetCameraToWorldSpawn();
+    void syncFogToRenderDistance();
 
-    EngineConfig    m_config;
-    Window          m_window;
-    Camera          m_camera;
-    Renderer        m_renderer;
-    DebugUi         m_debugUi;
-    SkySettings     m_sky;
-    RenderSettings  m_renderSettings;
-    BlockRegistry   m_blockRegistry;
-    TexturePackData m_texturePack;
-    TerrainParams   m_terrainParams;
-    World           m_world;
-#ifdef NDEBUG
-    int             m_worldRadius = 3; // 7x7x6 = 294 chunks in Release
-#else
-    int             m_worldRadius = 2; // 5x5x6 = 150 chunks in Debug for fast startup
-#endif
-    bool            m_resourcePackLoaded = false;
-    bool            m_initialized        = false;
+    EngineConfig      m_config;
+    Window            m_window;
+    Camera            m_camera;
+    Renderer          m_renderer;
+    DebugUi           m_debugUi;
+    SkySettings       m_sky;
+    RenderSettings    m_renderSettings;
+    BlockRegistry     m_blockRegistry;
+    TexturePackData   m_texturePack;
+    TerrainParams     m_terrainParams;
+    StreamingSettings m_streamingSettings;
+    World             m_world;
+    int               m_lastRenderDistance = -1;
+    bool              m_resourcePackLoaded = false;
+    bool              m_initialized        = false;
 };
 
 } // namespace voxel

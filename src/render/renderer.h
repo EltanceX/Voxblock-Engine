@@ -37,24 +37,26 @@ struct RenderSettings {
     float aoStrength      = 1.0f;
     bool  renderWater     = true;
     bool  enableFog       = true;
-    float fogStart        = 96.0f;
-    float fogEnd          = 220.0f;
+    float fogStart        = 110.0f;
+    float fogEnd          = 210.0f;
     float sunAzimuthDeg   = 42.0f;
     float sunElevationDeg = 56.0f;
     float ambientStrength = 0.32f;
 };
 
 struct RenderFrameStats {
-    uint64_t frameIndex       = 0;
-    uint32_t gpuChunks        = 0;
-    uint32_t drawCalls        = 0;
-    uint32_t opaqueTriangles  = 0;
-    uint32_t waterTriangles   = 0;
+    uint64_t frameIndex         = 0;
+    uint32_t gpuChunks          = 0;
+    uint32_t drawCalls          = 0;
+    uint32_t opaqueTriangles    = 0;
+    uint32_t waterTriangles     = 0;
+    uint32_t stagedBytesLast    = 0;
 };
 
 class Renderer {
 public:
-    static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
+    static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT = 2;
+    static constexpr VkDeviceSize FRAME_STAGING_BYTES  = 16u * 1024u * 1024u; // 16 MB per frame slot
 
     Renderer() = default;
     ~Renderer();
@@ -66,6 +68,13 @@ public:
     void shutdown();
 
     bool uploadTexturePack(const TexturePackData& packData);
+
+    // Waits on the current frame fence, frees deferred buffers, and readies per-frame staging.
+    // Must be called before World::update() uploads streaming chunks for this frame.
+    bool beginFrame();
+
+    // Enqueues chunk upload into the active frame's mapped staging ring buffer (zero GPU stall).
+    // Returns false if this frame's staging budget is full (caller retries next frame).
     bool uploadChunkMesh(const ChunkCoord& coord, const ChunkMeshData& meshData);
     void removeChunkMesh(const ChunkCoord& coord);
     void clearChunkMeshes();
@@ -86,14 +95,24 @@ public:
     const RenderFrameStats& stats() const { return m_stats; }
 
 private:
+    struct StagedBufferCopy {
+        VkDeviceSize srcOffset = 0;
+        VkDeviceSize size      = 0;
+        VkBuffer     dstBuffer = VK_NULL_HANDLE;
+    };
+
     struct FrameData {
-        VkCommandPool                commandPool             = VK_NULL_HANDLE;
-        VkCommandBuffer              commandBuffer           = VK_NULL_HANDLE;
-        VkSemaphore                  imageAvailableSemaphore = VK_NULL_HANDLE;
-        VkFence                      inFlightFence           = VK_NULL_HANDLE;
-        AllocatedBuffer              frameUbo{};
-        VkDescriptorSet              descriptorSet           = VK_NULL_HANDLE;
-        std::vector<AllocatedBuffer> pendingDestroys;
+        VkCommandPool                 commandPool             = VK_NULL_HANDLE;
+        VkCommandBuffer               commandBuffer           = VK_NULL_HANDLE;
+        VkSemaphore                   imageAvailableSemaphore = VK_NULL_HANDLE;
+        VkFence                       inFlightFence           = VK_NULL_HANDLE;
+        AllocatedBuffer               frameUbo{};
+        VkDescriptorSet               descriptorSet           = VK_NULL_HANDLE;
+        AllocatedBuffer               stagingBuffer{};
+        VkDeviceSize                  stagingCursor           = 0;
+        std::vector<StagedBufferCopy> stagedCopies;
+        bool                          stagedSubmitted         = true;
+        std::vector<AllocatedBuffer>  pendingDestroys;
     };
 
     struct ChunkGpuMesh {
@@ -126,6 +145,7 @@ private:
     std::string       m_shaderDir;
     bool              m_vsync          = true;
     bool              m_swapchainDirty = false;
+    bool              m_framePrepared  = false;
 
     std::array<FrameData, MAX_FRAMES_IN_FLIGHT> m_frames{};
     std::vector<VkSemaphore>                    m_renderFinishedSemaphores;

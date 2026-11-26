@@ -162,7 +162,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                      SkySettings&          sky,
                                      RenderSettings&       renderSettings,
                                      TerrainParams&        terrainParams,
-                                     int&                  worldRadius,
+                                     StreamingSettings&    streamingSettings,
                                      const DebugUiContext& uiCtx) {
     DebugUiActions actions{};
     if (!m_initialized) return actions;
@@ -181,9 +181,9 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     const auto  memStats  = vkCtx.queryDeviceLocalMemory();
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(390.0f, 640.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(400.0f, 670.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M2)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M3)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
@@ -197,43 +197,41 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
 
             const double usedMB   = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
             const double budgetMB = static_cast<double>(memStats.budgetBytes) / (1024.0 * 1024.0);
-            ImGui::Text("VRAM (VMA): %.1f MB / %.1f MB", usedMB, budgetMB);
+            const double stagedKB = static_cast<double>(stats.stagedBytesLast) / 1024.0;
+            ImGui::Text("VRAM (VMA): %.1f / %.1f MB | Staged: %.0f KB", usedMB, budgetMB, stagedKB);
             ImGui::Text("Validation: %s (E:%u W:%u)",
                         vkCtx.validationEnabled() ? "ON" : "OFF",
                         vkCtx.validationErrorCount(),
                         vkCtx.validationWarningCount());
         }
 
-        if (ImGui::CollapsingHeader("Terrain & World (M2)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Streaming Chunk System (M3)", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (uiCtx.world) {
                 const auto& ws = uiCtx.world->stats();
-                ImGui::Text("Chunks: %u total (%u non-empty, %u empty skipped)",
-                            ws.totalChunks, ws.nonEmptyChunks, ws.emptyChunks);
-                ImGui::Text("Build: gen %.1fms | mesh %.1fms | gpu %.1fms",
-                            ws.genTimeMs, ws.meshTimeMs, ws.uploadTimeMs);
-            }
-            ImGui::SliderInt("Static Radius (XZ)", &worldRadius, 1, 6);
-            ImGui::InputInt("Seed", &terrainParams.seed);
-            ImGui::SameLine();
-            if (ImGui::Button("Random")) {
-                static std::mt19937 rng{ std::random_device{}() };
-                terrainParams.seed = static_cast<int>(rng() & 0x7FFFFFFFu);
-                actions.regenerateTerrain = true;
-            }
-            ImGui::SliderInt("Sea Level", &terrainParams.seaLevel, 32, 96);
-            ImGui::SliderFloat("Height Scale", &terrainParams.heightScale, 0.4f, 1.8f);
-            ImGui::Checkbox("3D Caves", &terrainParams.enableCaves);
-            ImGui::SameLine();
-            ImGui::Checkbox("Trees", &terrainParams.enableTrees);
-            if (terrainParams.enableTrees) {
-                ImGui::SliderFloat("Tree Density", &terrainParams.treeDensity, 0.002f, 0.06f, "%.3f");
+                ImGui::Text("Workers: %u active / %u total | Queue: %u jobs",
+                            ws.poolActiveWorkers, ws.workerCount, ws.poolQueuedJobs);
+                ImGui::Text("Slots: %u | Ready GPU: %u | Empty: %u",
+                            ws.totalSlots, ws.readyGpuChunks, ws.emptySkipped);
+                ImGui::Text("Pipeline: Gen %u -> WaitNb %u -> Mesh %u -> Upload %u",
+                            ws.generatingCount, ws.waitingNeighbors, ws.meshingCount, ws.pendingUpload);
+                ImGui::Text("Last Frame: +%u uploaded, -%u unloaded",
+                            ws.uploadedLastFrame, ws.unloadedLastFrame);
             }
 
-            if (ImGui::Button("Regenerate Terrain")) {
+            ImGui::SliderInt("Render Distance", &streamingSettings.renderDistance, 3, 16);
+            ImGui::SliderInt("Max Uploads / Frame", &streamingSettings.maxUploadsPerFrame, 1, 32);
+            ImGui::SliderFloat("Upload Budget (ms)", &streamingSettings.uploadBudgetMs, 0.5f, 8.0f, "%.1f");
+            ImGui::Checkbox("Freeze Streaming", &streamingSettings.freezeStreaming);
+
+            if (ImGui::Button("Rebuild Meshes")) {
+                actions.rebuildAllMeshes = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Regenerate World")) {
                 actions.regenerateTerrain = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button("M1 Demo Chunk")) {
+            if (ImGui::Button("M1 Demo")) {
                 actions.loadDemoChunk = true;
             }
         }
@@ -256,7 +254,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         camera.yawDeg(), camera.pitchDeg(),
                         camera.isCursorLocked() ? "ON [Tab]" : "OFF [RMB/Tab]");
             ImGui::SliderFloat("FOV", &camera.fovDeg(), 45.0f, 110.0f);
-            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 6.0f, 120.0f);
+            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 8.0f, 150.0f);
 
             ImGui::InputFloat3("Teleport XYZ", m_teleportPos, "%.0f");
             if (ImGui::Button("Teleport")) {
@@ -267,6 +265,27 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 actions.resetCameraSpawn = true;
             }
             ImGui::TextDisabled("WASD: Move | Space/Shift: Up/Down | Ctrl: Boost");
+        }
+
+        if (ImGui::CollapsingHeader("Terrain Params")) {
+            ImGui::InputInt("Seed", &terrainParams.seed);
+            ImGui::SameLine();
+            if (ImGui::Button("Random")) {
+                static std::mt19937 rng{ std::random_device{}() };
+                terrainParams.seed = static_cast<int>(rng() & 0x7FFFFFFFu);
+                actions.regenerateTerrain = true;
+            }
+            ImGui::SliderInt("Sea Level", &terrainParams.seaLevel, 32, 96);
+            ImGui::SliderFloat("Height Scale", &terrainParams.heightScale, 0.4f, 1.8f);
+            ImGui::Checkbox("3D Caves", &terrainParams.enableCaves);
+            ImGui::SameLine();
+            ImGui::Checkbox("Trees", &terrainParams.enableTrees);
+            if (terrainParams.enableTrees) {
+                ImGui::SliderFloat("Tree Density", &terrainParams.treeDensity, 0.002f, 0.06f, "%.3f");
+            }
+            if (ImGui::Button("Apply & Regenerate")) {
+                actions.regenerateTerrain = true;
+            }
         }
 
         if (ImGui::CollapsingHeader("Render Debug")) {
@@ -287,8 +306,8 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             ImGui::SliderFloat("Ambient", &renderSettings.ambientStrength, 0.05f, 0.8f);
             ImGui::Checkbox("Enable Distance Fog", &renderSettings.enableFog);
             if (renderSettings.enableFog) {
-                ImGui::SliderFloat("Fog Start", &renderSettings.fogStart, 24.0f, 320.0f);
-                ImGui::SliderFloat("Fog End", &renderSettings.fogEnd, 48.0f, 640.0f);
+                ImGui::SliderFloat("Fog Start", &renderSettings.fogStart, 32.0f, 512.0f);
+                ImGui::SliderFloat("Fog End", &renderSettings.fogEnd, 64.0f, 768.0f);
             }
         }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.h"
+#include "jobs/thread_pool.h"
 #include "voxel/chunk.h"
 #include "voxel/chunk_mesher.h"
 #include "voxel/terrain_gen.h"
@@ -8,58 +9,141 @@
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace voxel {
 
 class BlockRegistry;
 
+enum class ChunkState : uint8_t {
+    QueuedGen = 0,
+    Generated,      // Voxels ready; waiting for 26 neighbors before meshing
+    QueuedMesh,     // Snapshot submitted to worker pool
+    PendingUpload,  // CPU mesh ready, waiting for main-thread frame upload budget
+    Ready,          // Uploaded to GPU (or skipped as empty)
+    Dirty           // Needs re-meshing
+};
+
+struct StreamingSettings {
+#ifdef NDEBUG
+    int   renderDistance      = 10; // Horizontal chunk radius
+#else
+    int   renderDistance      = 6;  // Snappy streaming radius in Debug builds
+#endif
+    int   unloadMargin        = 2;  // Hysteresis margin to avoid thrashing at boundaries
+    int   maxUploadsPerFrame  = 10;
+    float uploadBudgetMs      = 2.5f;
+    bool  freezeStreaming     = false;
+};
+
 struct WorldStats {
-    uint32_t totalChunks      = 0;
-    uint32_t nonEmptyChunks   = 0;
-    uint32_t emptyChunks      = 0;
-    uint32_t totalOpaqueQuads = 0;
-    uint32_t totalWaterQuads  = 0;
-    float    genTimeMs        = 0.0f;
-    float    meshTimeMs       = 0.0f;
-    float    uploadTimeMs     = 0.0f;
+    uint32_t totalSlots        = 0;
+    uint32_t generatingCount   = 0;
+    uint32_t waitingNeighbors  = 0;
+    uint32_t meshingCount      = 0;
+    uint32_t pendingUpload     = 0;
+    uint32_t readyGpuChunks    = 0;
+    uint32_t emptySkipped      = 0;
+    uint32_t uploadedLastFrame = 0;
+    uint32_t unloadedLastFrame = 0;
+
+    uint32_t workerCount       = 0;
+    uint32_t poolQueuedJobs    = 0;
+    uint32_t poolActiveWorkers = 0;
 };
 
 class World {
 public:
-    using MeshUploadCallback = std::function<void(const ChunkCoord&, const ChunkMeshData&)>;
+    // Upload callback returns false if GPU per-frame staging budget is temporarily full
+    using MeshUploadCallback   = std::function<bool(const ChunkCoord&, const ChunkMeshData&)>;
+    using ChunkUnloadCallback  = std::function<void(const ChunkCoord&)>;
+    using ClearGpuCallback     = std::function<void()>;
 
     World() = default;
+    ~World();
 
-    // M2: generates a static (2*radiusXZ + 1)^2 x vertical chunk world and meshes with full 26-neighbor stitching.
-    void buildStaticTerrain(int                       radiusXZ,
-                            const TerrainParams&      params,
-                            const BlockRegistry&      registry,
-                            const MeshUploadCallback& onChunkMeshed);
+    World(const World&) = delete;
+    World& operator=(const World&) = delete;
 
-    // Optional fallback: single M1 diorama chunk at (0,0,0)
-    void buildDemoChunk(const BlockRegistry&      registry,
-                        const MeshUploadCallback& onChunkMeshed);
+    void init(const BlockRegistry* registry, const TerrainParams& params);
+    void shutdown();
 
-    void clear();
+    void setStreamingCallbacks(MeshUploadCallback  onUpload,
+                               ChunkUnloadCallback onUnload,
+                               ClearGpuCallback    onClearGpu);
 
-    const ChunkVoxelData* findChunk(const ChunkCoord& coord) const;
-    glm::vec3             recommendedSpawnPosition() const;
+    // Resets streaming world with new terrain parameters (cancels stale in-flight work via epoch)
+    void resetTerrain(const TerrainParams& params);
+    // Marks all non-empty loaded chunks within render distance to rebuild meshes
+    void rebuildAllMeshes();
+    // Switches to single M1 diorama chunk at (0,0,0)
+    void loadDemoChunk();
 
-    const TerrainGenerator& generator() const { return m_generator; }
+    // Must be called once per frame on the main thread
+    void update(const glm::vec3& cameraPos, const StreamingSettings& settings);
+
+    glm::vec3               recommendedSpawnPosition() const;
+    const TerrainGenerator& generator() const { return *m_generator; }
     const WorldStats&       stats() const { return m_stats; }
-    int                     staticRadiusXZ() const { return m_radiusXZ; }
     bool                    isDemoMode() const { return m_demoMode; }
 
 private:
-    ChunkNeighborPointers gatherNeighbors(const ChunkCoord& coord) const;
+    struct ChunkSlot {
+        ChunkState                           state       = ChunkState::QueuedGen;
+        std::shared_ptr<const ChunkVoxelData> voxels;
+        bool                                 hasGpuMesh  = false;
+        bool                                 isEmptyMesh = false;
+    };
 
-    TerrainGenerator                                              m_generator;
-    std::unordered_map<ChunkCoord, ChunkVoxelData, ChunkCoordHash> m_chunks;
-    WorldStats                                                    m_stats{};
-    int                                                           m_radiusXZ = 3;
-    bool                                                          m_demoMode = false;
+    struct CompletedGenJob {
+        uint64_t                              epoch = 0;
+        ChunkCoord                            coord{};
+        std::shared_ptr<const ChunkVoxelData> voxels;
+    };
+
+    struct CompletedMeshJob {
+        uint64_t      epoch = 0;
+        ChunkCoord    coord{};
+        ChunkMeshData mesh;
+    };
+
+    void clearWorldState();
+    bool hasAllNeighborsGenerated(const ChunkCoord& coord) const;
+    void submitTerrainJob(const ChunkCoord& coord, int distSq);
+    void submitMeshJob(const ChunkCoord& coord, const ChunkSlot& slot, int distSq);
+    void drainCompletedGenJobs();
+    void drainCompletedMeshJobs();
+    void processBudgetedUploads(const StreamingSettings& settings);
+    void streamAroundCamera(const glm::vec3& cameraPos, const StreamingSettings& settings);
+    void refreshStats(uint32_t uploadedThisFrame, uint32_t unloadedThisFrame);
+
+    const BlockRegistry*                   m_registry = nullptr;
+    std::shared_ptr<const TerrainGenerator> m_generator;
+    PriorityThreadPool                     m_threadPool;
+
+    std::unordered_map<ChunkCoord, ChunkSlot, ChunkCoordHash> m_slots;
+
+    std::mutex                   m_genDoneMutex;
+    std::vector<CompletedGenJob> m_genDoneQueue;
+
+    std::mutex                    m_meshDoneMutex;
+    std::vector<CompletedMeshJob> m_meshDoneQueue;
+
+    // Main-thread-only upload queue sorted/drained under frame budget
+    std::deque<CompletedMeshJob> m_pendingUploads;
+
+    MeshUploadCallback  m_onUpload;
+    ChunkUnloadCallback m_onUnload;
+    ClearGpuCallback    m_onClearGpu;
+
+    uint64_t   m_worldEpoch = 1;
+    bool       m_demoMode   = false;
+    WorldStats m_stats{};
 };
 
 } // namespace voxel
