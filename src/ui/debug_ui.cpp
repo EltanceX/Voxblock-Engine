@@ -3,6 +3,8 @@
 #include "assets/block_registry.h"
 #include "core/log.h"
 #include "render/renderer.h"
+#include "voxel/terrain_gen.h"
+#include "voxel/world.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -10,8 +12,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 namespace voxel {
+
+namespace {
+
+const char* biomeName(BiomeType b) {
+    switch (b) {
+        case BiomeType::Ocean:  return "Ocean";
+        case BiomeType::Beach:  return "Beach";
+        case BiomeType::Plains: return "Plains";
+        case BiomeType::Forest: return "Forest";
+        case BiomeType::Desert: return "Desert";
+        case BiomeType::Snowy:  return "Snowy";
+    }
+    return "Unknown";
+}
+
+} // namespace
 
 DebugUi::~DebugUi() {
     shutdown();
@@ -138,19 +157,22 @@ void DebugUi::beginFrame() {
     ImGui::NewFrame();
 }
 
-void DebugUi::buildWidgets(Renderer& renderer,
-                           Camera& camera,
-                           SkySettings& sky,
-                           RenderSettings& renderSettings,
-                           const DebugUiContext& uiCtx) {
-    if (!m_initialized) return;
+DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
+                                     Camera&               camera,
+                                     SkySettings&          sky,
+                                     RenderSettings&       renderSettings,
+                                     TerrainParams&        terrainParams,
+                                     int&                  worldRadius,
+                                     const DebugUiContext& uiCtx) {
+    DebugUiActions actions{};
+    if (!m_initialized) return actions;
 
     const float frameMs = uiCtx.deltaSeconds * 1000.0f;
     m_frameTimesMs[m_historyOffset] = frameMs;
     m_historyOffset = (m_historyOffset + 1) % FRAME_HISTORY_SIZE;
 
     if (!m_visible) {
-        return;
+        return actions;
     }
 
     const auto& vkCtx     = renderer.context();
@@ -159,9 +181,9 @@ void DebugUi::buildWidgets(Renderer& renderer,
     const auto  memStats  = vkCtx.queryDeviceLocalMemory();
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(380.0f, 560.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(390.0f, 640.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (M1)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (M2)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms)", io.Framerate, frameMs);
@@ -169,8 +191,8 @@ void DebugUi::buildWidgets(Renderer& renderer,
                              m_frameTimesMs.data(),
                              static_cast<int>(FRAME_HISTORY_SIZE),
                              static_cast<int>(m_historyOffset),
-                             nullptr, 0.0f, 33.3f, ImVec2(0.0f, 48.0f));
-            ImGui::Text("Chunks: %u | Draw Calls: %u", stats.gpuChunks, stats.drawCalls);
+                             nullptr, 0.0f, 33.3f, ImVec2(0.0f, 44.0f));
+            ImGui::Text("GPU Chunks: %u | Draw Calls: %u", stats.gpuChunks, stats.drawCalls);
             ImGui::Text("Tris: %u opaque + %u water", stats.opaqueTriangles, stats.waterTriangles);
 
             const double usedMB   = static_cast<double>(memStats.usedBytes) / (1024.0 * 1024.0);
@@ -182,25 +204,72 @@ void DebugUi::buildWidgets(Renderer& renderer,
                         vkCtx.validationWarningCount());
         }
 
+        if (ImGui::CollapsingHeader("Terrain & World (M2)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (uiCtx.world) {
+                const auto& ws = uiCtx.world->stats();
+                ImGui::Text("Chunks: %u total (%u non-empty, %u empty skipped)",
+                            ws.totalChunks, ws.nonEmptyChunks, ws.emptyChunks);
+                ImGui::Text("Build: gen %.1fms | mesh %.1fms | gpu %.1fms",
+                            ws.genTimeMs, ws.meshTimeMs, ws.uploadTimeMs);
+            }
+            ImGui::SliderInt("Static Radius (XZ)", &worldRadius, 1, 6);
+            ImGui::InputInt("Seed", &terrainParams.seed);
+            ImGui::SameLine();
+            if (ImGui::Button("Random")) {
+                static std::mt19937 rng{ std::random_device{}() };
+                terrainParams.seed = static_cast<int>(rng() & 0x7FFFFFFFu);
+                actions.regenerateTerrain = true;
+            }
+            ImGui::SliderInt("Sea Level", &terrainParams.seaLevel, 32, 96);
+            ImGui::SliderFloat("Height Scale", &terrainParams.heightScale, 0.4f, 1.8f);
+            ImGui::Checkbox("3D Caves", &terrainParams.enableCaves);
+            ImGui::SameLine();
+            ImGui::Checkbox("Trees", &terrainParams.enableTrees);
+            if (terrainParams.enableTrees) {
+                ImGui::SliderFloat("Tree Density", &terrainParams.treeDensity, 0.002f, 0.06f, "%.3f");
+            }
+
+            if (ImGui::Button("Regenerate Terrain")) {
+                actions.regenerateTerrain = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("M1 Demo Chunk")) {
+                actions.loadDemoChunk = true;
+            }
+        }
+
         if (ImGui::CollapsingHeader("Camera & Controls", ImGuiTreeNodeFlags_DefaultOpen)) {
             const glm::vec3 pos = camera.position();
             const int cx = static_cast<int>(std::floor(pos.x / CHUNK_SIZE));
             const int cy = static_cast<int>(std::floor(pos.y / CHUNK_SIZE));
             const int cz = static_cast<int>(std::floor(pos.z / CHUNK_SIZE));
             ImGui::Text("Pos: (%.1f, %.1f, %.1f) | Chunk: (%d, %d, %d)", pos.x, pos.y, pos.z, cx, cy, cz);
+
+            if (uiCtx.world && !uiCtx.world->isDemoMode()) {
+                const ColumnSample col = uiCtx.world->generator().sampleColumn(
+                    static_cast<int>(std::floor(pos.x)), static_cast<int>(std::floor(pos.z)));
+                ImGui::Text("Biome: %s | Surface Y: %d (T=%.2f M=%.2f)",
+                            biomeName(col.biome), col.surfaceY, col.temp, col.moisture);
+            }
+
             ImGui::Text("Yaw: %.1f  Pitch: %.1f  CursorLock: %s",
                         camera.yawDeg(), camera.pitchDeg(),
                         camera.isCursorLocked() ? "ON [Tab]" : "OFF [RMB/Tab]");
             ImGui::SliderFloat("FOV", &camera.fovDeg(), 45.0f, 110.0f);
-            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 4.0f, 80.0f);
-            if (ImGui::Button("Reset Demo View")) {
-                camera.setPosition({ -10.0f, 26.0f, -10.0f });
-                camera.lookAt({ 16.0f, 13.0f, 16.0f });
+            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 6.0f, 120.0f);
+
+            ImGui::InputFloat3("Teleport XYZ", m_teleportPos, "%.0f");
+            if (ImGui::Button("Teleport")) {
+                camera.setPosition({ m_teleportPos[0], m_teleportPos[1], m_teleportPos[2] });
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reset Spawn View")) {
+                actions.resetCameraSpawn = true;
             }
             ImGui::TextDisabled("WASD: Move | Space/Shift: Up/Down | Ctrl: Boost");
         }
 
-        if (ImGui::CollapsingHeader("Render Debug", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Render Debug")) {
             bool vsync = renderer.vsync();
             if (ImGui::Checkbox("VSync (FIFO)", &vsync)) {
                 renderer.setVsync(vsync);
@@ -218,8 +287,8 @@ void DebugUi::buildWidgets(Renderer& renderer,
             ImGui::SliderFloat("Ambient", &renderSettings.ambientStrength, 0.05f, 0.8f);
             ImGui::Checkbox("Enable Distance Fog", &renderSettings.enableFog);
             if (renderSettings.enableFog) {
-                ImGui::SliderFloat("Fog Start", &renderSettings.fogStart, 16.0f, 256.0f);
-                ImGui::SliderFloat("Fog End", &renderSettings.fogEnd, 32.0f, 512.0f);
+                ImGui::SliderFloat("Fog Start", &renderSettings.fogStart, 24.0f, 320.0f);
+                ImGui::SliderFloat("Fog End", &renderSettings.fogEnd, 48.0f, 640.0f);
             }
         }
 
@@ -262,6 +331,8 @@ void DebugUi::buildWidgets(Renderer& renderer,
     if (m_showDemoWindow) {
         ImGui::ShowDemoWindow(&m_showDemoWindow);
     }
+
+    return actions;
 }
 
 void DebugUi::endFrameAndRender(VkCommandBuffer cmd) {

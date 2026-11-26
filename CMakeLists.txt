@@ -59,6 +59,8 @@ add_executable(voxel_engine
     src/assets/texture_pack.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
+    src/voxel/terrain_gen.cpp
+    src/voxel/world.cpp
     src/render/vk_context.cpp
     src/render/vk_swapchain.cpp
     src/render/vk_buffer.cpp
@@ -72,6 +74,7 @@ add_dependencies(voxel_engine compile_shaders)
 
 target_include_directories(voxel_engine PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/external"
     "${STB_INCLUDE_DIRS}"
 )
 

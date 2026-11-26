@@ -36,9 +36,9 @@ struct RenderSettings {
     bool  enableAO        = true;
     float aoStrength      = 1.0f;
     bool  renderWater     = true;
-    bool  enableFog       = false; // Off by default for M1 single chunk; enabled in M2+
+    bool  enableFog       = true;
     float fogStart        = 96.0f;
-    float fogEnd          = 256.0f;
+    float fogEnd          = 220.0f;
     float sunAzimuthDeg   = 42.0f;
     float sunElevationDeg = 56.0f;
     float ambientStrength = 0.32f;

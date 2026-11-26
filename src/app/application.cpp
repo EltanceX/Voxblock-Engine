@@ -1,6 +1,5 @@
 #include "app/application.h"
 #include "core/log.h"
-#include "voxel/chunk_mesher.h"
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -11,6 +10,46 @@ namespace voxel {
 
 Application::~Application() {
     shutdown();
+}
+
+void Application::resetCameraToWorldSpawn() {
+    const glm::vec3 spawn = m_world.recommendedSpawnPosition();
+    m_camera.setPosition(spawn);
+    if (m_world.isDemoMode()) {
+        m_camera.lookAt({ 16.0f, 13.0f, 16.0f });
+    } else {
+        m_camera.lookAt({ spawn.x + 36.0f, spawn.y - 14.0f, spawn.z + 36.0f });
+    }
+}
+
+void Application::rebuildTerrainWorld(bool resetCamera) {
+    m_renderer.clearChunkMeshes();
+    m_world.buildStaticTerrain(
+        m_worldRadius, m_terrainParams, m_blockRegistry,
+        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) {
+            m_renderer.uploadChunkMesh(coord, mesh);
+        });
+
+    // Scale fog gracefully to match current static world extent
+    const float worldHalfExtent = static_cast<float>(m_worldRadius) * CHUNK_SIZE + CHUNK_SIZE * 0.5f;
+    m_renderSettings.enableFog = true;
+    m_renderSettings.fogStart  = worldHalfExtent * 0.65f;
+    m_renderSettings.fogEnd    = worldHalfExtent * 1.45f;
+
+    if (resetCamera) {
+        resetCameraToWorldSpawn();
+    }
+}
+
+void Application::loadDemoWorld() {
+    m_renderer.clearChunkMeshes();
+    m_world.buildDemoChunk(
+        m_blockRegistry,
+        [this](const ChunkCoord& coord, const ChunkMeshData& mesh) {
+            m_renderer.uploadChunkMesh(coord, mesh);
+        });
+    m_renderSettings.enableFog = false;
+    resetCameraToWorldSpawn();
 }
 
 bool Application::init(const EngineConfig& config) {
@@ -49,21 +88,9 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    // Build and upload M1 32x32x32 demo chunk
-    populateDemoChunk(m_demoChunk);
-    const ChunkMeshData demoMesh = buildChunkMesh(m_demoChunk, m_blockRegistry);
-    log::info("Demo chunk meshed: nonAir=%u, opaqueQuads=%u, waterQuads=%u",
-              m_demoChunk.nonAirCount, demoMesh.opaqueQuadCount(), demoMesh.waterQuadCount());
-
-    if (!m_renderer.uploadChunkMesh(ChunkCoord{ 0, 0, 0 }, demoMesh)) {
-        log::error("Failed to upload demo chunk mesh to GPU");
-        shutdown();
-        return false;
-    }
-
-    // Position camera for an unobstructed hero view of the demo chunk
-    m_camera.setPosition({ -10.0f, 26.0f, -10.0f });
-    m_camera.lookAt({ 16.0f, 13.0f, 16.0f });
+    // Generate M2 multi-chunk procedural terrain world with seamless 26-neighbor stitching
+    m_camera.moveSpeed() = 32.0f;
+    rebuildTerrainWorld(true);
 
     if (!m_debugUi.init(m_window.handle(), m_renderer)) {
         shutdown();
@@ -71,7 +98,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_initialized = true;
-    log::info("M1 initialization complete (RMB/Tab: Look, WASD+Space/Shift: Fly, F1: Debug UI, ESC: Exit)");
+    log::info("M2 initialization complete (RMB/Tab: Look, WASD+Space/Shift: Fly, Ctrl: Boost, F1: Debug UI)");
     return true;
 }
 
@@ -99,7 +126,20 @@ int Application::run() {
         uiCtx.resourcePackLoaded = m_resourcePackLoaded;
         uiCtx.textureLayerNames  = &m_texturePack.layerNames;
         uiCtx.blockRegistry      = &m_blockRegistry;
-        m_debugUi.buildWidgets(m_renderer, m_camera, m_sky, m_renderSettings, uiCtx);
+        uiCtx.world              = &m_world;
+
+        const DebugUiActions actions = m_debugUi.buildWidgets(
+            m_renderer, m_camera, m_sky, m_renderSettings,
+            m_terrainParams, m_worldRadius, uiCtx);
+
+        if (actions.regenerateTerrain) {
+            rebuildTerrainWorld(false);
+        } else if (actions.loadDemoChunk) {
+            loadDemoWorld();
+        }
+        if (actions.resetCameraSpawn) {
+            resetCameraToWorldSpawn();
+        }
 
         const VkExtent2D extent = m_renderer.swapchain().extent();
         const float aspect = (extent.height > 0)
