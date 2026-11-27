@@ -25,6 +25,12 @@ v2 规划涵盖方块扩容与 DDA 射线破坏/放置、GPU Mega-Buffer + Compu
 | [v2/04-minecraft-anvil-import-export.md](v2/04-minecraft-anvil-import-export.md) | M8–M9 | 纯 C++20 NBT 编解码、MC 1.20.1 `.mca` 导入、独立导出与非破坏性回写 |
 | [v2/05-roadmap-m5-to-m9.md](v2/05-roadmap-m5-to-m9.md) | M5–M9 | 分阶段实施步骤、文件清单、验收标准与避坑清单 |
 
+## v3 扩展编解码器与后续规划
+
+| 文档 | 对应阶段 | 内容概要 |
+| :--- | :-: | :--- |
+| [v3/01-survivalcraft-import-export.md](v3/01-survivalcraft-import-export.md) | S0–S5 | Survivalcraft 2.4（API 1.9.5.1）`RGN1`/`CHK1` + Raw Deflate + RLE、纯 C++20 `Project.xml`、`.scworld` ZIP 打包/解包与双模式导入导出 |
+
 ---
 
 ## 本机已验证工具链路径
