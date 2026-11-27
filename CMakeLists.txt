@@ -62,6 +62,8 @@ add_executable(voxel_engine
     src/io/nbt.cpp
     src/io/mc_anvil_codec.cpp
     src/io/native_region_codec.cpp
+    src/io/sc_block_map.cpp
+    src/io/sc_project_xml.cpp
     src/io/world_persistence.cpp
     src/assets/zip_reader.cpp
     src/assets/block_registry.cpp
