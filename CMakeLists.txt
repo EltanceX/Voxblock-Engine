@@ -65,6 +65,7 @@ add_executable(voxel_engine
     src/io/sc_block_map.cpp
     src/io/sc_project_xml.cpp
     src/io/sc_region.cpp
+    src/io/sc_world_codec.cpp
     src/io/world_persistence.cpp
     src/assets/zip_reader.cpp
     src/assets/block_registry.cpp

@@ -143,6 +143,7 @@ ScBlockMap::ScBlockMap() {
     setImport(164, "BrickFenceBlock",             Block::Bricks);
     setImport(166, "WoodenFenceGateBlock",        Block::OakPlanks);
     setImport(189, "GravestoneBlock",             Block::Stone);
+    setImport(190, "TreasureGeneratorBlock",      Block::Stone);
     setImport(193, "IronFenceBlock",              Block::Andesite);
     setImport(194, "IronFenceGateBlock",          Block::Andesite);
     setImport(202, "StoneFenceBlock",             Block::Cobblestone);
