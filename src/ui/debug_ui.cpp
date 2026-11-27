@@ -393,21 +393,23 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 ImGui::SameLine();
                 ImGui::Text("Found %zu world(s) in saves/", uiCtx.savedWorlds->size());
 
-                if (!uiCtx.savedWorlds->empty() && ImGui::BeginChild("SavedWorldsList", ImVec2(0.0f, 92.0f), true)) {
-                    for (size_t i = 0; i < uiCtx.savedWorlds->size(); ++i) {
-                        const auto& entry = (*uiCtx.savedWorlds)[i];
-                        const bool  isCur = uiCtx.persistence && uiCtx.persistence->isOpen() &&
-                                            (uiCtx.persistence->worldDir() == entry.directory);
-                        char label[200];
-                        std::snprintf(label, sizeof(label), "%s  (seed=%d, %s)%s##save_%zu",
-                                      entry.metadata.worldName.c_str(),
-                                      entry.metadata.terrainParams.seed,
-                                      entry.formatId.c_str(),
-                                      isCur ? " [ACTIVE]" : "",
-                                      i);
-                        if (ImGui::Selectable(label, isCur) && !isCur) {
-                            actions.openSavedWorld = true;
-                            actions.openWorldDir   = entry.directory;
+                if (!uiCtx.savedWorlds->empty()) {
+                    if (ImGui::BeginChild("SavedWorldsList", ImVec2(0.0f, 92.0f), true)) {
+                        for (size_t i = 0; i < uiCtx.savedWorlds->size(); ++i) {
+                            const auto& entry = (*uiCtx.savedWorlds)[i];
+                            const bool  isCur = uiCtx.persistence && uiCtx.persistence->isOpen() &&
+                                                (uiCtx.persistence->worldDir() == entry.directory);
+                            char label[200];
+                            std::snprintf(label, sizeof(label), "%s  (seed=%d, %s)%s##save_%zu",
+                                          entry.metadata.worldName.c_str(),
+                                          entry.metadata.terrainParams.seed,
+                                          entry.formatId.c_str(),
+                                          isCur ? " [ACTIVE]" : "",
+                                          i);
+                            if (ImGui::Selectable(label, isCur) && !isCur) {
+                                actions.openSavedWorld = true;
+                                actions.openWorldDir   = entry.directory;
+                            }
                         }
                     }
                     ImGui::EndChild();
@@ -547,20 +549,21 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
 
             if (uiCtx.blockRegistry && ImGui::TreeNode("Block Palette Picker (click to assign to active slot)")) {
                 ImGui::InputText("Filter", m_blockFilter, sizeof(m_blockFilter));
-                ImGui::BeginChild("BlockPaletteScroll", ImVec2(0.0f, 165.0f), true);
-                const size_t totalBlocks = uiCtx.blockRegistry->count();
-                for (BlockId id = 1; id < totalBlocks; ++id) {
-                    const BlockDef& def = uiCtx.blockRegistry->get(id);
-                    if (!containsCaseInsensitive(def.name, m_blockFilter) &&
-                        !containsCaseInsensitive(def.namespacedId, m_blockFilter)) {
-                        continue;
-                    }
-                    const bool isCur = (interaction.activeBlock() == id);
-                    char label[128];
-                    std::snprintf(label, sizeof(label), "[%2u] %s  (%s)",
-                                  static_cast<unsigned>(id), def.name.c_str(), def.namespacedId.c_str());
-                    if (ImGui::Selectable(label, isCur)) {
-                        interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = id;
+                if (ImGui::BeginChild("BlockPaletteScroll", ImVec2(0.0f, 165.0f), true)) {
+                    const size_t totalBlocks = uiCtx.blockRegistry->count();
+                    for (BlockId id = 1; id < totalBlocks; ++id) {
+                        const BlockDef& def = uiCtx.blockRegistry->get(id);
+                        if (!containsCaseInsensitive(def.name, m_blockFilter) &&
+                            !containsCaseInsensitive(def.namespacedId, m_blockFilter)) {
+                            continue;
+                        }
+                        const bool isCur = (interaction.activeBlock() == id);
+                        char label[128];
+                        std::snprintf(label, sizeof(label), "[%2u] %s  (%s)",
+                                      static_cast<unsigned>(id), def.name.c_str(), def.namespacedId.c_str());
+                        if (ImGui::Selectable(label, isCur)) {
+                            interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = id;
+                        }
                     }
                 }
                 ImGui::EndChild();
