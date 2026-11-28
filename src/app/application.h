@@ -3,6 +3,7 @@
 #include "app/camera.h"
 #include "app/window.h"
 #include "assets/block_registry.h"
+#include "assets/item_registry.h"
 #include "assets/texture_pack.h"
 #include "core/config.h"
 #include "io/codec_registry.h"
@@ -66,6 +67,7 @@ private:
     SkySettings                 m_sky;
     RenderSettings              m_renderSettings;
     BlockRegistry               m_blockRegistry;
+    ItemRegistry                m_itemRegistry;
     TexturePackData             m_texturePack;
     TerrainParams               m_terrainParams;
     StreamingSettings           m_streamingSettings;

@@ -69,6 +69,7 @@ add_executable(voxel_engine
     src/io/world_persistence.cpp
     src/assets/zip_reader.cpp
     src/assets/block_registry.cpp
+    src/assets/item_registry.cpp
     src/assets/texture_pack.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
@@ -80,6 +81,7 @@ add_executable(voxel_engine
     src/render/vk_buffer.cpp
     src/render/vk_pipeline.cpp
     src/render/gpu_chunk_pool.cpp
+    src/render/icon_atlas.cpp
     src/render/texture_array.cpp
     src/render/renderer.cpp
     src/ui/debug_ui.cpp

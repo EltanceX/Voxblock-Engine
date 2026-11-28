@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/block_registry.h"
+#include "assets/item_registry.h"
 #include "io/mc_anvil_codec.h"
 #include "io/sc_world_codec.h"
 #include "io/world_persistence.h"
@@ -61,9 +62,10 @@ struct DebugUiContext {
     float                                 deltaSeconds       = 0.0f;
     std::string                           resourcePackPath;
     bool                                  resourcePackLoaded = false;
-    const std::vector<std::string>*       textureLayerNames  = nullptr;
-    const BlockRegistry*                  blockRegistry      = nullptr;
-    const World*                          world              = nullptr;
+    const std::vector<std::string>*           textureLayerNames   = nullptr;
+    const BlockRegistry*                      blockRegistry       = nullptr;
+    const ItemRegistry*                       itemRegistry        = nullptr;
+    const World*                              world               = nullptr;
     const WorldPersistence*               persistence        = nullptr;
     const WorldCodecRegistry*             codecRegistry      = nullptr;
     const std::vector<SavedWorldEntry>*       savedWorlds         = nullptr;
@@ -143,6 +145,9 @@ public:
     bool isVisible() const { return m_visible; }
     bool wantsMouse() const;
     bool wantsKeyboard() const;
+    uint64_t iconAtlasTextureId() const noexcept {
+        return reinterpret_cast<uint64_t>(m_iconAtlasDescSet);
+    }
 
     void beginFrame();
     DebugUiActions buildWidgets(Renderer&             renderer,
@@ -165,6 +170,7 @@ private:
 
     VkDevice         m_device           = VK_NULL_HANDLE;
     VkDescriptorPool m_descriptorPool   = VK_NULL_HANDLE;
+    VkDescriptorSet  m_iconAtlasDescSet = VK_NULL_HANDLE;
     bool             m_initialized      = false;
     bool             m_visible          = true;
     bool             m_showDemoWindow   = false;

@@ -3,6 +3,7 @@
 #include "app/camera.h"
 #include "core/types.h"
 #include "render/gpu_chunk_pool.h"
+#include "render/icon_atlas.h"
 #include "render/texture_array.h"
 #include "render/vk_buffer.h"
 #include "render/vk_context.h"
@@ -22,6 +23,8 @@
 namespace voxel {
 
 class Window;
+class BlockRegistry;
+class ItemRegistry;
 struct TexturePackData;
 struct ChunkMeshData;
 
@@ -102,6 +105,9 @@ public:
     void shutdown();
 
     bool uploadTexturePack(const TexturePackData& packData);
+    bool uploadIconAtlas(const BlockRegistry&   blocks,
+                         const TexturePackData& packData,
+                         const ItemRegistry&    items);
 
     // Waits on the current frame fence, reads back GPU cull stats, frees deferred Mega-Buffer slices,
     // and readies per-frame staging. Must be called before World::update() uploads streaming chunks.
@@ -126,6 +132,7 @@ public:
     const VulkanContext&    context() const { return m_context; }
     const VulkanSwapchain&  swapchain() const { return m_swapchain; }
     const TextureArray&     textureArray() const { return m_textureArray; }
+    const IconAtlas&        iconAtlas() const { return m_iconAtlas; }
     const RenderFrameStats& stats() const { return m_stats; }
 
 private:
@@ -188,6 +195,7 @@ private:
     ImmediateUploader m_uploader;
     GpuChunkPool      m_chunkPool;
     TextureArray      m_textureArray;
+    IconAtlas         m_iconAtlas;
     std::string       m_shaderDir;
     bool              m_vsync          = true;
     bool              m_swapchainDirty = false;

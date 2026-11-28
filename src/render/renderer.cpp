@@ -156,6 +156,7 @@ void Renderer::shutdown() {
     destroyVoxelPipelines();
     destroySkyPipeline();
     destroyBuffer(m_context.allocator(), m_sharedIndexBuffer);
+    m_iconAtlas.shutdown();
     m_textureArray.shutdown();
     destroyDescriptors();
     destroyPresentSemaphores();
@@ -176,6 +177,13 @@ bool Renderer::uploadTexturePack(const TexturePackData& packData) {
     }
     updateDescriptorTextureBindings();
     return true;
+}
+
+bool Renderer::uploadIconAtlas(const BlockRegistry&   blocks,
+                               const TexturePackData& packData,
+                               const ItemRegistry&    items) {
+    m_context.waitIdle();
+    return m_iconAtlas.init(m_context, m_uploader, blocks, packData, items);
 }
 
 void Renderer::deferFreeSlice(MegaBufferSlice& slice) {

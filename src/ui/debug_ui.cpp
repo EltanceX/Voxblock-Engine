@@ -148,8 +148,16 @@ bool DebugUi::init(GLFWwindow* window, const Renderer& renderer) {
         return false;
     }
 
+    if (renderer.iconAtlas().isValid()) {
+        m_iconAtlasDescSet = ImGui_ImplVulkan_AddTexture(
+            renderer.iconAtlas().sampler(),
+            renderer.iconAtlas().imageView(),
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
     m_initialized = true;
-    log::info("Dear ImGui initialized (Vulkan 1.3 Dynamic Rendering)");
+    log::info("Dear ImGui initialized (Vulkan 1.3 Dynamic Rendering, IconAtlas=%s)",
+              m_iconAtlasDescSet != VK_NULL_HANDLE ? "READY" : "NONE");
     return true;
 }
 
@@ -157,6 +165,10 @@ void DebugUi::shutdown() {
     if (m_initialized) {
         if (m_device != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(m_device);
+        }
+        if (m_iconAtlasDescSet != VK_NULL_HANDLE) {
+            ImGui_ImplVulkan_RemoveTexture(m_iconAtlasDescSet);
+            m_iconAtlasDescSet = VK_NULL_HANDLE;
         }
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplGlfw_Shutdown();
@@ -843,6 +855,27 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             if (uiCtx.textureLayerNames && ImGui::TreeNode("Loaded Texture Layers")) {
                 for (size_t i = 0; i < uiCtx.textureLayerNames->size(); ++i) {
                     ImGui::Text("[%2zu] %s", i, (*uiCtx.textureLayerNames)[i].c_str());
+                }
+                ImGui::TreePop();
+            }
+            if (m_iconAtlasDescSet != VK_NULL_HANDLE && uiCtx.itemRegistry &&
+                ImGui::TreeNode("Icon Atlas Preview (E0: 3D Blocks + 2D Items)")) {
+                ImGui::Text("Baked icons: %u (%zu items registered)",
+                            renderer.iconAtlas().bakedIconCount(),
+                            uiCtx.itemRegistry->count() > 0 ? uiCtx.itemRegistry->count() - 1 : 0);
+                const ImTextureID texId = reinterpret_cast<ImTextureID>(m_iconAtlasDescSet);
+                const size_t total = uiCtx.itemRegistry->count();
+                constexpr int cols = 8;
+                int shown = 0;
+                for (ItemId iid = 1; iid < total; ++iid) {
+                    const ItemDef& def = uiCtx.itemRegistry->get(iid);
+                    const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
+                    if (shown % cols != 0) ImGui::SameLine(0.0f, 4.0f);
+                    ImGui::Image(texId, ImVec2(38.0f, 38.0f), ImVec2(uv.u0, uv.v0), ImVec2(uv.u1, uv.v1));
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("%s\n(%s)", def.name.c_str(), def.namespacedId.c_str());
+                    }
+                    ++shown;
                 }
                 ImGui::TreePop();
             }

@@ -533,6 +533,11 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
+    m_itemRegistry.buildFromBlocksAndPack(m_blockRegistry, m_config.resourcePackPath);
+    if (!m_renderer.uploadIconAtlas(m_blockRegistry, m_texturePack, m_itemRegistry)) {
+        log::warn("IconAtlas upload failed; UI will continue without 3D/2D item icons");
+    }
+
     registerBuiltinWorldCodecs(m_codecRegistry);
     m_savesRootDir   = pathFromUtf8(m_config.savesRootDir);
     m_mcSavesRootDir = pathFromUtf8(m_config.mcSavesRootDir);
@@ -723,6 +728,7 @@ int Application::run() {
         uiCtx.resourcePackLoaded    = m_resourcePackLoaded;
         uiCtx.textureLayerNames     = &m_texturePack.layerNames;
         uiCtx.blockRegistry         = &m_blockRegistry;
+        uiCtx.itemRegistry          = &m_itemRegistry;
         uiCtx.world                 = &m_world;
         uiCtx.persistence           = &m_persistence;
         uiCtx.codecRegistry         = &m_codecRegistry;
