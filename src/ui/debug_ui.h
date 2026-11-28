@@ -2,6 +2,7 @@
 
 #include "assets/block_registry.h"
 #include "io/mc_anvil_codec.h"
+#include "io/sc_world_codec.h"
 #include "io/world_persistence.h"
 #include "voxel/raycast.h"
 
@@ -65,18 +66,30 @@ struct DebugUiContext {
     const World*                          world              = nullptr;
     const WorldPersistence*               persistence        = nullptr;
     const WorldCodecRegistry*             codecRegistry      = nullptr;
-    const std::vector<SavedWorldEntry>*   savedWorlds        = nullptr;
-    const std::vector<MinecraftSaveInfo>* mcSaves            = nullptr;
-    std::string                           mcSavesRootUtf8;
-    bool                                  hasImportReport    = false;
-    std::string                           lastImportWorldName;
-    const ImportExportStats*              lastImportStats    = nullptr;
-    bool                                  hasExportReport    = false;
-    bool                                  lastExportWasPatch = false;
-    std::string                           lastExportPathUtf8;
-    const ImportExportStats*              lastExportStats    = nullptr;
-    bool                                  canPatchExport     = false;
-    uint32_t                              editedChunksCount  = 0;
+    const std::vector<SavedWorldEntry>*       savedWorlds         = nullptr;
+    const std::vector<MinecraftSaveInfo>*     mcSaves             = nullptr;
+    std::string                               mcSavesRootUtf8;
+    bool                                      hasMcImportReport   = false;
+    std::string                               lastMcImportWorldName;
+    const ImportExportStats*                  lastMcImportStats   = nullptr;
+    bool                                      hasMcExportReport   = false;
+    bool                                      lastMcExportWasPatch = false;
+    std::string                               lastMcExportPathUtf8;
+    const ImportExportStats*                  lastMcExportStats   = nullptr;
+    bool                                      canPatchMcExport    = false;
+
+    const std::vector<SurvivalcraftSaveInfo>* scSaves             = nullptr;
+    std::string                               scSavesRootUtf8;
+    bool                                      hasScImportReport   = false;
+    std::string                               lastScImportWorldName;
+    const ImportExportStats*                  lastScImportStats   = nullptr;
+    bool                                      hasScExportReport   = false;
+    bool                                      lastScExportWasPatch = false;
+    std::string                               lastScExportPathUtf8;
+    const ImportExportStats*                  lastScExportStats   = nullptr;
+    bool                                      canPatchScExport    = false;
+
+    uint32_t                                  editedChunksCount   = 0;
 };
 
 struct DebugUiActions {
@@ -90,6 +103,8 @@ struct DebugUiActions {
     std::string           newWorldName;
     bool                  openSavedWorld     = false;
     std::filesystem::path openWorldDir;
+
+    // Minecraft 1.20.1 actions
     bool                  scanMcSaves        = false;
     std::string           mcSavesRootUtf8;
     bool                  importMcSave       = false;
@@ -98,6 +113,16 @@ struct DebugUiActions {
     bool                  exportMcStandalone = false;
     bool                  exportMcPatch      = false;
     std::string           exportMcName;
+
+    // Survivalcraft 2.4 actions
+    bool                  scanScSaves        = false;
+    std::string           scSavesRootUtf8;
+    bool                  importScSave       = false;
+    bool                  openScSaveDirect   = false;
+    std::filesystem::path targetScSavePath;
+    bool                  exportScStandalone = false;
+    bool                  exportScPatch      = false;
+    ScExportOptions       exportScOptions;
 };
 
 class DebugUi {
@@ -112,6 +137,7 @@ public:
     void shutdown();
 
     void setMcSavesRootInput(const std::string& utf8Path);
+    void setScSavesRootInput(const std::string& utf8Path);
 
     void toggleVisible() { m_visible = !m_visible; }
     bool isVisible() const { return m_visible; }
@@ -147,6 +173,11 @@ private:
     char             m_newWorldName[64]  = "my_world";
     char             m_mcSavesDir[320]{};
     char             m_exportMcName[64]  = "VoxelEngine_Export";
+    char             m_scSavesDir[320]{};
+    char             m_exportScName[64]  = "VoxelEngine_SC";
+    bool             m_exportScAsZip     = false;
+    bool             m_exportScCreative  = true;
+    bool             m_exportScShiftY64  = false;
 
     std::array<float, FRAME_HISTORY_SIZE> m_frameTimesMs{};
     size_t                                m_historyOffset = 0;

@@ -184,6 +184,12 @@ void DebugUi::setMcSavesRootInput(const std::string& utf8Path) {
     m_mcSavesDir[n] = '\0';
 }
 
+void DebugUi::setScSavesRootInput(const std::string& utf8Path) {
+    const size_t n = std::min(utf8Path.size(), sizeof(m_scSavesDir) - 1);
+    std::memcpy(m_scSavesDir, utf8Path.data(), n);
+    m_scSavesDir[n] = '\0';
+}
+
 void DebugUi::beginFrame() {
     if (!m_initialized) return;
     ImGui_ImplVulkan_NewFrame();
@@ -307,7 +313,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (v2 Complete / M9)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxel Engine Debug (v3 / MC + SC)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
@@ -346,7 +352,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         vkCtx.validationWarningCount());
         }
 
-        if (ImGui::CollapsingHeader("World, Saves & MC Import/Export (M7-M9)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("World, Saves & Import/Export (MC + SC)", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (uiCtx.persistence && uiCtx.persistence->isOpen()) {
                 const auto pStats = uiCtx.persistence->stats();
                 const auto& meta  = uiCtx.persistence->metadata();
@@ -431,94 +437,215 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             }
 
             ImGui::Separator();
-            if (ImGui::TreeNodeEx("Minecraft 1.20.1 Export (M9)", ImGuiTreeNodeFlags_DefaultOpen)) {
-                ImGui::SetNextItemWidth(210.0f);
-                ImGui::InputText("Export Folder Name", m_exportMcName, sizeof(m_exportMcName));
-                ImGui::TextDisabled("Output: %s\\%s", uiCtx.mcSavesRootUtf8.c_str(), m_exportMcName);
+            if (ImGui::BeginTabBar("ExternalGamesImportExportTabs")) {
+                if (ImGui::BeginTabItem("Minecraft 1.20.1")) {
+                    if (ImGui::TreeNodeEx("MC Export (Standalone & Patch)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::SetNextItemWidth(210.0f);
+                        ImGui::InputText("Export Folder##Mc", m_exportMcName, sizeof(m_exportMcName));
+                        ImGui::TextDisabled("Output: %s\\%s", uiCtx.mcSavesRootUtf8.c_str(), m_exportMcName);
 
-                if (ImGui::Button("Export New MC Save (Standalone)") && m_exportMcName[0] != '\0') {
-                    actions.exportMcStandalone = true;
-                    actions.exportMcName       = m_exportMcName;
-                }
-
-                if (uiCtx.canPatchExport) {
-                    char patchBtnLabel[96];
-                    std::snprintf(patchBtnLabel, sizeof(patchBtnLabel),
-                                  "Patch Export to MC 1.20.1 (%u edited chunks)", uiCtx.editedChunksCount);
-                    if (ImGui::Button(patchBtnLabel) && m_exportMcName[0] != '\0') {
-                        actions.exportMcPatch = true;
-                        actions.exportMcName  = m_exportMcName;
-                    }
-                    ImGui::TextDisabled("Non-destructive: copies original MC save & diffs only edited blocks.");
-                } else {
-                    ImGui::TextDisabled("Patch Export available when playing an imported MC world.");
-                }
-
-                if (uiCtx.hasExportReport && uiCtx.lastExportStats) {
-                    const auto& st = *uiCtx.lastExportStats;
-                    ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f),
-                                       "%s Export OK in %.0f ms: %u MC cols, %llu %s",
-                                       uiCtx.lastExportWasPatch ? "Patch" : "Standalone",
-                                       st.elapsedMs,
-                                       st.chunksProcessed,
-                                       static_cast<unsigned long long>(st.blocksMapped),
-                                       uiCtx.lastExportWasPatch ? "voxel edits" : "blocks");
-                    ImGui::TextWrapped("Saved to: %s", uiCtx.lastExportPathUtf8.c_str());
-                }
-                ImGui::TreePop();
-            }
-
-            ImGui::Separator();
-            if (ImGui::TreeNodeEx("Minecraft 1.20.1 Anvil Import (M8)", ImGuiTreeNodeFlags_DefaultOpen)) {
-                ImGui::SetNextItemWidth(-95.0f);
-                ImGui::InputText("##McSavesDir", m_mcSavesDir, sizeof(m_mcSavesDir));
-                ImGui::SameLine();
-                if (ImGui::Button("Scan MC")) {
-                    actions.scanMcSaves     = true;
-                    actions.mcSavesRootUtf8 = m_mcSavesDir;
-                }
-
-                if (uiCtx.mcSaves && !uiCtx.mcSaves->empty()) {
-                    ImGui::Text("Found %zu MC Anvil save(s):", uiCtx.mcSaves->size());
-                    for (size_t i = 0; i < uiCtx.mcSaves->size(); ++i) {
-                        const auto& mc = (*uiCtx.mcSaves)[i];
-                        ImGui::PushID(static_cast<int>(i));
-                        ImGui::Text("%s (DV:%d, %u .mca)",
-                                    mc.levelName.c_str(), mc.dataVersion, mc.regionCount);
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Import (.vxr)")) {
-                            actions.importMcSave    = true;
-                            actions.targetMcSaveDir = mc.directory;
+                        if (ImGui::Button("Export New MC Save (Standalone)") && m_exportMcName[0] != '\0') {
+                            actions.exportMcStandalone = true;
+                            actions.exportMcName       = m_exportMcName;
                         }
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Direct RO")) {
-                            actions.openMcSaveDirect = true;
-                            actions.targetMcSaveDir  = mc.directory;
-                        }
-                        ImGui::PopID();
-                    }
-                } else {
-                    ImGui::TextDisabled("No Minecraft saves found in configured directory.");
-                }
 
-                if (uiCtx.hasImportReport && uiCtx.lastImportStats) {
-                    const auto& st = *uiCtx.lastImportStats;
-                    const double totalNonAir = static_cast<double>(st.blocksMapped + st.blocksUnmapped);
-                    const double hitPct = (totalNonAir > 0.0)
-                        ? (100.0 * static_cast<double>(st.blocksMapped) / totalNonAir)
-                        : 100.0;
-                    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
-                                       "Imported '%s': %u chunks in %.0f ms (%.2f%% mapped)",
-                                       uiCtx.lastImportWorldName.c_str(),
-                                       st.chunksProcessed, st.elapsedMs, hitPct);
-                    if (!st.topUnmappedNames.empty() && ImGui::TreeNode("Top Unmapped MC Blocks")) {
-                        for (const auto& [bname, bcnt] : st.topUnmappedNames) {
-                            ImGui::Text("  %s: %llu", bname.c_str(), static_cast<unsigned long long>(bcnt));
+                        if (uiCtx.canPatchMcExport) {
+                            char patchBtnLabel[96];
+                            std::snprintf(patchBtnLabel, sizeof(patchBtnLabel),
+                                          "Patch Export to MC 1.20.1 (%u edited chunks)", uiCtx.editedChunksCount);
+                            if (ImGui::Button(patchBtnLabel) && m_exportMcName[0] != '\0') {
+                                actions.exportMcPatch = true;
+                                actions.exportMcName  = m_exportMcName;
+                            }
+                            ImGui::TextDisabled("Non-destructive: copies original MC save & diffs only edited blocks.");
+                        } else {
+                            ImGui::TextDisabled("Patch Export available when playing an imported MC world.");
+                        }
+
+                        if (uiCtx.hasMcExportReport && uiCtx.lastMcExportStats) {
+                            const auto& st = *uiCtx.lastMcExportStats;
+                            ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f),
+                                               "%s Export OK in %.0f ms: %u MC cols, %llu %s",
+                                               uiCtx.lastMcExportWasPatch ? "Patch" : "Standalone",
+                                               st.elapsedMs,
+                                               st.chunksProcessed,
+                                               static_cast<unsigned long long>(st.blocksMapped),
+                                               uiCtx.lastMcExportWasPatch ? "voxel edits" : "blocks");
+                            ImGui::TextWrapped("Saved to: %s", uiCtx.lastMcExportPathUtf8.c_str());
                         }
                         ImGui::TreePop();
                     }
+
+                    ImGui::Separator();
+                    if (ImGui::TreeNodeEx("MC Anvil Import (.mca)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::SetNextItemWidth(-95.0f);
+                        ImGui::InputText("##McSavesDir", m_mcSavesDir, sizeof(m_mcSavesDir));
+                        ImGui::SameLine();
+                        if (ImGui::Button("Scan MC")) {
+                            actions.scanMcSaves     = true;
+                            actions.mcSavesRootUtf8 = m_mcSavesDir;
+                        }
+
+                        if (uiCtx.mcSaves && !uiCtx.mcSaves->empty()) {
+                            ImGui::Text("Found %zu MC Anvil save(s):", uiCtx.mcSaves->size());
+                            for (size_t i = 0; i < uiCtx.mcSaves->size(); ++i) {
+                                const auto& mc = (*uiCtx.mcSaves)[i];
+                                ImGui::PushID(static_cast<int>(i));
+                                ImGui::Text("%s (DV:%d, %u .mca)",
+                                            mc.levelName.c_str(), mc.dataVersion, mc.regionCount);
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Import (.vxr)")) {
+                                    actions.importMcSave    = true;
+                                    actions.targetMcSaveDir = mc.directory;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Direct RO")) {
+                                    actions.openMcSaveDirect = true;
+                                    actions.targetMcSaveDir  = mc.directory;
+                                }
+                                ImGui::PopID();
+                            }
+                        } else {
+                            ImGui::TextDisabled("No Minecraft saves found in configured directory.");
+                        }
+
+                        if (uiCtx.hasMcImportReport && uiCtx.lastMcImportStats) {
+                            const auto& st = *uiCtx.lastMcImportStats;
+                            const double totalNonAir = static_cast<double>(st.blocksMapped + st.blocksUnmapped);
+                            const double hitPct = (totalNonAir > 0.0)
+                                ? (100.0 * static_cast<double>(st.blocksMapped) / totalNonAir)
+                                : 100.0;
+                            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
+                                               "Imported '%s': %u chunks in %.0f ms (%.2f%% mapped)",
+                                               uiCtx.lastMcImportWorldName.c_str(),
+                                               st.chunksProcessed, st.elapsedMs, hitPct);
+                            if (!st.topUnmappedNames.empty() && ImGui::TreeNode("Top Unmapped MC Blocks")) {
+                                for (const auto& [bname, bcnt] : st.topUnmappedNames) {
+                                    ImGui::Text("  %s: %llu", bname.c_str(), static_cast<unsigned long long>(bcnt));
+                                }
+                                ImGui::TreePop();
+                            }
+                        }
+                        ImGui::TreePop();
+                    }
+
+                    ImGui::EndTabItem();
                 }
-                ImGui::TreePop();
+
+                if (ImGui::BeginTabItem("Survivalcraft 2.4")) {
+                    if (ImGui::TreeNodeEx("SC Export (Dir & .scworld)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::SetNextItemWidth(210.0f);
+                        ImGui::InputText("Export Name##Sc", m_exportScName, sizeof(m_exportScName));
+                        ImGui::Checkbox("Pack as .scworld (ZIP)", &m_exportScAsZip);
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Creative Mode", &m_exportScCreative);
+                        ImGui::Checkbox("Shift Y +64 (keep deepslate in Standalone)", &m_exportScShiftY64);
+                        ImGui::TextDisabled("Output: %s\\%s%s",
+                                            uiCtx.scSavesRootUtf8.c_str(),
+                                            m_exportScName,
+                                            m_exportScAsZip ? ".scworld" : "");
+
+                        auto fillScOpts = [&]() {
+                            ScExportOptions opts{};
+                            opts.exportWorldName = m_exportScName;
+                            opts.gameMode        = m_exportScCreative ? "Creative" : "Survival";
+                            opts.yOffset         = m_exportScShiftY64 ? 64 : 0;
+                            opts.packAsScWorld   = m_exportScAsZip;
+                            return opts;
+                        };
+
+                        if (ImGui::Button("Export New SC Save (Standalone)") && m_exportScName[0] != '\0') {
+                            actions.exportScStandalone = true;
+                            actions.exportScOptions    = fillScOpts();
+                        }
+
+                        if (uiCtx.canPatchScExport) {
+                            char patchBtnLabel[104];
+                            std::snprintf(patchBtnLabel, sizeof(patchBtnLabel),
+                                          "Patch Export to SC 2.4 (%u edited chunks)", uiCtx.editedChunksCount);
+                            if (ImGui::Button(patchBtnLabel) && m_exportScName[0] != '\0') {
+                                actions.exportScPatch   = true;
+                                actions.exportScOptions = fillScOpts();
+                            }
+                            ImGui::TextDisabled("Non-destructive: keeps entities/wiring/shafts & diffs edited voxels.");
+                        } else {
+                            ImGui::TextDisabled("Patch Export available when playing an imported SC world.");
+                        }
+
+                        if (uiCtx.hasScExportReport && uiCtx.lastScExportStats) {
+                            const auto& st = *uiCtx.lastScExportStats;
+                            ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f),
+                                               "%s SC Export OK in %.0f ms: %u SC cols, %llu %s",
+                                               uiCtx.lastScExportWasPatch ? "Patch" : "Standalone",
+                                               st.elapsedMs,
+                                               st.chunksProcessed,
+                                               static_cast<unsigned long long>(st.blocksMapped),
+                                               uiCtx.lastScExportWasPatch ? "voxel edits" : "blocks");
+                            ImGui::TextWrapped("Saved to: %s", uiCtx.lastScExportPathUtf8.c_str());
+                        }
+                        ImGui::TreePop();
+                    }
+
+                    ImGui::Separator();
+                    if (ImGui::TreeNodeEx("SC Import (Regions & .scworld)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::SetNextItemWidth(-95.0f);
+                        ImGui::InputText("##ScSavesDir", m_scSavesDir, sizeof(m_scSavesDir));
+                        ImGui::SameLine();
+                        if (ImGui::Button("Scan SC")) {
+                            actions.scanScSaves     = true;
+                            actions.scSavesRootUtf8 = m_scSavesDir;
+                        }
+
+                        if (uiCtx.scSaves && !uiCtx.scSaves->empty()) {
+                            ImGui::Text("Found %zu SC save(s):", uiCtx.scSaves->size());
+                            for (size_t i = 0; i < uiCtx.scSaves->size(); ++i) {
+                                const auto& sc = (*uiCtx.scSaves)[i];
+                                ImGui::PushID(static_cast<int>(i));
+                                ImGui::Text("%s%s (v%s, %u rgn)",
+                                            sc.isScWorldZip ? "[ZIP] " : "",
+                                            sc.worldName.c_str(),
+                                            sc.version.c_str(),
+                                            sc.regionCount);
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Import (.vxr)")) {
+                                    actions.importScSave     = true;
+                                    actions.targetScSavePath = sc.path;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Direct RO")) {
+                                    actions.openScSaveDirect = true;
+                                    actions.targetScSavePath = sc.path;
+                                }
+                                ImGui::PopID();
+                            }
+                        } else {
+                            ImGui::TextDisabled("No Survivalcraft saves (.scworld or Worlds/) found.");
+                        }
+
+                        if (uiCtx.hasScImportReport && uiCtx.lastScImportStats) {
+                            const auto& st = *uiCtx.lastScImportStats;
+                            const double totalNonAir = static_cast<double>(st.blocksMapped + st.blocksUnmapped);
+                            const double hitPct = (totalNonAir > 0.0)
+                                ? (100.0 * static_cast<double>(st.blocksMapped) / totalNonAir)
+                                : 100.0;
+                            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
+                                               "Imported '%s': %u chunks in %.0f ms (%.2f%% mapped)",
+                                               uiCtx.lastScImportWorldName.c_str(),
+                                               st.chunksProcessed, st.elapsedMs, hitPct);
+                            if (!st.topUnmappedNames.empty() && ImGui::TreeNode("Top Unmapped SC Blocks")) {
+                                for (const auto& [bname, bcnt] : st.topUnmappedNames) {
+                                    ImGui::Text("  %s: %llu", bname.c_str(), static_cast<unsigned long long>(bcnt));
+                                }
+                                ImGui::TreePop();
+                            }
+                        }
+                        ImGui::TreePop();
+                    }
+
+                    ImGui::EndTabItem();
+                }
+
+                ImGui::EndTabBar();
             }
         }
 

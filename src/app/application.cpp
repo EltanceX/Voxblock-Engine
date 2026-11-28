@@ -106,15 +106,134 @@ bool Application::importAndOpenMinecraftSave(const std::filesystem::path& mcSave
         return false;
     }
 
-    m_hasImportReport     = true;
-    m_lastImportWorldName = importedMeta.worldName;
-    m_lastImportStats     = stats;
+    m_hasMcImportReport     = true;
+    m_lastMcImportWorldName = importedMeta.worldName;
+    m_lastMcImportStats     = stats;
 
     return openOrCreateWorld(dstDir, importedMeta.worldName, false, nullptr);
 }
 
 bool Application::openMinecraftSaveReadOnly(const std::filesystem::path& mcSaveDir) {
     return openOrCreateWorld(mcSaveDir, pathToUtf8(mcSaveDir.filename()), false, nullptr);
+}
+
+void Application::refreshSurvivalcraftSavesList() {
+    m_scSaves = SurvivalcraftCodec::scanSurvivalcraftSaves(m_scSavesRootDir);
+}
+
+bool Application::importAndOpenSurvivalcraftSave(const std::filesystem::path& scPath) {
+    const std::string rawStem   = pathToUtf8(scPath.stem());
+    const std::string dstFolder = sanitizeWorldFolderName(rawStem + "_sc_import");
+    const std::filesystem::path dstDir = m_savesRootDir / pathFromUtf8(dstFolder);
+
+    if (m_persistence.isOpen()) {
+        if (!m_world.isDemoMode() && m_persistence.activeFormatId() == "voxel_native") {
+            m_world.flushDirtyChunksToDisk();
+            const WorldMetadata outgoingMeta = buildCurrentWorldMetadata();
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(&outgoingMeta);
+        } else {
+            m_world.waitForWorkersIdle();
+            m_persistence.closeWorld(nullptr);
+        }
+    } else {
+        m_world.waitForWorkersIdle();
+    }
+
+    WorldMetadata     importedMeta{};
+    ImportExportStats stats{};
+    if (!SurvivalcraftCodec::importSaveToNative(scPath, dstDir, m_blockRegistry, importedMeta, stats)) {
+        log::error("Failed to import Survivalcraft save from %s", pathToUtf8(scPath).c_str());
+        return false;
+    }
+
+    m_hasScImportReport     = true;
+    m_lastScImportWorldName = importedMeta.worldName;
+    m_lastScImportStats     = stats;
+
+    return openOrCreateWorld(dstDir, importedMeta.worldName, false, nullptr);
+}
+
+bool Application::openSurvivalcraftSaveReadOnly(const std::filesystem::path& scPath) {
+    return openOrCreateWorld(scPath, pathToUtf8(scPath.stem()), false, nullptr);
+}
+
+bool Application::exportCurrentWorldToSc(const std::filesystem::path& dstScPath,
+                                         const ScExportOptions&       options,
+                                         bool                         patchMode) {
+    if (m_world.isDemoMode()) {
+        log::warn("Export to Survivalcraft is not supported in M1 Demo mode");
+        return false;
+    }
+
+    if (!m_config.disablePersistence && m_persistence.isOpen() &&
+        m_persistence.activeFormatId() == "voxel_native") {
+        saveCurrentWorld(true);
+    }
+
+    const auto loadedSnap = m_world.snapshotLoadedChunks();
+    std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkVoxelData>, ChunkCoordHash> loadedMap;
+    loadedMap.reserve(loadedSnap.size());
+    for (const auto& [coord, ptr] : loadedSnap) {
+        loadedMap.emplace(coord, ptr);
+    }
+
+    auto readChunk = [&](const ChunkCoord& coord, ChunkVoxelData& outChunk) -> bool {
+        auto it = loadedMap.find(coord);
+        if (it != loadedMap.end() && it->second) {
+            outChunk = *it->second;
+            return true;
+        }
+        return m_persistence.tryLoadChunk(coord, outChunk);
+    };
+
+    ImportExportStats stats{};
+    bool ok = false;
+
+    if (patchMode) {
+        if (m_activeWorldMeta.sourceArchiveDir.empty() ||
+            !SurvivalcraftCodec{}.probePath(m_activeWorldMeta.sourceArchiveDir)) {
+            log::error("SC Patch Export requires an imported Survivalcraft world with valid sourceArchiveDir");
+            return false;
+        }
+        std::vector<ChunkCoord> editedList(m_world.editedChunks().begin(), m_world.editedChunks().end());
+        ok = SurvivalcraftCodec::exportPatchSave(
+            m_activeWorldMeta.sourceArchiveDir,
+            dstScPath,
+            editedList,
+            readChunk,
+            options,
+            stats);
+    } else {
+        std::unordered_set<ChunkCoord, ChunkCoordHash> coordSet;
+        coordSet.reserve(loadedSnap.size() + 256);
+        for (const auto& [coord, ptr] : loadedSnap) {
+            coordSet.insert(coord);
+        }
+        if (m_persistence.isOpen()) {
+            for (const auto& c : m_persistence.listStoredChunks()) {
+                coordSet.insert(c);
+            }
+        }
+        std::vector<ChunkCoord> allCoords(coordSet.begin(), coordSet.end());
+        const WorldMetadata curMeta = buildCurrentWorldMetadata();
+        ok = SurvivalcraftCodec::exportStandaloneSave(
+            allCoords,
+            readChunk,
+            curMeta,
+            options,
+            dstScPath,
+            stats);
+    }
+
+    if (ok) {
+        m_hasScExportReport    = true;
+        m_lastScExportWasPatch = patchMode;
+        m_lastScExportPathUtf8 = pathToUtf8(dstScPath);
+        m_lastScExportStats    = stats;
+        refreshSurvivalcraftSavesList();
+    }
+    return ok;
 }
 
 bool Application::exportCurrentWorldToMc(const std::filesystem::path& dstMcSaveDir,
@@ -190,10 +309,10 @@ bool Application::exportCurrentWorldToMc(const std::filesystem::path& dstMcSaveD
     }
 
     if (ok) {
-        m_hasExportReport    = true;
-        m_lastExportWasPatch = patchMode;
-        m_lastExportPathUtf8 = pathToUtf8(dstMcSaveDir);
-        m_lastExportStats    = stats;
+        m_hasMcExportReport    = true;
+        m_lastMcExportWasPatch = patchMode;
+        m_lastMcExportPathUtf8 = pathToUtf8(dstMcSaveDir);
+        m_lastMcExportStats    = stats;
         refreshMinecraftSavesList();
     }
     return ok;
@@ -417,7 +536,9 @@ bool Application::init(const EngineConfig& config) {
     registerBuiltinWorldCodecs(m_codecRegistry);
     m_savesRootDir   = pathFromUtf8(m_config.savesRootDir);
     m_mcSavesRootDir = pathFromUtf8(m_config.mcSavesRootDir);
+    m_scSavesRootDir = pathFromUtf8(m_config.scSavesRootDir);
     refreshMinecraftSavesList();
+    refreshSurvivalcraftSavesList();
 
     if (m_config.renderDistance > 0) {
         m_streamingSettings.renderDistance = std::clamp(m_config.renderDistance, 3, 24);
@@ -457,6 +578,13 @@ bool Application::init(const EngineConfig& config) {
             shutdown();
             return false;
         }
+    } else if (!m_config.importScSavePath.empty()) {
+        const std::filesystem::path scPath = pathFromUtf8(m_config.importScSavePath);
+        if (!importAndOpenSurvivalcraftSave(scPath)) {
+            log::error("Startup --import-sc failed for %s", m_config.importScSavePath.c_str());
+            shutdown();
+            return false;
+        }
     } else if (!m_config.disablePersistence) {
         const std::string safeFolder = sanitizeWorldFolderName(m_config.worldName);
         const std::filesystem::path worldDir = m_savesRootDir / pathFromUtf8(safeFolder);
@@ -476,9 +604,10 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
     m_debugUi.setMcSavesRootInput(m_config.mcSavesRootDir);
+    m_debugUi.setScSavesRootInput(m_config.scSavesRootDir);
 
     m_initialized = true;
-    log::info("M9 initialization complete (MC 1.20.1 Import + Standalone/Patch Export + Native .vxr + GPU Indirect)");
+    log::info("Engine initialization complete (MC 1.20.1 + Survivalcraft 2.4/.scworld + Native .vxr + GPU Indirect)");
     return true;
 }
 
@@ -492,14 +621,20 @@ int Application::run() {
     bool     smokeLoadedOk     = false;
     bool     smokeExportedOk   = true;
 
-    // Deterministic world-space block coordinate near spawn for M7/M9 round-trip verification
+    // Deterministic world-space block coordinate near spawn for round-trip verification
     const ColumnSample spawnCol = m_world.generator().sampleColumn(16, 16);
     glm::ivec3         smokeBreakPos(16, spawnCol.surfaceY, 16);
     glm::ivec3         smokePlacePos(16, spawnCol.surfaceY + 1, 16);
-    if (!m_config.importMcSavePath.empty()) {
+    const bool         hasStartupExternalImport = !m_config.importMcSavePath.empty() || !m_config.importScSavePath.empty();
+    const bool         hasSmokeExportTarget     = !m_config.smokeExportMcDir.empty() ||
+                                                  !m_config.smokeExportScPath.empty() ||
+                                                  !m_config.smokePatchScPath.empty();
+    if (hasStartupExternalImport) {
         const glm::vec3 p = m_camera.position();
+        const int minY = !m_config.importScSavePath.empty() ? 2 : -60;
+        const int maxY = !m_config.importScSavePath.empty() ? 248 : 300;
         smokeBreakPos = glm::ivec3(static_cast<int>(std::floor(p.x)),
-                                   std::clamp(static_cast<int>(std::floor(p.y)) - 2, -60, 300),
+                                   std::clamp(static_cast<int>(std::floor(p.y)) - 2, minY, maxY),
                                    static_cast<int>(std::floor(p.z)));
         smokePlacePos = smokeBreakPos + glm::ivec3(0, 1, 0);
     }
@@ -547,11 +682,11 @@ int Application::run() {
             }
         }
 
-        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2; M9 patch edit when exporting)
+        // Automated smoke tests (write edit in run 1; verify reloaded from .vxr in run 2; patch edit when exporting)
         if (m_config.smokeTestFrames > 0) {
             if (!m_config.smokeVerifyLoaded && !smokeEditedTested && renderedFrames >= 25 &&
-                (m_config.importMcSavePath.empty() || !m_config.smokeExportMcDir.empty())) {
-                if (m_config.importMcSavePath.empty()) {
+                (!hasStartupExternalImport || hasSmokeExportTarget)) {
+                if (!hasStartupExternalImport) {
                     if (m_world.setBlock(smokeBreakPos, Block::Air) &&
                         m_world.setBlock(smokePlacePos, Block::Glowstone)) {
                         smokeEditedTested = true;
@@ -561,7 +696,7 @@ int Application::run() {
                 } else {
                     if (m_world.setBlock(smokePlacePos, Block::Glowstone)) {
                         smokeEditedTested = true;
-                        log::info("Smoke test placed Glowstone marker in imported MC world at (%d, %d, %d)",
+                        log::info("Smoke test placed Glowstone marker in imported world at (%d, %d, %d)",
                                   smokePlacePos.x, smokePlacePos.y, smokePlacePos.z);
                     }
                 }
@@ -578,27 +713,43 @@ int Application::run() {
             }
         }
 
+        const bool hasSrcArchive = !m_activeWorldMeta.sourceArchiveDir.empty();
+        const bool canPatchMc    = hasSrcArchive && MinecraftAnvilCodec{}.probePath(m_activeWorldMeta.sourceArchiveDir);
+        const bool canPatchSc    = hasSrcArchive && SurvivalcraftCodec{}.probePath(m_activeWorldMeta.sourceArchiveDir);
+
         DebugUiContext uiCtx{};
-        uiCtx.deltaSeconds       = dt;
-        uiCtx.resourcePackPath   = m_config.resourcePackPath;
-        uiCtx.resourcePackLoaded = m_resourcePackLoaded;
-        uiCtx.textureLayerNames  = &m_texturePack.layerNames;
-        uiCtx.blockRegistry      = &m_blockRegistry;
-        uiCtx.world              = &m_world;
-        uiCtx.persistence         = &m_persistence;
-        uiCtx.codecRegistry       = &m_codecRegistry;
-        uiCtx.savedWorlds         = &m_savedWorlds;
-        uiCtx.mcSaves              = &m_mcSaves;
-        uiCtx.mcSavesRootUtf8      = pathToUtf8(m_mcSavesRootDir);
-        uiCtx.hasImportReport      = m_hasImportReport;
-        uiCtx.lastImportWorldName  = m_lastImportWorldName;
-        uiCtx.lastImportStats      = &m_lastImportStats;
-        uiCtx.hasExportReport      = m_hasExportReport;
-        uiCtx.lastExportWasPatch   = m_lastExportWasPatch;
-        uiCtx.lastExportPathUtf8   = m_lastExportPathUtf8;
-        uiCtx.lastExportStats      = &m_lastExportStats;
-        uiCtx.canPatchExport       = !m_activeWorldMeta.sourceArchiveDir.empty();
-        uiCtx.editedChunksCount    = static_cast<uint32_t>(m_world.editedChunks().size());
+        uiCtx.deltaSeconds          = dt;
+        uiCtx.resourcePackPath      = m_config.resourcePackPath;
+        uiCtx.resourcePackLoaded    = m_resourcePackLoaded;
+        uiCtx.textureLayerNames     = &m_texturePack.layerNames;
+        uiCtx.blockRegistry         = &m_blockRegistry;
+        uiCtx.world                 = &m_world;
+        uiCtx.persistence           = &m_persistence;
+        uiCtx.codecRegistry         = &m_codecRegistry;
+        uiCtx.savedWorlds           = &m_savedWorlds;
+        uiCtx.mcSaves               = &m_mcSaves;
+        uiCtx.mcSavesRootUtf8       = pathToUtf8(m_mcSavesRootDir);
+        uiCtx.hasMcImportReport     = m_hasMcImportReport;
+        uiCtx.lastMcImportWorldName = m_lastMcImportWorldName;
+        uiCtx.lastMcImportStats     = &m_lastMcImportStats;
+        uiCtx.hasMcExportReport     = m_hasMcExportReport;
+        uiCtx.lastMcExportWasPatch  = m_lastMcExportWasPatch;
+        uiCtx.lastMcExportPathUtf8  = m_lastMcExportPathUtf8;
+        uiCtx.lastMcExportStats     = &m_lastMcExportStats;
+        uiCtx.canPatchMcExport      = canPatchMc;
+
+        uiCtx.scSaves               = &m_scSaves;
+        uiCtx.scSavesRootUtf8       = pathToUtf8(m_scSavesRootDir);
+        uiCtx.hasScImportReport     = m_hasScImportReport;
+        uiCtx.lastScImportWorldName = m_lastScImportWorldName;
+        uiCtx.lastScImportStats     = &m_lastScImportStats;
+        uiCtx.hasScExportReport     = m_hasScExportReport;
+        uiCtx.lastScExportWasPatch  = m_lastScExportWasPatch;
+        uiCtx.lastScExportPathUtf8  = m_lastScExportPathUtf8;
+        uiCtx.lastScExportStats     = &m_lastScExportStats;
+        uiCtx.canPatchScExport      = canPatchSc;
+
+        uiCtx.editedChunksCount     = static_cast<uint32_t>(m_world.editedChunks().size());
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
@@ -624,6 +775,25 @@ int Application::run() {
             const std::string safeExportFolder = sanitizeWorldFolderName(actions.exportMcName);
             const std::filesystem::path dstDir = m_mcSavesRootDir / pathFromUtf8(safeExportFolder);
             exportCurrentWorldToMc(dstDir, actions.exportMcName, actions.exportMcPatch);
+        } else if (actions.scanScSaves) {
+            m_scSavesRootDir = pathFromUtf8(actions.scSavesRootUtf8);
+            refreshSurvivalcraftSavesList();
+        } else if (actions.importScSave && !actions.targetScSavePath.empty()) {
+            importAndOpenSurvivalcraftSave(actions.targetScSavePath);
+        } else if (actions.openScSaveDirect && !actions.targetScSavePath.empty()) {
+            openSurvivalcraftSaveReadOnly(actions.targetScSavePath);
+        } else if ((actions.exportScStandalone || actions.exportScPatch) &&
+                   !actions.exportScOptions.exportWorldName.empty()) {
+            ScExportOptions scOpts = actions.exportScOptions;
+            const std::string safeName = sanitizeWorldFolderName(scOpts.exportWorldName);
+            std::filesystem::path dstPath = m_scSavesRootDir / pathFromUtf8(safeName);
+            if (scOpts.packAsScWorld) {
+                dstPath += ".scworld";
+            }
+            if (actions.exportScPatch) {
+                scOpts.yOffset = 0; // Patch mode always preserves exact SC Y coordinates
+            }
+            exportCurrentWorldToSc(dstPath, scOpts, actions.exportScPatch);
         } else if (actions.createNewWorld && !actions.newWorldName.empty()) {
             const std::string safeFolder = sanitizeWorldFolderName(actions.newWorldName);
             const std::filesystem::path newDir = m_savesRootDir / pathFromUtf8(safeFolder);
@@ -707,6 +877,52 @@ int Application::run() {
                 }
             }
 
+            // Automated Survivalcraft 2.4 export + round-trip verification (--export-sc / --patch-sc)
+            if (!m_config.smokeExportScPath.empty() || !m_config.smokePatchScPath.empty()) {
+                const bool usePatch = !m_config.smokePatchScPath.empty();
+                const std::string& rawTarget = usePatch ? m_config.smokePatchScPath : m_config.smokeExportScPath;
+                std::filesystem::path scTargetPath = pathFromUtf8(rawTarget);
+                if (!scTargetPath.has_parent_path()) {
+                    scTargetPath = m_scSavesRootDir / scTargetPath;
+                }
+                const bool targetIsZip = m_config.exportScAsZip ||
+                                         (scTargetPath.extension() == ".scworld") ||
+                                         (scTargetPath.extension() == ".SCWORLD");
+                if (targetIsZip && scTargetPath.extension() != ".scworld") {
+                    scTargetPath += ".scworld";
+                }
+
+                ScExportOptions scOpts{};
+                scOpts.exportWorldName = pathToUtf8(scTargetPath.stem());
+                scOpts.gameMode        = "Creative";
+                scOpts.yOffset         = 0;
+                scOpts.packAsScWorld   = targetIsZip;
+
+                const bool scOk = exportCurrentWorldToSc(scTargetPath, scOpts, usePatch);
+                bool scVerified = scOk;
+                if (scOk) {
+                    SurvivalcraftCodec verifyCodec;
+                    WorldMetadata      verifyMeta{};
+                    const bool openOk = verifyCodec.open(scTargetPath, m_blockRegistry, verifyMeta, false);
+                    ChunkVoxelData verifyChunk{};
+                    const ChunkCoord placeCoord = worldToChunkCoord(smokePlacePos);
+                    const glm::ivec3 placeLocal = worldToLocalCoord(smokePlacePos);
+                    const bool readOk = openOk && verifyCodec.readChunk32(placeCoord, verifyChunk);
+                    const BlockId readBack = readOk ? verifyChunk.get(placeLocal.x, placeLocal.y, placeLocal.z) : Block::Air;
+                    verifyCodec.close();
+
+                    scVerified = openOk && readOk && (readBack == Block::Glowstone);
+                    log::info("SC export round-trip verify (%s, zip=%s): WorldName='%s', markerAt(%d,%d,%d)=%s => %s",
+                              usePatch ? "PATCH" : "STANDALONE",
+                              targetIsZip ? "YES" : "NO",
+                              verifyMeta.worldName.c_str(),
+                              smokePlacePos.x, smokePlacePos.y, smokePlacePos.z,
+                              m_blockRegistry.get(readBack).namespacedId.c_str(),
+                              scVerified ? "PASS" : "FAIL");
+                }
+                smokeExportedOk = smokeExportedOk && scVerified;
+            }
+
             const auto& ws = m_world.stats();
             const auto& rs = m_renderer.stats();
             const auto  ps = m_persistence.stats();
@@ -738,8 +954,8 @@ int Application::run() {
                    smokeBreakPos.x, smokeBreakPos.y, smokeBreakPos.z);
         return 3;
     }
-    if (m_config.smokeTestFrames > 0 && !m_config.smokeExportMcDir.empty() && !smokeExportedOk) {
-        log::error("Smoke test failed: M9 MC 1.20.1 export round-trip verification failed!");
+    if (m_config.smokeTestFrames > 0 && hasSmokeExportTarget && !smokeExportedOk) {
+        log::error("Smoke test failed: external export round-trip verification failed!");
         return 4;
     }
     return 0;

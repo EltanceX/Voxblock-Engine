@@ -23,17 +23,22 @@ struct EngineConfig {
     uint32_t vramPoolMB     = 0;
     int      renderDistance = 0; // 0 = use StreamingSettings default (10 Release / 6 Debug)
 
-    // World persistence & Minecraft 1.20.1 import settings (UTF-8 strings)
+    // World persistence & external game import/export settings (UTF-8 strings)
     std::string savesRootDir       = "saves";
     std::string worldName          = "default_world";
     std::string mcSavesRootDir     = R"(C:\VD\Software\PCL\.minecraft\versions\1.20.1-Fabric 0.19.5\saves)";
     std::string importMcSavePath;  // Optional: import MC save on startup and open it immediately
+    std::string scSavesRootDir     = R"(C:\VD\Projects\SurvivalcraftApi1951\Survivalcraft.Windows\bin\Debug\doc\Worlds)";
+    std::string importScSavePath;  // Optional: import SC dir or .scworld on startup and open it immediately
     bool        disablePersistence = false;
 
     // Optional smoke-test limit: exit cleanly after N rendered frames (0 = run until closed)
     uint32_t    smokeTestFrames   = 0;
     bool        smokeVerifyLoaded = false;
-    std::string smokeExportMcDir; // Optional M9 automated export + round-trip verification target dir
+    std::string smokeExportMcDir;   // Optional M9 automated MC export + round-trip verification target dir
+    std::string smokeExportScPath;  // Optional SC Standalone export target (dir or .scworld)
+    std::string smokePatchScPath;   // Optional SC Patch export target (dir or .scworld)
+    bool        exportScAsZip     = false; // Force .scworld ZIP packaging for CLI SC export
 };
 
 } // namespace voxel

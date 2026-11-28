@@ -1,6 +1,7 @@
 #include "io/codec_registry.h"
 #include "io/mc_anvil_codec.h"
 #include "io/native_region_codec.h"
+#include "io/sc_world_codec.h"
 
 namespace voxel {
 
@@ -59,7 +60,10 @@ void registerBuiltinWorldCodecs(WorldCodecRegistry& registry) {
     registry.registerCodec([]() {
         return std::make_unique<MinecraftAnvilCodec>();
     });
-    // v3 will register Luanti, MagicaVoxel (.vox), Litematica (.litematic), etc. here.
+    registry.registerCodec([]() {
+        return std::make_unique<SurvivalcraftCodec>();
+    });
+    // Future v3 codecs: Luanti, MagicaVoxel (.vox), Litematica (.litematic), etc.
 }
 
 } // namespace voxel

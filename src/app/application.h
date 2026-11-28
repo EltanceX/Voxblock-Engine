@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "io/codec_registry.h"
 #include "io/mc_anvil_codec.h"
+#include "io/sc_world_codec.h"
 #include "io/world_persistence.h"
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
@@ -50,6 +51,12 @@ private:
     bool          exportCurrentWorldToMc(const std::filesystem::path& dstMcSaveDir,
                                          const std::string&           exportLevelName,
                                          bool                         patchMode);
+    void          refreshSurvivalcraftSavesList();
+    bool          importAndOpenSurvivalcraftSave(const std::filesystem::path& scPath);
+    bool          openSurvivalcraftSaveReadOnly(const std::filesystem::path& scPath);
+    bool          exportCurrentWorldToSc(const std::filesystem::path& dstScPath,
+                                         const ScExportOptions&       options,
+                                         bool                         patchMode);
 
     EngineConfig                m_config;
     Window                      m_window;
@@ -69,15 +76,25 @@ private:
     WorldMetadata               m_activeWorldMeta;
     std::filesystem::path        m_savesRootDir;
     std::vector<SavedWorldEntry> m_savedWorlds;
-    std::filesystem::path        m_mcSavesRootDir;
+    std::filesystem::path          m_mcSavesRootDir;
     std::vector<MinecraftSaveInfo> m_mcSaves;
-    bool                         m_hasImportReport = false;
-    std::string                  m_lastImportWorldName;
-    ImportExportStats            m_lastImportStats{};
-    bool                         m_hasExportReport = false;
-    bool                         m_lastExportWasPatch = false;
-    std::string                  m_lastExportPathUtf8;
-    ImportExportStats            m_lastExportStats{};
+    bool                           m_hasMcImportReport = false;
+    std::string                    m_lastMcImportWorldName;
+    ImportExportStats              m_lastMcImportStats{};
+    bool                           m_hasMcExportReport  = false;
+    bool                           m_lastMcExportWasPatch = false;
+    std::string                    m_lastMcExportPathUtf8;
+    ImportExportStats              m_lastMcExportStats{};
+
+    std::filesystem::path              m_scSavesRootDir;
+    std::vector<SurvivalcraftSaveInfo> m_scSaves;
+    bool                               m_hasScImportReport = false;
+    std::string                        m_lastScImportWorldName;
+    ImportExportStats                  m_lastScImportStats{};
+    bool                               m_hasScExportReport    = false;
+    bool                               m_lastScExportWasPatch = false;
+    std::string                        m_lastScExportPathUtf8;
+    ImportExportStats                  m_lastScExportStats{};
     World                        m_world;
 
     float             m_autoSaveAccumSec   = 0.0f;

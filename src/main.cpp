@@ -94,6 +94,16 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
             cfg.mcSavesRootDir = args[++i];
         } else if (arg == "--import-mc" && i + 1 < args.size()) {
             cfg.importMcSavePath = args[++i];
+        } else if (arg == "--sc-saves-dir" && i + 1 < args.size()) {
+            cfg.scSavesRootDir = args[++i];
+        } else if (arg == "--import-sc" && i + 1 < args.size()) {
+            cfg.importScSavePath = args[++i];
+        } else if ((arg == "--export-sc" || arg == "--smoke-export-sc") && i + 1 < args.size()) {
+            cfg.smokeExportScPath = args[++i];
+        } else if ((arg == "--patch-sc" || arg == "--smoke-patch-sc") && i + 1 < args.size()) {
+            cfg.smokePatchScPath = args[++i];
+        } else if (arg == "--scworld") {
+            cfg.exportScAsZip = true;
         } else if (arg == "--no-save") {
             cfg.disablePersistence = true;
         } else if (arg == "--smoke-verify-loaded") {
