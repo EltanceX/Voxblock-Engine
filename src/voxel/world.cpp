@@ -809,4 +809,18 @@ glm::vec3 World::recommendedSpawnPosition() const {
     return { 16.0f, spawnY, 16.0f };
 }
 
+bool World::isPositionChunkLoaded(const glm::ivec3& worldPos) const noexcept {
+    if (m_demoMode) {
+        return true;
+    }
+    if (!m_generator) {
+        return false;
+    }
+    const auto& params = m_generator->params();
+    ChunkCoord coord = worldToChunkCoord(worldPos);
+    coord.y = std::clamp(coord.y, params.minChunkY, params.maxChunkY);
+    auto it = m_slots.find(coord);
+    return (it != m_slots.end() && it->second.voxels != nullptr);
+}
+
 } // namespace voxel

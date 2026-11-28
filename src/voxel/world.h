@@ -114,6 +114,8 @@ public:
     // Main-thread world voxel queries & Copy-on-Write block edits (0-frame latency remesh)
     BlockId getBlock(const glm::ivec3& worldPos) const;
     bool    setBlock(const glm::ivec3& worldPos, BlockId newId);
+    // Returns true if the chunk covering worldPos (clamped to world Y bounds) has generated/loaded voxels.
+    bool    isPositionChunkLoaded(const glm::ivec3& worldPos) const noexcept;
 
     void update(const glm::vec3& cameraPos, const StreamingSettings& settings);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/item_registry.h"
+#include "core/types.h"
 
 #include <cstdint>
 #include <optional>
@@ -17,11 +18,18 @@ struct HudUiContext {
     const BlockRegistry* blockRegistry      = nullptr;
     uint64_t             iconAtlasTextureId = 0;
     bool                 cursorLocked       = false;
+    EngineMode           mode               = EngineMode::Play;
+    bool                 playerFlying       = false;
+    bool                 playerOnGround     = false;
+    bool                 playerInWater      = false;
+    bool                 playerWaitingChunk = false;
 };
 
 struct HudUiActions {
-    bool requestCursorLockChange = false;
-    bool targetCursorLocked      = false;
+    bool       requestCursorLockChange = false;
+    bool       targetCursorLocked      = false;
+    bool       requestModeChange       = false;
+    EngineMode targetMode              = EngineMode::Play;
 };
 
 // In-game HUD & Creative Inventory UI (built on Dear ImGui):
@@ -47,6 +55,7 @@ public:
     HudUiActions buildWidgets(InteractionState& interaction, const HudUiContext& ctx);
 
 private:
+    void drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const;
     void drawCrosshair(const HudUiContext& ctx) const;
     void drawHotbar(InteractionState& interaction, const HudUiContext& ctx);
     void drawCreativeInventory(InteractionState& interaction, const HudUiContext& ctx, HudUiActions& actions);

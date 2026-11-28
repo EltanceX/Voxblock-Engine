@@ -105,7 +105,7 @@ void Camera::setCursorLocked(GLFWwindow* window, bool locked) {
     glfwSetInputMode(window, GLFW_CURSOR, locked ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
 }
 
-void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiCapturesKeyboard) {
+void Camera::updateLookOnly(GLFWwindow* window, bool uiCapturesMouse) {
     if (!window) return;
 
     const bool rmbDown = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
@@ -119,6 +119,8 @@ void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiC
             m_rmbDragging   = false;
             m_hasLastCursor = false;
         }
+    } else {
+        m_rmbDragging = false;
     }
 
     const bool lookActive = m_cursorLocked || m_rmbDragging;
@@ -141,6 +143,12 @@ void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiC
             m_pitchDeg  = std::clamp(m_pitchDeg, -89.0f, 89.0f);
         }
     }
+}
+
+void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiCapturesKeyboard) {
+    if (!window) return;
+
+    updateLookOnly(window, uiCapturesMouse);
 
     const bool moveAllowed = m_cursorLocked || m_rmbDragging || !uiCapturesKeyboard;
     if (!moveAllowed) {
@@ -155,7 +163,7 @@ void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiC
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) delta -= fwd;
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) delta += rgt;
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) delta -= rgt;
-    if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) {
+    if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
         delta.y += 1.0f;
     }
     if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS) {

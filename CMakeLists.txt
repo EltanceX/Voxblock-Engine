@@ -73,6 +73,7 @@ add_executable(voxel_engine
     src/assets/texture_pack.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
+    src/voxel/player_controller.cpp
     src/voxel/raycast.cpp
     src/voxel/terrain_gen.cpp
     src/voxel/world.cpp

@@ -27,6 +27,8 @@ public:
     void lookAt(const glm::vec3& target);
 
     void update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiCapturesKeyboard);
+    void updateLookOnly(GLFWwindow* window, bool uiCapturesMouse);
+    bool isRmbDragging() const noexcept { return m_rmbDragging; }
     void toggleCursorLock(GLFWwindow* window);
     void setCursorLocked(GLFWwindow* window, bool locked);
     bool isCursorLocked() const { return m_cursorLocked; }

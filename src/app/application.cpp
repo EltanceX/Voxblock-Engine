@@ -44,6 +44,33 @@ void Application::resetCameraToWorldSpawn() {
     } else {
         m_camera.lookAt({ spawn.x + 32.0f, spawn.y - 12.0f, spawn.z + 32.0f });
     }
+    syncPlayerFromCamera(m_world.isDemoMode());
+}
+
+void Application::syncPlayerFromCamera(bool startFlying) {
+    m_player.setEyePosition(m_camera.position());
+    m_player.resetMotion();
+    m_player.setFlying(startFlying);
+}
+
+void Application::setEngineMode(EngineMode nextMode) {
+    if (nextMode == m_mode) {
+        return;
+    }
+    m_mode = nextMode;
+    m_spacePressedThisFrame = false;
+    m_pendingBreakBlock     = false;
+    m_pendingPlaceBlock     = false;
+    m_pendingPickBlock      = false;
+
+    if (m_mode == EngineMode::Play) {
+        syncPlayerFromCamera(m_world.isDemoMode());
+    } else {
+        m_camera.setPosition(m_player.eyePosition());
+    }
+
+    log::info("Engine mode switched to: %s",
+              m_mode == EngineMode::Play ? "Play (Physics)" : "Edit (Free Camera)");
 }
 
 void Application::syncFogToRenderDistance() {
@@ -393,6 +420,7 @@ bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
     if (meta.hasPlayerTransform) {
         m_camera.setPosition(meta.playerPos);
         m_camera.setYawPitch(meta.playerYawDeg, meta.playerPitchDeg);
+        syncPlayerFromCamera(false);
     } else {
         resetCameraToWorldSpawn();
         m_activeWorldMeta.spawnPos = m_camera.position();
@@ -438,7 +466,7 @@ void Application::processPendingBlockActions() {
     m_pendingPlaceBlock = false;
     m_pendingPickBlock  = false;
 
-    if (!m_interaction.currentHit.hit) {
+    if (m_mode != EngineMode::Play || !m_interaction.currentHit.hit) {
         return;
     }
 
@@ -449,15 +477,10 @@ void Application::processPendingBlockActions() {
         const BlockId    placeId  = m_interaction.activeBlock(m_itemRegistry);
         if (placeId == Block::Air) return;
 
-        // Prevent placing a solid block directly overlapping the camera position
-        const glm::vec3 cam = m_camera.position();
-        constexpr float pad = 0.32f;
-        const bool overlapsCam =
-            (cam.x + pad > static_cast<float>(placePos.x) && cam.x - pad < static_cast<float>(placePos.x + 1)) &&
-            (cam.y + pad > static_cast<float>(placePos.y) && cam.y - pad < static_cast<float>(placePos.y + 1)) &&
-            (cam.z + pad > static_cast<float>(placePos.z) && cam.z - pad < static_cast<float>(placePos.z + 1));
-
-        if (!overlapsCam || m_blockRegistry.get(placeId).shape == BlockShape::CrossQuad) {
+        // Prevent placing a solid block overlapping the full 0.6 x 1.8 player AABB
+        const bool isSolid        = m_blockRegistry.get(placeId).isSolid;
+        const bool overlapsPlayer = m_player.intersectsBlock(placePos);
+        if (!isSolid || !overlapsPlayer) {
             m_world.setBlock(placePos, placeId);
         }
     } else if (doPick) {
@@ -492,6 +515,10 @@ bool Application::init(const EngineConfig& config) {
         if (action == GLFW_PRESS) {
             if (key == GLFW_KEY_F1) {
                 m_debugUi.toggleVisible();
+            } else if (key == GLFW_KEY_F2) {
+                if (!m_debugUi.wantsTextInput()) {
+                    setEngineMode(m_mode == EngineMode::Play ? EngineMode::Edit : EngineMode::Play);
+                }
             } else if (key == GLFW_KEY_E) {
                 if (!m_debugUi.wantsTextInput()) {
                     if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
@@ -501,6 +528,11 @@ bool Application::init(const EngineConfig& config) {
             } else if (key == GLFW_KEY_TAB) {
                 if (!m_hudUi.isInventoryOpen()) {
                     m_camera.toggleCursorLock(m_window.handle());
+                }
+            } else if (key == GLFW_KEY_SPACE) {
+                if (m_mode == EngineMode::Play && !m_hudUi.isInventoryOpen() &&
+                    (m_camera.isCursorLocked() || m_camera.isRmbDragging() || !m_debugUi.wantsKeyboard())) {
+                    m_spacePressedThisFrame = true;
                 }
             } else if (key == GLFW_KEY_ESCAPE) {
                 if (m_hudUi.isInventoryOpen()) {
@@ -531,7 +563,7 @@ bool Application::init(const EngineConfig& config) {
 
     m_window.setMouseButtonCallback([this](int button, int action, int /*mods*/) {
         if (action != GLFW_PRESS) return;
-        if (m_hudUi.isInventoryOpen() || !m_camera.isCursorLocked()) return;
+        if (m_mode != EngineMode::Play || m_hudUi.isInventoryOpen() || !m_camera.isCursorLocked()) return;
 
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             m_pendingBreakBlock = true;
@@ -697,10 +729,48 @@ int Application::run() {
         m_debugUi.beginFrame();
         const bool uiCapturesMouse    = m_hudUi.isInventoryOpen() || m_debugUi.wantsMouse();
         const bool uiCapturesKeyboard = m_hudUi.isInventoryOpen() || m_debugUi.wantsKeyboard();
-        m_camera.update(m_window.handle(), dt, uiCapturesMouse, uiCapturesKeyboard);
+
+        if (m_mode == EngineMode::Play) {
+            m_camera.updateLookOnly(m_window.handle(), uiCapturesMouse);
+
+            PlayerInput pInput{};
+            const bool moveAllowed = !m_hudUi.isInventoryOpen() &&
+                                     (m_camera.isCursorLocked() || m_camera.isRmbDragging() || !uiCapturesKeyboard);
+            if (moveAllowed) {
+                GLFWwindow* win = m_window.handle();
+                if (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS) pInput.forward += 1.0f;
+                if (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS) pInput.forward -= 1.0f;
+                if (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS) pInput.strafe  += 1.0f;
+                if (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS) pInput.strafe  -= 1.0f;
+                pInput.jump                 = (glfwGetKey(win, GLFW_KEY_SPACE) == GLFW_PRESS);
+                pInput.sneak                = (glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS);
+                pInput.sprint               = (glfwGetKey(win, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS);
+                pInput.jumpPressedThisFrame = m_spacePressedThisFrame;
+            }
+            m_spacePressedThisFrame = false;
+
+            if (m_config.smokeTestFrames > 0) {
+                m_player.setFlying(true);
+            }
+
+            m_player.update(
+                dt,
+                m_camera.yawDeg(),
+                pInput,
+                m_blockRegistry,
+                [this](const glm::ivec3& p) { return m_world.getBlock(p); },
+                [this](const glm::ivec3& p) { return m_world.isPositionChunkLoaded(p); });
+            m_camera.setPosition(m_player.eyePosition());
+        } else {
+            m_spacePressedThisFrame = false;
+            m_camera.update(m_window.handle(), dt, uiCapturesMouse, uiCapturesKeyboard);
+            m_player.setEyePosition(m_camera.position());
+        }
 
         if (m_config.smokeTestFrames > 0 && !m_config.smokeVerifyLoaded) {
-            m_camera.setPosition(m_camera.position() + glm::vec3(0.4f, 0.0f, 0.3f));
+            const glm::vec3 nextEye = m_camera.position() + glm::vec3(0.4f, 0.0f, 0.3f);
+            m_camera.setPosition(nextEye);
+            m_player.setEyePosition(nextEye);
         }
 
         // Advance multithreaded streaming & budgeted uploads
@@ -796,15 +866,23 @@ int Application::run() {
         uiCtx.canPatchScExport      = canPatchSc;
 
         uiCtx.editedChunksCount     = static_cast<uint32_t>(m_world.editedChunks().size());
+        uiCtx.engineMode            = m_mode;
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
-            m_renderer, m_camera, m_sky, m_renderSettings,
+            m_renderer, m_camera, m_player, m_sky, m_renderSettings,
             m_terrainParams, m_streamingSettings, m_saveSettings, m_interaction, uiCtx);
 
         if (actions.openCreativeInventory && !m_hudUi.isInventoryOpen()) {
             if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
                 m_camera.setCursorLocked(m_window.handle(), *targetLock);
             }
+        }
+        if (actions.requestModeChange) {
+            setEngineMode(actions.targetMode);
+        }
+        if (actions.teleportRequested) {
+            m_camera.setPosition(actions.teleportPos);
+            syncPlayerFromCamera(m_player.isFlying());
         }
 
         HudUiContext hudCtx{};
@@ -813,10 +891,18 @@ int Application::run() {
         hudCtx.blockRegistry      = &m_blockRegistry;
         hudCtx.iconAtlasTextureId = m_debugUi.iconAtlasTextureId();
         hudCtx.cursorLocked       = m_camera.isCursorLocked();
+        hudCtx.mode               = m_mode;
+        hudCtx.playerFlying       = m_player.isFlying();
+        hudCtx.playerOnGround     = m_player.isOnGround();
+        hudCtx.playerInWater      = m_player.isInWater();
+        hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
 
         const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
         if (hudActions.requestCursorLockChange) {
             m_camera.setCursorLocked(m_window.handle(), hudActions.targetCursorLocked);
+        }
+        if (hudActions.requestModeChange) {
+            setEngineMode(hudActions.targetMode);
         }
 
         if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
@@ -882,7 +968,7 @@ int Application::run() {
         }
 
         SelectionBox selectionBox{};
-        if (m_interaction.currentHit.hit) {
+        if (m_mode == EngineMode::Play && m_interaction.currentHit.hit) {
             constexpr float eps = 0.004f;
             selectionBox.visible = true;
             selectionBox.minP    = glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps);

@@ -21,6 +21,7 @@ namespace voxel {
 
 class Renderer;
 class Camera;
+class PlayerController;
 class World;
 class WorldCodecRegistry;
 struct SkySettings;
@@ -102,6 +103,7 @@ struct DebugUiContext {
     bool                                      canPatchScExport    = false;
 
     uint32_t                                  editedChunksCount   = 0;
+    EngineMode                                engineMode          = EngineMode::Play;
 };
 
 struct DebugUiActions {
@@ -110,6 +112,10 @@ struct DebugUiActions {
     bool                  loadDemoChunk         = false;
     bool                  resetCameraSpawn      = false;
     bool                  openCreativeInventory = false;
+    bool                  requestModeChange     = false;
+    EngineMode            targetMode            = EngineMode::Play;
+    bool                  teleportRequested     = false;
+    glm::vec3             teleportPos{};
     bool                  saveWorldNow          = false;
     bool                  refreshSavesList   = false;
     bool                  createNewWorld     = false;
@@ -164,6 +170,7 @@ public:
     void beginFrame();
     DebugUiActions buildWidgets(Renderer&             renderer,
                                 Camera&               camera,
+                                PlayerController&     player,
                                 SkySettings&          sky,
                                 RenderSettings&       renderSettings,
                                 TerrainParams&        terrainParams,

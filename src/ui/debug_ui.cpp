@@ -3,6 +3,7 @@
 #include "assets/block_registry.h"
 #include "core/log.h"
 #include "render/renderer.h"
+#include "voxel/player_controller.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
 
@@ -215,6 +216,7 @@ void DebugUi::beginFrame() {
 
 DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                      Camera&               camera,
+                                     PlayerController&     player,
                                      SkySettings&          sky,
                                      RenderSettings&       renderSettings,
                                      TerrainParams&        terrainParams,
@@ -683,12 +685,44 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             }
         }
 
-        if (ImGui::CollapsingHeader("Camera & Controls")) {
+        if (ImGui::CollapsingHeader("Camera, Mode & Play Physics (E2)")) {
+            int modeIdx = (uiCtx.engineMode == EngineMode::Edit) ? 1 : 0;
+            if (ImGui::RadioButton("Play Mode (Physics)", &modeIdx, 0)) {
+                actions.requestModeChange = true;
+                actions.targetMode        = EngineMode::Play;
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Edit Mode (Free Cam)", &modeIdx, 1)) {
+                actions.requestModeChange = true;
+                actions.targetMode        = EngineMode::Edit;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("[F2]");
+
             const glm::vec3 pos = camera.position();
             const int cx = floorDiv(static_cast<int>(std::floor(pos.x)), CHUNK_SIZE);
             const int cy = floorDiv(static_cast<int>(std::floor(pos.y)), CHUNK_SIZE);
             const int cz = floorDiv(static_cast<int>(std::floor(pos.z)), CHUNK_SIZE);
-            ImGui::Text("Pos: (%.1f, %.1f, %.1f) | Chunk: (%d, %d, %d)", pos.x, pos.y, pos.z, cx, cy, cz);
+            ImGui::Text("Eye: (%.1f, %.1f, %.1f) | Chunk: (%d, %d, %d)", pos.x, pos.y, pos.z, cx, cy, cz);
+
+            if (uiCtx.engineMode == EngineMode::Play) {
+                const glm::vec3 feet = player.feetPosition();
+                const glm::vec3 vel  = player.velocity();
+                ImGui::Text("Feet: (%.2f, %.2f, %.2f) | Vel: (%.1f, %.1f, %.1f)",
+                            feet.x, feet.y, feet.z, vel.x, vel.y, vel.z);
+                ImGui::Text("State: %s | Ground:%d | Water:%d | WaitChunk:%d",
+                            player.isFlying() ? "FLYING" : "GRAVITY",
+                            player.isOnGround() ? 1 : 0,
+                            player.isInWater() ? 1 : 0,
+                            player.isWaitingForChunk() ? 1 : 0);
+
+                bool flying = player.isFlying();
+                if (ImGui::Checkbox("Creative Flying (2x Space)", &flying)) {
+                    player.setFlying(flying);
+                }
+                ImGui::SameLine();
+                ImGui::Checkbox("Exit Flight on Land", &player.config().exitFlightOnLanding);
+            }
 
             if (uiCtx.world && !uiCtx.world->isDemoMode()) {
                 const ColumnSample col = uiCtx.world->generator().sampleColumn(
@@ -701,17 +735,19 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                         camera.yawDeg(), camera.pitchDeg(),
                         camera.isCursorLocked() ? "ON [Tab]" : "OFF [RMB/Tab]");
             ImGui::SliderFloat("FOV", &camera.fovDeg(), 45.0f, 110.0f);
-            ImGui::SliderFloat("Fly Speed", &camera.moveSpeed(), 8.0f, 150.0f);
+            ImGui::SliderFloat("Edit Fly Speed", &camera.moveSpeed(), 8.0f, 150.0f);
 
             ImGui::InputFloat3("Teleport XYZ", m_teleportPos, "%.0f");
             if (ImGui::Button("Teleport")) {
-                camera.setPosition({ m_teleportPos[0], m_teleportPos[1], m_teleportPos[2] });
+                actions.teleportRequested = true;
+                actions.teleportPos       = { m_teleportPos[0], m_teleportPos[1], m_teleportPos[2] };
             }
             ImGui::SameLine();
             if (ImGui::Button("Reset Spawn View")) {
                 actions.resetCameraSpawn = true;
             }
-            ImGui::TextDisabled("WASD: Move | Space/Shift: Up/Down | Ctrl: Boost");
+            ImGui::TextDisabled("Play: WASD + Space(Jump/2xFly) + Shift(Sneak/Down) + Ctrl(Sprint)");
+            ImGui::TextDisabled("Edit: WASD + Space/Shift(Up/Down) + Ctrl(Boost) + RMB Look");
         }
 
         if (ImGui::CollapsingHeader("Terrain Params")) {

@@ -10,6 +10,11 @@ namespace voxel {
 
 using BlockId = uint16_t;
 
+enum class EngineMode : uint8_t {
+    Play = 0, // Minecraft Creative-style gameplay: AABB collision, gravity, jump, water buoyancy, double-Space flight
+    Edit = 1  // Unreal Landscape-style terrain editor: free noclip camera & voxel terrain brushes
+};
+
 constexpr int CHUNK_SIZE   = 32;
 constexpr int CHUNK_AREA   = CHUNK_SIZE * CHUNK_SIZE;
 constexpr int CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;

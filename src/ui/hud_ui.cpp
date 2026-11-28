@@ -126,9 +126,13 @@ HudUiActions HudUi::buildWidgets(InteractionState& interaction, const HudUiConte
     HudUiActions actions{};
     m_hoveredInventoryItem = Item::None;
 
+    if (interaction.showHud || m_inventoryOpen) {
+        drawModeBar(ctx, actions);
+    }
+
     if (m_inventoryOpen) {
         drawCreativeInventory(interaction, ctx, actions);
-    } else if (interaction.showHud) {
+    } else if (interaction.showHud && ctx.mode == EngineMode::Play) {
         drawCrosshair(ctx);
     }
 
@@ -137,6 +141,100 @@ HudUiActions HudUi::buildWidgets(InteractionState& interaction, const HudUiConte
     }
 
     return actions;
+}
+
+void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp) return;
+
+    const bool interactive = (!ctx.cursorLocked || m_inventoryOpen);
+
+    const char* statusText = "FREE CAM";
+    ImVec4 statusCol(0.98f, 0.78f, 0.36f, 1.0f);
+    if (ctx.mode == EngineMode::Play) {
+        if (ctx.playerWaitingChunk) {
+            statusText = "LOADING";
+            statusCol  = ImVec4(0.95f, 0.72f, 0.30f, 1.0f);
+        } else if (ctx.playerFlying) {
+            statusText = "FLYING";
+            statusCol  = ImVec4(0.45f, 0.88f, 1.00f, 1.0f);
+        } else if (ctx.playerInWater) {
+            statusText = "SWIMMING";
+            statusCol  = ImVec4(0.35f, 0.75f, 1.00f, 1.0f);
+        } else if (ctx.playerOnGround) {
+            statusText = "WALK";
+            statusCol  = ImVec4(0.42f, 0.94f, 0.56f, 1.0f);
+        } else {
+            statusText = "AIR";
+            statusCol  = ImVec4(0.82f, 0.88f, 0.96f, 1.0f);
+        }
+    }
+
+    constexpr float barH = 34.0f;
+    const float barY     = vp->WorkPos.y + 10.0f;
+    const float centerX  = vp->WorkPos.x + vp->WorkSize.x * 0.5f;
+
+    ImGui::SetNextWindowPos(ImVec2(centerX, barY), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
+                             ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoScrollWithMouse |
+                             ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_AlwaysAutoResize;
+    if (!interactive) {
+        flags |= ImGuiWindowFlags_NoInputs;
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, barH));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.11f, 0.82f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.32f, 0.42f, 0.56f, 0.72f));
+
+    if (ImGui::Begin("##VoxelModeBar", nullptr, flags)) {
+        const bool isPlay = (ctx.mode == EngineMode::Play);
+        const bool isEdit = (ctx.mode == EngineMode::Edit);
+
+        // Play mode pill button
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              isPlay ? ImVec4(0.16f, 0.50f, 0.36f, 0.95f) : ImVec4(0.14f, 0.17f, 0.22f, 0.75f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              isPlay ? ImVec4(0.20f, 0.58f, 0.42f, 1.00f) : ImVec4(0.22f, 0.27f, 0.34f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.44f, 0.32f, 1.00f));
+        if (ImGui::Button("  Play  ") && !isPlay) {
+            actions.requestModeChange = true;
+            actions.targetMode        = EngineMode::Play;
+        }
+        ImGui::PopStyleColor(3);
+
+        ImGui::SameLine(0.0f, 6.0f);
+
+        // Edit mode pill button
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              isEdit ? ImVec4(0.70f, 0.44f, 0.12f, 0.95f) : ImVec4(0.14f, 0.17f, 0.22f, 0.75f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              isEdit ? ImVec4(0.80f, 0.52f, 0.16f, 1.00f) : ImVec4(0.22f, 0.27f, 0.34f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.62f, 0.38f, 0.10f, 1.00f));
+        if (ImGui::Button("  Edit  ") && !isEdit) {
+            actions.requestModeChange = true;
+            actions.targetMode        = EngineMode::Edit;
+        }
+        ImGui::PopStyleColor(3);
+
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextDisabled("[F2]");
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::TextColored(statusCol, "%s", statusText);
+    }
+    ImGui::End();
+
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(4);
 }
 
 void HudUi::drawCrosshair(const HudUiContext& ctx) const {
@@ -186,29 +284,36 @@ void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
     // Caption pill directly above the Hotbar
     if (ctx.itemRegistry) {
         const ItemDef& activeDef = ctx.itemRegistry->get(interaction.activeItem());
-        char caption[192];
+        char caption[224];
         if (m_inventoryOpen) {
             std::snprintf(caption, sizeof(caption),
                           "[%s] (%s)  |  Drag items onto Hotbar or Right-Click slot to clear",
                           activeDef.name.c_str(),
                           itemKindLabel(activeDef, ctx.blockRegistry));
+        } else if (ctx.mode == EngineMode::Edit) {
+            std::snprintf(caption, sizeof(caption),
+                          "[Edit: %s]  Free Camera (WASD/Space/Shift + RMB Look) | F2: Play | E: Inventory",
+                          activeDef.name.c_str());
         } else if (ctx.cursorLocked) {
+            const char* flyHint = ctx.playerFlying ? "2xSpace: Land | Space/Shift: Up/Down" : "2xSpace: Fly";
             if (activeDef.kind == ItemKind::Block) {
                 std::snprintf(caption, sizeof(caption),
-                              "[%s]  LMB: Break | RMB: Place | MMB: Pick | E: Inventory | 1-9/Wheel | Tab: Cursor",
-                              activeDef.name.c_str());
+                              "[%s]  LMB: Break | RMB: Place | MMB: Pick | %s | E: Inv | F2: Edit",
+                              activeDef.name.c_str(), flyHint);
             } else if (activeDef.kind != ItemKind::None) {
                 std::snprintf(caption, sizeof(caption),
-                              "[%s] (%s)  |  LMB: Break | E: Inventory | 1-9/Wheel | Tab: Cursor",
+                              "[%s] (%s)  |  LMB: Break | %s | E: Inv | F2: Edit",
                               activeDef.name.c_str(),
-                              itemKindLabel(activeDef, ctx.blockRegistry));
+                              itemKindLabel(activeDef, ctx.blockRegistry),
+                              flyHint);
             } else {
                 std::snprintf(caption, sizeof(caption),
-                              "[Empty Hand]  LMB: Break | MMB: Pick Block | E: Inventory | Tab: Cursor");
+                              "[Empty Hand]  LMB: Break | MMB: Pick | %s | E: Inv | F2: Edit",
+                              flyHint);
             }
         } else {
             std::snprintf(caption, sizeof(caption),
-                          "[%s]  E: Inventory | Click/Drag Hotbar | Tab: Lock Cursor",
+                          "[%s]  Tab: Lock Cursor | 2xSpace: Fly | E: Inventory | F2: Edit Mode",
                           activeDef.name.c_str());
         }
 

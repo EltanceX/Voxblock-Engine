@@ -13,6 +13,7 @@
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
 #include "ui/hud_ui.h"
+#include "voxel/player_controller.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
 
@@ -36,6 +37,8 @@ public:
 
 private:
     void resetCameraToWorldSpawn();
+    void syncPlayerFromCamera(bool startFlying = false);
+    void setEngineMode(EngineMode nextMode);
     void syncFogToRenderDistance();
     void processPendingBlockActions();
 
@@ -63,6 +66,8 @@ private:
     EngineConfig                m_config;
     Window                      m_window;
     Camera                      m_camera;
+    PlayerController            m_player;
+    EngineMode                  m_mode = EngineMode::Play;
     Renderer                    m_renderer;
     DebugUi                     m_debugUi;
     HudUi                       m_hudUi;
@@ -101,11 +106,12 @@ private:
     ImportExportStats                  m_lastScExportStats{};
     World                        m_world;
 
-    float             m_autoSaveAccumSec   = 0.0f;
-    bool              m_pendingBreakBlock  = false;
-    bool              m_pendingPlaceBlock  = false;
-    bool              m_pendingPickBlock   = false;
-    int               m_lastRenderDistance = -1;
+    float             m_autoSaveAccumSec      = 0.0f;
+    bool              m_pendingBreakBlock     = false;
+    bool              m_pendingPlaceBlock     = false;
+    bool              m_pendingPickBlock      = false;
+    bool              m_spacePressedThisFrame = false;
+    int               m_lastRenderDistance    = -1;
     bool              m_resourcePackLoaded = false;
     bool              m_initialized        = false;
 };
