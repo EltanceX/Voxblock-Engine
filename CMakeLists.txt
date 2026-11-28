@@ -85,6 +85,7 @@ add_executable(voxel_engine
     src/render/texture_array.cpp
     src/render/renderer.cpp
     src/ui/debug_ui.cpp
+    src/ui/hud_ui.cpp
 )
 
 add_dependencies(voxel_engine compile_shaders)

@@ -446,7 +446,7 @@ void Application::processPendingBlockActions() {
         m_world.setBlock(m_interaction.currentHit.blockPos, Block::Air);
     } else if (doPlace) {
         const glm::ivec3 placePos = m_interaction.currentHit.blockPos + m_interaction.currentHit.faceNormal;
-        const BlockId    placeId  = m_interaction.activeBlock();
+        const BlockId    placeId  = m_interaction.activeBlock(m_itemRegistry);
         if (placeId == Block::Air) return;
 
         // Prevent placing a solid block directly overlapping the camera position
@@ -462,8 +462,21 @@ void Application::processPendingBlockActions() {
         }
     } else if (doPick) {
         const BlockId hitId = m_interaction.currentHit.blockId;
-        if (hitId != Block::Air) {
-            m_interaction.hotbar[static_cast<size_t>(m_interaction.activeSlot)] = hitId;
+        const ItemId  pickedItem = m_itemRegistry.itemForBlock(hitId);
+        if (pickedItem != Item::None) {
+            // Minecraft-style pick: if already on hotbar, jump to that slot; else put in active slot
+            int existingSlot = -1;
+            for (size_t i = 0; i < InteractionState::HOTBAR_SIZE; ++i) {
+                if (m_interaction.hotbar[i] == pickedItem) {
+                    existingSlot = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (existingSlot >= 0) {
+                m_interaction.activeSlot = existingSlot;
+            } else {
+                m_interaction.hotbar[static_cast<size_t>(m_interaction.activeSlot)] = pickedItem;
+            }
         }
     }
 }
@@ -479,17 +492,38 @@ bool Application::init(const EngineConfig& config) {
         if (action == GLFW_PRESS) {
             if (key == GLFW_KEY_F1) {
                 m_debugUi.toggleVisible();
+            } else if (key == GLFW_KEY_E) {
+                if (!m_debugUi.wantsTextInput()) {
+                    if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
+                        m_camera.setCursorLocked(m_window.handle(), *targetLock);
+                    }
+                }
             } else if (key == GLFW_KEY_TAB) {
-                m_camera.toggleCursorLock(m_window.handle());
+                if (!m_hudUi.isInventoryOpen()) {
+                    m_camera.toggleCursorLock(m_window.handle());
+                }
             } else if (key == GLFW_KEY_ESCAPE) {
-                if (m_camera.isCursorLocked()) {
+                if (m_hudUi.isInventoryOpen()) {
+                    if (auto targetLock = m_hudUi.closeInventory()) {
+                        m_camera.setCursorLocked(m_window.handle(), *targetLock);
+                    }
+                } else if (m_camera.isCursorLocked()) {
                     m_camera.setCursorLocked(m_window.handle(), false);
                 } else {
                     m_window.requestClose();
                 }
             } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
-                if (m_camera.isCursorLocked() || !m_debugUi.wantsKeyboard()) {
-                    m_interaction.activeSlot = key - GLFW_KEY_1;
+                const int slot = key - GLFW_KEY_1;
+                if (m_hudUi.isInventoryOpen()) {
+                    if (!m_debugUi.wantsTextInput()) {
+                        const ItemId hovered = m_hudUi.hoveredInventoryItem();
+                        if (hovered != Item::None) {
+                            m_interaction.hotbar[static_cast<size_t>(slot)] = hovered;
+                        }
+                        m_interaction.activeSlot = slot;
+                    }
+                } else if (m_camera.isCursorLocked() || !m_debugUi.wantsTextInput()) {
+                    m_interaction.activeSlot = slot;
                 }
             }
         }
@@ -497,7 +531,7 @@ bool Application::init(const EngineConfig& config) {
 
     m_window.setMouseButtonCallback([this](int button, int action, int /*mods*/) {
         if (action != GLFW_PRESS) return;
-        if (!m_camera.isCursorLocked()) return;
+        if (m_hudUi.isInventoryOpen() || !m_camera.isCursorLocked()) return;
 
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             m_pendingBreakBlock = true;
@@ -509,6 +543,9 @@ bool Application::init(const EngineConfig& config) {
     });
 
     m_window.setScrollCallback([this](double /*xoffset*/, double yoffset) {
+        if (m_hudUi.isInventoryOpen()) {
+            return;
+        }
         if (!m_camera.isCursorLocked() && m_debugUi.wantsMouse()) {
             return;
         }
@@ -534,6 +571,7 @@ bool Application::init(const EngineConfig& config) {
     }
 
     m_itemRegistry.buildFromBlocksAndPack(m_blockRegistry, m_config.resourcePackPath);
+    m_interaction.initDefaultHotbar(m_itemRegistry);
     if (!m_renderer.uploadIconAtlas(m_blockRegistry, m_texturePack, m_itemRegistry)) {
         log::warn("IconAtlas upload failed; UI will continue without 3D/2D item icons");
     }
@@ -657,7 +695,9 @@ int Application::run() {
         }
 
         m_debugUi.beginFrame();
-        m_camera.update(m_window.handle(), dt, m_debugUi.wantsMouse(), m_debugUi.wantsKeyboard());
+        const bool uiCapturesMouse    = m_hudUi.isInventoryOpen() || m_debugUi.wantsMouse();
+        const bool uiCapturesKeyboard = m_hudUi.isInventoryOpen() || m_debugUi.wantsKeyboard();
+        m_camera.update(m_window.handle(), dt, uiCapturesMouse, uiCapturesKeyboard);
 
         if (m_config.smokeTestFrames > 0 && !m_config.smokeVerifyLoaded) {
             m_camera.setPosition(m_camera.position() + glm::vec3(0.4f, 0.0f, 0.3f));
@@ -760,6 +800,24 @@ int Application::run() {
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_sky, m_renderSettings,
             m_terrainParams, m_streamingSettings, m_saveSettings, m_interaction, uiCtx);
+
+        if (actions.openCreativeInventory && !m_hudUi.isInventoryOpen()) {
+            if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
+                m_camera.setCursorLocked(m_window.handle(), *targetLock);
+            }
+        }
+
+        HudUiContext hudCtx{};
+        hudCtx.camera             = &m_camera;
+        hudCtx.itemRegistry       = &m_itemRegistry;
+        hudCtx.blockRegistry      = &m_blockRegistry;
+        hudCtx.iconAtlasTextureId = m_debugUi.iconAtlasTextureId();
+        hudCtx.cursorLocked       = m_camera.isCursorLocked();
+
+        const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
+        if (hudActions.requestCursorLockChange) {
+            m_camera.setCursorLocked(m_window.handle(), hudActions.targetCursorLocked);
+        }
 
         if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
             syncFogToRenderDistance();

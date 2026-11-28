@@ -1,0 +1,599 @@
+#include "ui/hud_ui.h"
+#include "assets/block_registry.h"
+#include "render/icon_atlas.h"
+#include "ui/debug_ui.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace voxel {
+
+namespace {
+
+constexpr const char* kDragDropItemPayloadType = "VOXEL_ITEM_ID";
+
+struct DragItemPayload {
+    ItemId itemId           = Item::None;
+    int    sourceHotbarSlot = -1; // -1 = from Creative Inventory, 0..8 = from Hotbar slot
+};
+
+bool containsCaseInsensitive(const std::string& haystack, const char* needle) {
+    if (!needle || needle[0] == '\0') return true;
+    std::string h = haystack;
+    std::string n = needle;
+    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return h.find(n) != std::string::npos;
+}
+
+const char* itemKindLabel(const ItemDef& def, const BlockRegistry* blocks) {
+    switch (def.kind) {
+        case ItemKind::None:     return "Empty";
+        case ItemKind::Tool:     return "Tool (2D Icon)";
+        case ItemKind::Material: return "Material (2D Icon)";
+        case ItemKind::Block:
+            if (blocks && blocks->get(def.blockId).shape == BlockShape::CrossQuad) {
+                return "Block (2D Flora)";
+            }
+            return "Block (3D Model)";
+    }
+    return "Item";
+}
+
+const char* itemKindShortTag(const ItemDef& def, const BlockRegistry* blocks) {
+    switch (def.kind) {
+        case ItemKind::None:     return "";
+        case ItemKind::Tool:     return "TOOL";
+        case ItemKind::Material: return "ITEM";
+        case ItemKind::Block:
+            if (blocks && blocks->get(def.blockId).shape == BlockShape::CrossQuad) {
+                return "2D";
+            }
+            return "3D";
+    }
+    return "";
+}
+
+void drawItemTooltip(const ItemDef&       def,
+                     const BlockRegistry* blocks,
+                     ImTextureID          atlasTexId,
+                     bool                 showAssignHint) {
+    ImGui::BeginTooltip();
+    if (atlasTexId != 0 && def.kind != ItemKind::None) {
+        const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
+        ImGui::Image(atlasTexId, ImVec2(52.0f, 52.0f), ImVec2(uv.u0, uv.v0), ImVec2(uv.u1, uv.v1));
+        ImGui::SameLine(0.0f, 10.0f);
+    }
+    ImGui::BeginGroup();
+    ImGui::Text("%s", def.name.c_str());
+    ImGui::TextDisabled("%s", def.namespacedId.c_str());
+    ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "%s  |  %s",
+                       itemKindLabel(def, blocks),
+                       ItemRegistry::categoryName(def.category));
+    if (showAssignHint) {
+        ImGui::TextDisabled("LMB: Set Active Slot | 1-9: Quick Slot | Drag -> Hotbar");
+    }
+    ImGui::EndGroup();
+    ImGui::EndTooltip();
+}
+
+void drawDragPreview(const ItemDef& def, ImTextureID atlasTexId) {
+    if (atlasTexId != 0 && def.kind != ItemKind::None) {
+        const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
+        ImGui::Image(atlasTexId, ImVec2(44.0f, 44.0f), ImVec2(uv.u0, uv.v0), ImVec2(uv.u1, uv.v1));
+        ImGui::SameLine(0.0f, 6.0f);
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s", def.name.c_str());
+}
+
+} // namespace
+
+std::optional<bool> HudUi::toggleInventory(bool currentCursorLocked) {
+    if (m_inventoryOpen) {
+        return closeInventory();
+    }
+    m_inventoryOpen            = true;
+    m_restoreCursorLockOnClose = currentCursorLocked;
+    m_focusSearchOnOpen        = false;
+    m_hoveredInventoryItem     = Item::None;
+    if (currentCursorLocked) {
+        return false; // Unlock cursor so user can click/drag in inventory
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> HudUi::closeInventory() {
+    if (!m_inventoryOpen) {
+        return std::nullopt;
+    }
+    m_inventoryOpen        = false;
+    m_hoveredInventoryItem = Item::None;
+    const bool restoreLock = m_restoreCursorLockOnClose;
+    m_restoreCursorLockOnClose = false;
+    if (restoreLock) {
+        return true;
+    }
+    return std::nullopt;
+}
+
+HudUiActions HudUi::buildWidgets(InteractionState& interaction, const HudUiContext& ctx) {
+    HudUiActions actions{};
+    m_hoveredInventoryItem = Item::None;
+
+    if (m_inventoryOpen) {
+        drawCreativeInventory(interaction, ctx, actions);
+    } else if (interaction.showHud) {
+        drawCrosshair(ctx);
+    }
+
+    if (interaction.showHud || m_inventoryOpen) {
+        drawHotbar(interaction, ctx);
+    }
+
+    return actions;
+}
+
+void HudUi::drawCrosshair(const HudUiContext& ctx) const {
+    if (!ctx.cursorLocked) return;
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp) return;
+
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
+                        vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+
+    constexpr float arm = 9.0f;
+    constexpr float gap = 2.0f;
+    const ImU32 shadow  = IM_COL32(0, 0, 0, 195);
+    const ImU32 white   = IM_COL32(255, 255, 255, 238);
+
+    dl->AddLine(ImVec2(center.x - arm - 1.0f, center.y), ImVec2(center.x - gap + 1.0f, center.y), shadow, 3.0f);
+    dl->AddLine(ImVec2(center.x + gap - 1.0f, center.y), ImVec2(center.x + arm + 1.0f, center.y), shadow, 3.0f);
+    dl->AddLine(ImVec2(center.x, center.y - arm - 1.0f), ImVec2(center.x, center.y - gap + 1.0f), shadow, 3.0f);
+    dl->AddLine(ImVec2(center.x, center.y + gap - 1.0f), ImVec2(center.x, center.y + arm + 1.0f), shadow, 3.0f);
+
+    dl->AddLine(ImVec2(center.x - arm, center.y), ImVec2(center.x - gap, center.y), white, 1.8f);
+    dl->AddLine(ImVec2(center.x + gap, center.y), ImVec2(center.x + arm, center.y), white, 1.8f);
+    dl->AddLine(ImVec2(center.x, center.y - arm), ImVec2(center.x, center.y - gap), white, 1.8f);
+    dl->AddLine(ImVec2(center.x, center.y + gap), ImVec2(center.x, center.y + arm), white, 1.8f);
+}
+
+void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp) return;
+
+    const ImTextureID atlasTexId = static_cast<ImTextureID>(ctx.iconAtlasTextureId);
+    const bool interactive       = (!ctx.cursorLocked || m_inventoryOpen);
+
+    constexpr float slotSize = 58.0f;
+    constexpr float slotGap  = 5.0f;
+    constexpr float padX     = 8.0f;
+    constexpr float padY     = 7.0f;
+    const float barW = static_cast<float>(InteractionState::HOTBAR_SIZE) * slotSize +
+                       static_cast<float>(InteractionState::HOTBAR_SIZE - 1) * slotGap +
+                       padX * 2.0f;
+    const float barH = slotSize + padY * 2.0f;
+    const float barX = vp->WorkPos.x + (vp->WorkSize.x - barW) * 0.5f;
+    const float barY = vp->WorkPos.y + vp->WorkSize.y - barH - 12.0f;
+
+    // Caption pill directly above the Hotbar
+    if (ctx.itemRegistry) {
+        const ItemDef& activeDef = ctx.itemRegistry->get(interaction.activeItem());
+        char caption[192];
+        if (m_inventoryOpen) {
+            std::snprintf(caption, sizeof(caption),
+                          "[%s] (%s)  |  Drag items onto Hotbar or Right-Click slot to clear",
+                          activeDef.name.c_str(),
+                          itemKindLabel(activeDef, ctx.blockRegistry));
+        } else if (ctx.cursorLocked) {
+            if (activeDef.kind == ItemKind::Block) {
+                std::snprintf(caption, sizeof(caption),
+                              "[%s]  LMB: Break | RMB: Place | MMB: Pick | E: Inventory | 1-9/Wheel | Tab: Cursor",
+                              activeDef.name.c_str());
+            } else if (activeDef.kind != ItemKind::None) {
+                std::snprintf(caption, sizeof(caption),
+                              "[%s] (%s)  |  LMB: Break | E: Inventory | 1-9/Wheel | Tab: Cursor",
+                              activeDef.name.c_str(),
+                              itemKindLabel(activeDef, ctx.blockRegistry));
+            } else {
+                std::snprintf(caption, sizeof(caption),
+                              "[Empty Hand]  LMB: Break | MMB: Pick Block | E: Inventory | Tab: Cursor");
+            }
+        } else {
+            std::snprintf(caption, sizeof(caption),
+                          "[%s]  E: Inventory | Click/Drag Hotbar | Tab: Lock Cursor",
+                          activeDef.name.c_str());
+        }
+
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        const ImVec2 textSz = ImGui::CalcTextSize(caption);
+        const float tx = vp->WorkPos.x + (vp->WorkSize.x - textSz.x) * 0.5f;
+        const float ty = barY - textSz.y - 10.0f;
+        dl->AddRectFilled(ImVec2(tx - 10.0f, ty - 4.0f),
+                          ImVec2(tx + textSz.x + 10.0f, ty + textSz.y + 4.0f),
+                          IM_COL32(12, 16, 22, 185), 5.0f);
+        dl->AddRect(ImVec2(tx - 10.0f, ty - 4.0f),
+                    ImVec2(tx + textSz.x + 10.0f, ty + textSz.y + 4.0f),
+                    IM_COL32(82, 98, 122, 140), 5.0f, 0, 1.0f);
+        dl->AddText(ImVec2(tx, ty), IM_COL32(242, 246, 255, 245), caption);
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(barX, barY), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(barW, barH), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
+                             ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoScrollWithMouse |
+                             ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (!interactive) {
+        flags |= ImGuiWindowFlags_NoInputs;
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.2f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.11f, 0.84f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.32f, 0.40f, 0.52f, 0.72f));
+
+    if (ImGui::Begin("##VoxelHotbar", nullptr, flags)) {
+        ImDrawList* wdl = ImGui::GetWindowDrawList();
+
+        for (size_t i = 0; i < InteractionState::HOTBAR_SIZE; ++i) {
+            if (i > 0) {
+                ImGui::SameLine(0.0f, slotGap);
+            }
+
+            ImGui::PushID(static_cast<int>(i));
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            const ImVec2 p1(p0.x + slotSize, p0.y + slotSize);
+            const bool   selected = (static_cast<int>(i) == interaction.activeSlot);
+            const ItemId itemId   = interaction.hotbar[i];
+            const ItemDef* def    = ctx.itemRegistry ? &ctx.itemRegistry->get(itemId) : nullptr;
+
+            // Invisible interactive button drives click, hover, and drag-and-drop cleanly
+            ImGui::InvisibleButton("##HotbarSlot", ImVec2(slotSize, slotSize));
+            const bool hovered = interactive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+            if (interactive && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                interaction.activeSlot = static_cast<int>(i);
+            }
+            if (m_inventoryOpen && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                interaction.hotbar[i] = Item::None;
+            }
+
+            // Drag source (swap between hotbar slots)
+            if (interactive && def && def->kind != ItemKind::None &&
+                ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                DragItemPayload payload{};
+                payload.itemId           = itemId;
+                payload.sourceHotbarSlot = static_cast<int>(i);
+                ImGui::SetDragDropPayload(kDragDropItemPayloadType, &payload, sizeof(payload));
+                drawDragPreview(*def, atlasTexId);
+                ImGui::EndDragDropSource();
+            }
+
+            // Drop target (from Creative Inventory or another Hotbar slot)
+            bool isDropHovered = false;
+            if (interactive && ImGui::BeginDragDropTarget()) {
+                isDropHovered = true;
+                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragDropItemPayloadType)) {
+                    if (p->DataSize == static_cast<int>(sizeof(DragItemPayload))) {
+                        const auto* data = static_cast<const DragItemPayload*>(p->Data);
+                        if (data->sourceHotbarSlot >= 0 &&
+                            data->sourceHotbarSlot < static_cast<int>(InteractionState::HOTBAR_SIZE)) {
+                            std::swap(interaction.hotbar[i],
+                                      interaction.hotbar[static_cast<size_t>(data->sourceHotbarSlot)]);
+                        } else {
+                            interaction.hotbar[i] = data->itemId;
+                        }
+                        interaction.activeSlot = static_cast<int>(i);
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+
+            // Slot visual background + border
+            ImU32 bgCol = IM_COL32(20, 25, 33, 205);
+            if (isDropHovered) {
+                bgCol = IM_COL32(55, 118, 92, 235);
+            } else if (selected) {
+                bgCol = IM_COL32(42, 74, 116, 225);
+            } else if (hovered) {
+                bgCol = IM_COL32(34, 44, 58, 220);
+            }
+
+            ImU32 borderCol = IM_COL32(84, 96, 116, 180);
+            float borderW   = 1.2f;
+            if (isDropHovered) {
+                borderCol = IM_COL32(115, 255, 185, 255);
+                borderW   = 2.6f;
+            } else if (selected) {
+                borderCol = IM_COL32(115, 226, 255, 255);
+                borderW   = 2.5f;
+            } else if (hovered) {
+                borderCol = IM_COL32(150, 175, 205, 220);
+                borderW   = 1.6f;
+            }
+
+            wdl->AddRectFilled(p0, p1, bgCol, 5.0f);
+            wdl->AddRect(p0, p1, borderCol, 5.0f, 0, borderW);
+
+            // Render 3D/2D icon from IconAtlas
+            if (def && def->kind != ItemKind::None && atlasTexId != 0) {
+                const IconUvRect uv = IconAtlas::uvRect(def->atlasSlot);
+                constexpr float iconPad = 5.0f;
+                wdl->AddImage(atlasTexId,
+                              ImVec2(p0.x + iconPad, p0.y + iconPad),
+                              ImVec2(p1.x - iconPad, p1.y - iconPad),
+                              ImVec2(uv.u0, uv.v0),
+                              ImVec2(uv.u1, uv.v1));
+            } else if (def && def->kind != ItemKind::None) {
+                // Fallback text if IconAtlas failed to upload
+                wdl->PushClipRect(ImVec2(p0.x + 3.0f, p0.y + 18.0f), ImVec2(p1.x - 3.0f, p1.y - 3.0f), true);
+                wdl->AddText(ImVec2(p0.x + 4.0f, p0.y + 20.0f), IM_COL32(235, 240, 248, 235), def->name.c_str());
+                wdl->PopClipRect();
+            }
+
+            // Slot number badge (1..9) in top-left corner
+            char numBuf[8];
+            std::snprintf(numBuf, sizeof(numBuf), "%zu", i + 1);
+            wdl->AddText(ImVec2(p0.x + 5.0f, p0.y + 3.0f), IM_COL32(0, 0, 0, 190), numBuf);
+            wdl->AddText(ImVec2(p0.x + 4.0f, p0.y + 2.0f),
+                         selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(188, 204, 224, 220),
+                         numBuf);
+
+            if (hovered && def && def->kind != ItemKind::None && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                drawItemTooltip(*def, ctx.blockRegistry, atlasTexId, false);
+            }
+
+            ImGui::PopID();
+        }
+    }
+    ImGui::End();
+
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
+void HudUi::drawCreativeInventory(InteractionState&   interaction,
+                                  const HudUiContext& ctx,
+                                  HudUiActions&       actions) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp) return;
+
+    // Subtle dimmed backdrop behind inventory (drawn on background draw list so Inventory + Hotbar sit above)
+    ImGui::GetBackgroundDrawList()->AddRectFilled(
+        vp->WorkPos,
+        ImVec2(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y),
+        IM_COL32(8, 12, 18, 125));
+
+    const float winW = std::clamp(vp->WorkSize.x * 0.72f, 460.0f, 780.0f);
+    const float winH = std::clamp(vp->WorkSize.y * 0.68f, 340.0f, 540.0f);
+    const float winX = vp->WorkPos.x + (vp->WorkSize.x - winW) * 0.5f;
+    // Keep clear margin above bottom Hotbar so dragging to Hotbar is unobstructed
+    const float maxBottom = vp->WorkPos.y + vp->WorkSize.y - 114.0f;
+    const float winY      = std::max(vp->WorkPos.y + 18.0f,
+                                     std::min(vp->WorkPos.y + (vp->WorkSize.y - winH) * 0.44f, maxBottom - winH));
+
+    ImGui::SetNextWindowPos(ImVec2(winX, winY), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(420.0f, 300.0f),
+                                        ImVec2(vp->WorkSize.x - 40.0f, vp->WorkSize.y - 120.0f));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.10f, 0.14f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.36f, 0.48f, 0.64f, 0.85f));
+
+    bool openFlag = m_inventoryOpen;
+    const ImGuiWindowFlags winFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+
+    if (ImGui::Begin("Creative Inventory  [E / ESC to Close]", &openFlag, winFlags)) {
+        const ImTextureID atlasTexId = static_cast<ImTextureID>(ctx.iconAtlasTextureId);
+
+        // Search bar + hint row
+        ImGui::SetNextItemWidth(260.0f);
+        if (m_focusSearchOnOpen) {
+            ImGui::SetKeyboardFocusHere();
+            m_focusSearchOnOpen = false;
+        }
+        ImGui::InputTextWithHint("##InvSearch", "Search blocks & items...", m_searchFilter, sizeof(m_searchFilter));
+        if (m_searchFilter[0] != '\0') {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear")) {
+                m_searchFilter[0] = '\0';
+            }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("  LMB: Active Slot  |  Hover + 1-9: Assign  |  Drag -> Hotbar");
+
+        ImGui::Spacing();
+
+        // Category tabs: All + 5 ItemCategory groups
+        if (ImGui::BeginTabBar("CreativeInvCategoryTabs")) {
+            constexpr int kTabCount = static_cast<int>(ItemCategory::Count) + 1;
+            for (int t = 0; t < kTabCount; ++t) {
+                const char* tabLabel = (t == 0)
+                    ? "All"
+                    : ItemRegistry::categoryName(static_cast<ItemCategory>(t - 1));
+                if (ImGui::BeginTabItem(tabLabel)) {
+                    m_activeCategoryTab = t;
+                    ImGui::EndTabItem();
+                }
+            }
+            ImGui::EndTabBar();
+        }
+
+        // Collect matching items
+        std::vector<ItemId> filtered;
+        if (ctx.itemRegistry) {
+            const size_t total = ctx.itemRegistry->count();
+            filtered.reserve(total);
+            for (ItemId iid = 1; iid < total; ++iid) {
+                const ItemDef& def = ctx.itemRegistry->get(iid);
+                if (def.kind == ItemKind::None) continue;
+                if (m_activeCategoryTab > 0) {
+                    const auto wantCat = static_cast<ItemCategory>(m_activeCategoryTab - 1);
+                    if (def.category != wantCat) continue;
+                }
+                if (!containsCaseInsensitive(def.name, m_searchFilter) &&
+                    !containsCaseInsensitive(def.namespacedId, m_searchFilter)) {
+                    continue;
+                }
+                filtered.push_back(iid);
+            }
+        }
+
+        // Scrollable tile grid (EndChild MUST be called unconditionally!)
+        const float footerReserve = 24.0f;
+        const ImVec2 avail        = ImGui::GetContentRegionAvail();
+        const float gridH         = std::max(120.0f, avail.y - footerReserve);
+
+        if (ImGui::BeginChild("CreativeInvGrid", ImVec2(0.0f, gridH), true)) {
+            if (filtered.empty()) {
+                ImGui::TextDisabled("No items match '%s' in this category.", m_searchFilter);
+            } else if (ctx.itemRegistry) {
+                constexpr float tileW   = 78.0f;
+                constexpr float tileH   = 82.0f;
+                constexpr float gapX    = 6.0f;
+                constexpr float gapY    = 6.0f;
+                const float contentW    = ImGui::GetContentRegionAvail().x;
+                const int   cols        = std::max(1, static_cast<int>((contentW + gapX) / (tileW + gapX)));
+                ImDrawList* gdl         = ImGui::GetWindowDrawList();
+                const ItemId activeId   = interaction.activeItem();
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gapX, gapY));
+                for (size_t idx = 0; idx < filtered.size(); ++idx) {
+                    const ItemId   iid = filtered[idx];
+                    const ItemDef& def = ctx.itemRegistry->get(iid);
+
+                    if (static_cast<int>(idx) % cols != 0) {
+                        ImGui::SameLine(0.0f, gapX);
+                    }
+
+                    ImGui::PushID(static_cast<int>(iid));
+                    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                    const ImVec2 p1(p0.x + tileW, p0.y + tileH);
+
+                    ImGui::InvisibleButton("##InvTile", ImVec2(tileW, tileH));
+                    const bool hovered  = ImGui::IsItemHovered();
+                    const bool isActive = (iid == activeId);
+
+                    if (hovered) {
+                        m_hoveredInventoryItem = iid;
+                    }
+
+                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                        interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = iid;
+                    }
+
+                    // Drag from inventory to Hotbar
+                    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                        DragItemPayload payload{};
+                        payload.itemId           = iid;
+                        payload.sourceHotbarSlot = -1;
+                        ImGui::SetDragDropPayload(kDragDropItemPayloadType, &payload, sizeof(payload));
+                        drawDragPreview(def, atlasTexId);
+                        ImGui::EndDragDropSource();
+                    }
+
+                    // Tile visuals
+                    ImU32 bgCol = IM_COL32(22, 27, 36, 215);
+                    if (isActive) {
+                        bgCol = IM_COL32(38, 68, 108, 230);
+                    } else if (hovered) {
+                        bgCol = IM_COL32(38, 48, 64, 230);
+                    }
+
+                    ImU32 borderCol = IM_COL32(68, 80, 98, 170);
+                    float borderW   = 1.0f;
+                    if (isActive) {
+                        borderCol = IM_COL32(110, 224, 255, 255);
+                        borderW   = 2.0f;
+                    } else if (hovered) {
+                        borderCol = IM_COL32(155, 190, 230, 235);
+                        borderW   = 1.5f;
+                    }
+
+                    gdl->AddRectFilled(p0, p1, bgCol, 6.0f);
+                    gdl->AddRect(p0, p1, borderCol, 6.0f, 0, borderW);
+
+                    // 3D/2D icon centered in top region of tile
+                    if (atlasTexId != 0) {
+                        const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
+                        constexpr float iconSz = 50.0f;
+                        const float ix0 = p0.x + (tileW - iconSz) * 0.5f;
+                        const float iy0 = p0.y + 6.0f;
+                        gdl->AddImage(atlasTexId,
+                                      ImVec2(ix0, iy0),
+                                      ImVec2(ix0 + iconSz, iy0 + iconSz),
+                                      ImVec2(uv.u0, uv.v0),
+                                      ImVec2(uv.u1, uv.v1));
+                    }
+
+                    // Small 3D/2D/TOOL tag in top-right corner
+                    const char* tag = itemKindShortTag(def, ctx.blockRegistry);
+                    if (tag[0] != '\0') {
+                        const ImU32 tagCol = (def.kind == ItemKind::Block)
+                            ? IM_COL32(130, 200, 245, 175)
+                            : IM_COL32(250, 200, 110, 205);
+                        const ImVec2 tsz = ImGui::CalcTextSize(tag);
+                        gdl->AddText(ImVec2(p1.x - tsz.x - 4.0f, p0.y + 2.0f), tagCol, tag);
+                    }
+
+                    // Clipped 1-line item name at bottom of tile
+                    const ImVec2 nameSz = ImGui::CalcTextSize(def.name.c_str());
+                    const float  nx     = (nameSz.x < tileW - 8.0f)
+                        ? (p0.x + (tileW - nameSz.x) * 0.5f)
+                        : (p0.x + 4.0f);
+                    gdl->PushClipRect(ImVec2(p0.x + 3.0f, p1.y - 22.0f), ImVec2(p1.x - 3.0f, p1.y - 2.0f), true);
+                    gdl->AddText(ImVec2(nx, p1.y - 20.0f),
+                                 (isActive || hovered) ? IM_COL32(255, 255, 255, 250) : IM_COL32(210, 218, 230, 225),
+                                 def.name.c_str());
+                    gdl->PopClipRect();
+
+                    if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                        drawItemTooltip(def, ctx.blockRegistry, atlasTexId, true);
+                    }
+
+                    ImGui::PopID();
+                }
+                ImGui::PopStyleVar();
+            }
+        }
+        ImGui::EndChild();
+
+        // Compact status footer
+        const size_t totalItems = (ctx.itemRegistry && ctx.itemRegistry->count() > 0)
+            ? (ctx.itemRegistry->count() - 1)
+            : 0;
+        ImGui::TextDisabled("Showing %zu / %zu items  |  Active Hotbar Slot: %d",
+                            filtered.size(), totalItems, interaction.activeSlot + 1);
+    }
+    ImGui::End();
+
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
+    // Handle user clicking the [X] close button on the title bar
+    if (!openFlag && m_inventoryOpen) {
+        if (auto lockOpt = closeInventory()) {
+            actions.requestCursorLockChange = true;
+            actions.targetCursorLocked      = *lockOpt;
+        }
+    }
+}
+
+} // namespace voxel

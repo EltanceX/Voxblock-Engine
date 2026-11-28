@@ -12,6 +12,7 @@
 #include "io/world_persistence.h"
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
+#include "ui/hud_ui.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
 
@@ -64,6 +65,7 @@ private:
     Camera                      m_camera;
     Renderer                    m_renderer;
     DebugUi                     m_debugUi;
+    HudUi                       m_hudUi;
     SkySettings                 m_sky;
     RenderSettings              m_renderSettings;
     BlockRegistry               m_blockRegistry;

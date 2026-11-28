@@ -36,25 +36,35 @@ struct SaveSettings {
 struct InteractionState {
     static constexpr size_t HOTBAR_SIZE = 9;
 
-    std::array<BlockId, HOTBAR_SIZE> hotbar = {
-        Block::Cobblestone,
-        Block::OakPlanks,
-        Block::Glass,
-        Block::Glowstone,
-        Block::StoneBricks,
-        Block::Bricks,
-        Block::Torch,
-        Block::Deepslate,
-        Block::TNT
-    };
+    std::array<ItemId, HOTBAR_SIZE> hotbar{};
     int        activeSlot    = 0;
     float      reachDistance = 8.0f;
     bool       includeFluids = false;
     bool       showHud       = true;
     RaycastHit currentHit{};
 
-    BlockId activeBlock() const noexcept {
-        return hotbar[static_cast<size_t>(activeSlot % static_cast<int>(HOTBAR_SIZE))];
+    ItemId activeItem() const noexcept {
+        const size_t idx = static_cast<size_t>((activeSlot % static_cast<int>(HOTBAR_SIZE) +
+                                                static_cast<int>(HOTBAR_SIZE)) %
+                                               static_cast<int>(HOTBAR_SIZE));
+        return hotbar[idx];
+    }
+
+    BlockId activeBlock(const ItemRegistry& items) const noexcept {
+        const ItemDef& def = items.get(activeItem());
+        return (def.kind == ItemKind::Block) ? def.blockId : Block::Air;
+    }
+
+    void initDefaultHotbar(const ItemRegistry& items) {
+        hotbar[0] = items.itemForBlock(Block::Cobblestone);
+        hotbar[1] = items.itemForBlock(Block::OakPlanks);
+        hotbar[2] = items.itemForBlock(Block::Glass);
+        hotbar[3] = items.itemForBlock(Block::Glowstone);
+        hotbar[4] = items.itemForBlock(Block::StoneBricks);
+        hotbar[5] = items.itemForBlock(Block::Grass);
+        hotbar[6] = items.itemForBlock(Block::Torch);
+        hotbar[7] = items.findByNamespace("minecraft:diamond_pickaxe").value_or(items.itemForBlock(Block::Deepslate));
+        hotbar[8] = items.findByNamespace("minecraft:brush").value_or(items.itemForBlock(Block::TNT));
     }
 };
 
@@ -95,11 +105,12 @@ struct DebugUiContext {
 };
 
 struct DebugUiActions {
-    bool                  regenerateTerrain  = false;
-    bool                  rebuildAllMeshes   = false;
-    bool                  loadDemoChunk      = false;
-    bool                  resetCameraSpawn   = false;
-    bool                  saveWorldNow       = false;
+    bool                  regenerateTerrain     = false;
+    bool                  rebuildAllMeshes      = false;
+    bool                  loadDemoChunk         = false;
+    bool                  resetCameraSpawn      = false;
+    bool                  openCreativeInventory = false;
+    bool                  saveWorldNow          = false;
     bool                  refreshSavesList   = false;
     bool                  createNewWorld     = false;
     std::string           newWorldName;
@@ -145,6 +156,7 @@ public:
     bool isVisible() const { return m_visible; }
     bool wantsMouse() const;
     bool wantsKeyboard() const;
+    bool wantsTextInput() const;
     uint64_t iconAtlasTextureId() const noexcept {
         return reinterpret_cast<uint64_t>(m_iconAtlasDescSet);
     }
@@ -163,10 +175,6 @@ public:
 
 private:
     static constexpr size_t FRAME_HISTORY_SIZE = 120;
-
-    void drawCrosshairAndHotbar(const Camera&           camera,
-                                const InteractionState& interaction,
-                                const BlockRegistry*    registry) const;
 
     VkDevice         m_device           = VK_NULL_HANDLE;
     VkDescriptorPool m_descriptorPool   = VK_NULL_HANDLE;

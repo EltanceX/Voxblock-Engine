@@ -183,11 +183,15 @@ void DebugUi::shutdown() {
 }
 
 bool DebugUi::wantsMouse() const {
-    return m_initialized && m_visible && ImGui::GetIO().WantCaptureMouse;
+    return m_initialized && ImGui::GetIO().WantCaptureMouse;
 }
 
 bool DebugUi::wantsKeyboard() const {
-    return m_initialized && m_visible && ImGui::GetIO().WantCaptureKeyboard;
+    return m_initialized && ImGui::GetIO().WantCaptureKeyboard;
+}
+
+bool DebugUi::wantsTextInput() const {
+    return m_initialized && ImGui::GetIO().WantTextInput;
 }
 
 void DebugUi::setMcSavesRootInput(const std::string& utf8Path) {
@@ -209,92 +213,6 @@ void DebugUi::beginFrame() {
     ImGui::NewFrame();
 }
 
-void DebugUi::drawCrosshairAndHotbar(const Camera&           camera,
-                                     const InteractionState& interaction,
-                                     const BlockRegistry*    registry) const {
-    if (!interaction.showHud) return;
-
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) return;
-
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
-                        vp->WorkPos.y + vp->WorkSize.y * 0.5f);
-
-    // Draw crisp crosshair when cursor is locked (FPS play mode)
-    if (camera.isCursorLocked()) {
-        constexpr float arm = 9.0f;
-        constexpr float gap = 2.0f;
-        const ImU32 shadow = IM_COL32(0, 0, 0, 190);
-        const ImU32 white  = IM_COL32(255, 255, 255, 235);
-        dl->AddLine(ImVec2(center.x - arm - 1.0f, center.y), ImVec2(center.x - gap + 1.0f, center.y), shadow, 3.0f);
-        dl->AddLine(ImVec2(center.x + gap - 1.0f, center.y), ImVec2(center.x + arm + 1.0f, center.y), shadow, 3.0f);
-        dl->AddLine(ImVec2(center.x, center.y - arm - 1.0f), ImVec2(center.x, center.y - gap + 1.0f), shadow, 3.0f);
-        dl->AddLine(ImVec2(center.x, center.y + gap - 1.0f), ImVec2(center.x, center.y + arm + 1.0f), shadow, 3.0f);
-
-        dl->AddLine(ImVec2(center.x - arm, center.y), ImVec2(center.x - gap, center.y), white, 1.8f);
-        dl->AddLine(ImVec2(center.x + gap, center.y), ImVec2(center.x + arm, center.y), white, 1.8f);
-        dl->AddLine(ImVec2(center.x, center.y - arm), ImVec2(center.x, center.y - gap), white, 1.8f);
-        dl->AddLine(ImVec2(center.x, center.y + gap), ImVec2(center.x, center.y + arm), white, 1.8f);
-    }
-
-    // Bottom-center 9-slot Hotbar
-    constexpr float slotW = 78.0f;
-    constexpr float slotH = 44.0f;
-    constexpr float pad   = 4.0f;
-    const float totalW = static_cast<float>(InteractionState::HOTBAR_SIZE) * (slotW + pad) - pad;
-    const float startX = vp->WorkPos.x + (vp->WorkSize.x - totalW) * 0.5f;
-    const float startY = vp->WorkPos.y + vp->WorkSize.y - slotH - 14.0f;
-
-    for (size_t i = 0; i < InteractionState::HOTBAR_SIZE; ++i) {
-        const float x0 = startX + static_cast<float>(i) * (slotW + pad);
-        const float y0 = startY;
-        const float x1 = x0 + slotW;
-        const float y1 = y0 + slotH;
-        const bool  selected = (static_cast<int>(i) == interaction.activeSlot);
-
-        const ImU32 bg     = selected ? IM_COL32(45, 78, 122, 220) : IM_COL32(18, 22, 28, 185);
-        const ImU32 border = selected ? IM_COL32(110, 225, 255, 255) : IM_COL32(95, 105, 120, 175);
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), bg, 4.0f);
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), border, 4.0f, 0, selected ? 2.4f : 1.0f);
-
-        char numBuf[8];
-        std::snprintf(numBuf, sizeof(numBuf), "%zu", i + 1);
-        dl->AddText(ImVec2(x0 + 5.0f, y0 + 3.0f), IM_COL32(180, 200, 220, 220), numBuf);
-
-        const char* blockLabel = "Air";
-        if (registry) {
-            blockLabel = registry->get(interaction.hotbar[i]).name.c_str();
-        }
-        // Clip text cleanly inside slot
-        dl->PushClipRect(ImVec2(x0 + 4.0f, y0 + 18.0f), ImVec2(x1 - 4.0f, y1 - 3.0f), true);
-        dl->AddText(ImVec2(x0 + 5.0f, y0 + 21.0f),
-                    selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(215, 220, 228, 220),
-                    blockLabel);
-        dl->PopClipRect();
-    }
-
-    // Selected block caption above hotbar
-    if (registry) {
-        const BlockDef& activeDef = registry->get(interaction.activeBlock());
-        char caption[160];
-        if (camera.isCursorLocked()) {
-            std::snprintf(caption, sizeof(caption), "[%s]  LMB: Break | RMB: Place | MMB: Pick | 1-9/Wheel: Slot | Tab: Cursor",
-                          activeDef.name.c_str());
-        } else {
-            std::snprintf(caption, sizeof(caption), "[%s]  Press Tab to lock cursor for Break/Place",
-                          activeDef.name.c_str());
-        }
-        const ImVec2 textSz = ImGui::CalcTextSize(caption);
-        const float  tx     = vp->WorkPos.x + (vp->WorkSize.x - textSz.x) * 0.5f;
-        const float  ty     = startY - textSz.y - 8.0f;
-        dl->AddRectFilled(ImVec2(tx - 8.0f, ty - 3.0f),
-                          ImVec2(tx + textSz.x + 8.0f, ty + textSz.y + 3.0f),
-                          IM_COL32(14, 18, 24, 165), 4.0f);
-        dl->AddText(ImVec2(tx, ty), IM_COL32(240, 245, 255, 240), caption);
-    }
-}
-
 DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                                      Camera&               camera,
                                      SkySettings&          sky,
@@ -310,8 +228,6 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     const float frameMs = uiCtx.deltaSeconds * 1000.0f;
     m_frameTimesMs[m_historyOffset] = frameMs;
     m_historyOffset = (m_historyOffset + 1) % FRAME_HISTORY_SIZE;
-
-    drawCrosshairAndHotbar(camera, interaction, uiCtx.blockRegistry);
 
     if (!m_visible) {
         return actions;
@@ -685,23 +601,26 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             ImGui::Checkbox("Show Crosshair & Hotbar", &interaction.showHud);
             ImGui::SameLine();
             ImGui::Checkbox("Target Fluids", &interaction.includeFluids);
+            if (ImGui::Button("Open Creative Inventory [E]")) {
+                actions.openCreativeInventory = true;
+            }
 
-            if (uiCtx.blockRegistry && ImGui::TreeNode("Block Palette Picker (click to assign to active slot)")) {
+            if (uiCtx.itemRegistry && ImGui::TreeNode("Quick Item Picker (click to assign to active slot)")) {
                 ImGui::InputText("Filter", m_blockFilter, sizeof(m_blockFilter));
                 if (ImGui::BeginChild("BlockPaletteScroll", ImVec2(0.0f, 165.0f), true)) {
-                    const size_t totalBlocks = uiCtx.blockRegistry->count();
-                    for (BlockId id = 1; id < totalBlocks; ++id) {
-                        const BlockDef& def = uiCtx.blockRegistry->get(id);
+                    const size_t totalItems = uiCtx.itemRegistry->count();
+                    for (ItemId iid = 1; iid < totalItems; ++iid) {
+                        const ItemDef& def = uiCtx.itemRegistry->get(iid);
                         if (!containsCaseInsensitive(def.name, m_blockFilter) &&
                             !containsCaseInsensitive(def.namespacedId, m_blockFilter)) {
                             continue;
                         }
-                        const bool isCur = (interaction.activeBlock() == id);
+                        const bool isCur = (interaction.activeItem() == iid);
                         char label[128];
                         std::snprintf(label, sizeof(label), "[%2u] %s  (%s)",
-                                      static_cast<unsigned>(id), def.name.c_str(), def.namespacedId.c_str());
+                                      static_cast<unsigned>(iid), def.name.c_str(), def.namespacedId.c_str());
                         if (ImGui::Selectable(label, isCur)) {
-                            interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = id;
+                            interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = iid;
                         }
                     }
                 }
