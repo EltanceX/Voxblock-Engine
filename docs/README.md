@@ -30,6 +30,7 @@ v2 规划涵盖方块扩容与 DDA 射线破坏/放置、GPU Mega-Buffer + Compu
 | 文档 | 对应阶段 | 内容概要 |
 | :--- | :-: | :--- |
 | [v3/01-survivalcraft-import-export.md](v3/01-survivalcraft-import-export.md) | S0–S5 | Survivalcraft 2.4（API 1.9.5.1）`RGN1`/`CHK1` + Raw Deflate + RLE、纯 C++20 `Project.xml`、`.scworld` ZIP 打包/解包与双模式导入导出 |
+| [v3/02-inventory-modes-and-landscape-editor.md](v3/02-inventory-modes-and-landscape-editor.md) | E0–E4 | 统一 ImGui 分层、3D 等轴测方块/2D 物品 `IconAtlas`、快捷栏与创造背包、Play 模式碰撞/重力/飞行、Edit 模式仿 Unreal Landscape 地形笔刷与 Undo/Redo |
 
 ---
 
