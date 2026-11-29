@@ -522,6 +522,73 @@ void Application::processPendingBlockActions() {
     }
 }
 
+void Application::refreshResourcePacksList() {
+    std::vector<std::filesystem::path> extras;
+    if (!m_defaultFallbackPackPath.empty()) extras.push_back(m_defaultFallbackPackPath);
+    if (!m_activePackPath.empty())          extras.push_back(m_activePackPath);
+    m_availablePacks = ResourcePackManager::scanPacks(m_packsRootDir, extras);
+    log::info("Scanned resource packs in '%s': %zu pack(s) available",
+              pathToUtf8(m_packsRootDir).c_str(), m_availablePacks.size());
+}
+
+bool Application::switchResourcePack(const std::filesystem::path& packPath, bool initialStartup) {
+    if (!initialStartup) {
+        m_landscapeEditor.finishStroke(m_editHistory);
+        // Stop background chunk meshers before mutating m_blockRegistry
+        m_world.waitForWorkersIdle();
+        // Wait for all GPU frames in flight and unregister old ImGui IconAtlas descriptor BEFORE destroying old GPU images
+        m_renderer.context().waitIdle();
+        m_debugUi.releaseIconAtlasTexture();
+    }
+
+    const bool packLoaded = ResourcePackManager::loadPack(
+        packPath,
+        m_defaultFallbackPackPath,
+        m_packsRootDir,
+        m_blockRegistry,
+        m_texturePack,
+        m_itemRegistry,
+        m_activePackInfo);
+
+    if (!m_renderer.uploadTexturePack(m_texturePack)) {
+        log::error("Failed to upload Texture2DArray to GPU for pack '%s'", pathToUtf8(packPath).c_str());
+        if (!initialStartup) {
+            m_debugUi.refreshIconAtlasTexture(m_renderer);
+        }
+        return false;
+    }
+
+    if (initialStartup) {
+        m_interaction.initDefaultHotbar(m_itemRegistry);
+    }
+
+    if (!m_renderer.uploadIconAtlas(m_blockRegistry, m_texturePack, m_itemRegistry)) {
+        log::warn("IconAtlas upload failed; UI will continue without 3D/2D item icons");
+    }
+
+    if (!initialStartup) {
+        m_debugUi.refreshIconAtlasTexture(m_renderer);
+        m_world.rebuildAllMeshes();
+    }
+
+    m_resourcePackLoaded      = packLoaded;
+    m_activePackPath          = packPath;
+    m_config.resourcePackPath = pathToUtf8(packPath);
+
+    log::info("Active resource pack: '%s' [%s] (%ux%u, filter=%s, tint=%s)",
+              m_activePackInfo.name.empty() ? m_config.resourcePackPath.c_str() : m_activePackInfo.name.c_str(),
+              ResourcePackManager::formatBadge(m_activePackInfo.format),
+              m_activePackInfo.tileSize, m_activePackInfo.tileSize,
+              ResourcePackManager::filterName(m_activePackInfo.filter),
+              ResourcePackManager::tintModeName(m_activePackInfo.tintMode));
+    return true;
+}
+
+bool Application::reloadCurrentResourcePack() {
+    log::info("Reloading active resource pack: %s", pathToUtf8(m_activePackPath).c_str());
+    return switchResourcePack(m_activePackPath, false);
+}
+
 bool Application::init(const EngineConfig& config) {
     m_config = config;
 
@@ -552,6 +619,9 @@ bool Application::init(const EngineConfig& config) {
                 if (!m_debugUi.wantsTextInput()) {
                     setEngineMode(m_mode == EngineMode::Play ? EngineMode::Edit : EngineMode::Play);
                 }
+            } else if (key == GLFW_KEY_T && !m_debugUi.wantsTextInput() &&
+                       glfwGetKey(m_window.handle(), GLFW_KEY_F3) == GLFW_PRESS) {
+                m_pendingReloadPack = true;
             } else if (key == GLFW_KEY_E) {
                 if (!m_debugUi.wantsTextInput()) {
                     m_landscapeEditor.finishStroke(m_editHistory);
@@ -646,18 +716,16 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    m_resourcePackLoaded = loadQuadralTexturePack(m_config.resourcePackPath, m_blockRegistry, m_texturePack);
-    if (!m_renderer.uploadTexturePack(m_texturePack)) {
-        log::error("Failed to upload Texture2DArray to GPU");
+    m_packsRootDir            = pathFromUtf8(m_config.packsRootDir);
+    m_activePackPath          = pathFromUtf8(m_config.resourcePackPath);
+    m_defaultFallbackPackPath = m_activePackPath;
+
+    if (!switchResourcePack(m_activePackPath, true)) {
+        log::error("Failed to upload initial resource pack GPU resources");
         shutdown();
         return false;
     }
-
-    m_itemRegistry.buildFromBlocksAndPack(m_blockRegistry, m_config.resourcePackPath);
-    m_interaction.initDefaultHotbar(m_itemRegistry);
-    if (!m_renderer.uploadIconAtlas(m_blockRegistry, m_texturePack, m_itemRegistry)) {
-        log::warn("IconAtlas upload failed; UI will continue without 3D/2D item icons");
-    }
+    refreshResourcePacksList();
 
     registerBuiltinWorldCodecs(m_codecRegistry);
     m_savesRootDir   = pathFromUtf8(m_config.savesRootDir);
@@ -731,6 +799,7 @@ bool Application::init(const EngineConfig& config) {
     }
     m_debugUi.setMcSavesRootInput(m_config.mcSavesRootDir);
     m_debugUi.setScSavesRootInput(m_config.scSavesRootDir);
+    m_debugUi.setPacksRootInput(m_config.packsRootDir);
 
     m_initialized = true;
     log::info("Engine initialization complete (MC 1.20.1 + Survivalcraft 2.4/.scworld + Native .vxr + GPU Indirect)");
@@ -765,8 +834,26 @@ int Application::run() {
         smokePlacePos = smokeBreakPos + glm::ivec3(0, 1, 0);
     }
 
+    const std::filesystem::path initialPackPath = m_activePackPath;
+    bool smokeSwitchedToPack   = false;
+    bool smokeSwitchedBackPack = false;
+    bool smokeReloadedPack     = false;
+
     while (!m_window.shouldClose()) {
         m_window.pollEvents();
+
+        // Execute queued runtime resource pack switch/reload safely between frames (before beginFrame & ImGui::NewFrame)
+        if (m_pendingSwitchPack) {
+            const std::filesystem::path target = std::move(m_pendingSwitchPackPath);
+            m_pendingSwitchPack                = false;
+            m_pendingReloadPack                = false;
+            switchResourcePack(target, false);
+            refreshResourcePacksList();
+        } else if (m_pendingReloadPack) {
+            m_pendingReloadPack = false;
+            reloadCurrentResourcePack();
+            refreshResourcePacksList();
+        }
 
         const auto  now     = Clock::now();
         const float dt      = std::chrono::duration<float>(now - lastTime).count();
@@ -963,15 +1050,37 @@ int Application::run() {
             }
         }
 
+        // Automated P2 runtime GPU hot-swap & reload validation test (--smoke-switch-pack)
+        if (m_config.smokeTestFrames > 0 && !m_config.smokeSwitchPackPath.empty()) {
+            if (!smokeSwitchedToPack && renderedFrames >= 8) {
+                smokeSwitchedToPack     = true;
+                m_pendingSwitchPack     = true;
+                m_pendingSwitchPackPath = pathFromUtf8(m_config.smokeSwitchPackPath);
+                log::info("Smoke test queueing runtime switch to pack: %s", m_config.smokeSwitchPackPath.c_str());
+            } else if (!smokeSwitchedBackPack && renderedFrames >= 16) {
+                smokeSwitchedBackPack   = true;
+                m_pendingSwitchPack     = true;
+                m_pendingSwitchPackPath = initialPackPath;
+                log::info("Smoke test queueing runtime switch back to pack: %s", pathToUtf8(initialPackPath).c_str());
+            } else if (!smokeReloadedPack && renderedFrames >= 22) {
+                smokeReloadedPack   = true;
+                m_pendingReloadPack = true;
+                log::info("Smoke test queueing live resource pack reload");
+            }
+        }
+
         const bool hasSrcArchive = !m_activeWorldMeta.sourceArchiveDir.empty();
         const bool canPatchMc    = hasSrcArchive && MinecraftAnvilCodec{}.probePath(m_activeWorldMeta.sourceArchiveDir);
         const bool canPatchSc    = hasSrcArchive && SurvivalcraftCodec{}.probePath(m_activeWorldMeta.sourceArchiveDir);
 
         DebugUiContext uiCtx{};
-        uiCtx.deltaSeconds          = dt;
-        uiCtx.resourcePackPath      = m_config.resourcePackPath;
-        uiCtx.resourcePackLoaded    = m_resourcePackLoaded;
-        uiCtx.textureLayerNames     = &m_texturePack.layerNames;
+        uiCtx.deltaSeconds           = dt;
+        uiCtx.resourcePackPath       = m_config.resourcePackPath;
+        uiCtx.resourcePackLoaded     = m_resourcePackLoaded;
+        uiCtx.activeResourcePack     = &m_activePackInfo;
+        uiCtx.availableResourcePacks = &m_availablePacks;
+        uiCtx.packsRootUtf8          = pathToUtf8(m_packsRootDir);
+        uiCtx.textureLayerNames      = &m_texturePack.layerNames;
         uiCtx.blockRegistry         = &m_blockRegistry;
         uiCtx.itemRegistry          = &m_itemRegistry;
         uiCtx.world                 = &m_world;
@@ -1154,6 +1263,17 @@ int Application::run() {
         }
         if (actions.resetCameraSpawn) {
             resetCameraToWorldSpawn();
+        }
+        if (actions.scanResourcePacks) {
+            m_packsRootDir        = pathFromUtf8(actions.packsRootUtf8);
+            m_config.packsRootDir = actions.packsRootUtf8;
+            refreshResourcePacksList();
+        }
+        if (actions.switchResourcePack && !actions.targetResourcePackPath.empty()) {
+            m_pendingSwitchPack     = true;
+            m_pendingSwitchPackPath = actions.targetResourcePackPath;
+        } else if (actions.reloadResourcePack) {
+            m_pendingReloadPack = true;
         }
 
         m_debugLines.clear();

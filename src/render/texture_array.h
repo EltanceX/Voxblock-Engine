@@ -29,6 +29,7 @@ public:
 
     VkImageView imageView() const { return m_imageView; }
     VkSampler   sampler() const { return m_sampler; }
+    uint32_t    tileSize() const { return m_tileSize; }
     uint32_t    layerCount() const { return m_layerCount; }
     uint32_t    mipLevels() const { return m_mipLevels; }
 
@@ -38,6 +39,7 @@ private:
     VmaAllocation        m_allocation = VK_NULL_HANDLE;
     VkImageView          m_imageView  = VK_NULL_HANDLE;
     VkSampler            m_sampler    = VK_NULL_HANDLE;
+    uint32_t             m_tileSize   = 0;
     uint32_t             m_layerCount = 0;
     uint32_t             m_mipLevels  = 1;
 };

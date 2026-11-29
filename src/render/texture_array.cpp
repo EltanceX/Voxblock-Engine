@@ -88,10 +88,11 @@ bool TextureArray::init(const VulkanContext&     ctx,
     }
 
     const uint32_t tileSize = packData.tileSize;
+    m_tileSize              = tileSize;
     m_layerCount            = packData.layerCount;
-    // Cap mip levels at 4 (16 -> 8 -> 4 -> 2) to preserve crisp voxel colors at distance
-    uint32_t fullMips = static_cast<uint32_t>(std::floor(std::log2(static_cast<double>(tileSize)))) + 1u;
-    m_mipLevels       = std::min(4u, std::max(1u, fullMips));
+    // Stop mip chain at 2x2 (16->4 mips, 32->5 mips, 64->6 mips, 128->7 mips) to preserve crisp colors at distance
+    const uint32_t fullMips = static_cast<uint32_t>(std::floor(std::log2(static_cast<double>(tileSize)))) + 1u;
+    m_mipLevels             = std::max(1u, fullMips > 1u ? (fullMips - 1u) : 1u);
 
     // Build all mip chains on CPU and pack into a single staging buffer
     std::vector<uint8_t> stagingBytes;
@@ -231,10 +232,14 @@ bool TextureArray::init(const VulkanContext&     ctx,
         return false;
     }
 
+    const VkFilter vkFilter = (packData.filter == TextureFilterMode::Linear)
+        ? VK_FILTER_LINEAR
+        : VK_FILTER_NEAREST;
+
     VkSamplerCreateInfo samplerInfo{};
     samplerInfo.sType            = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter        = VK_FILTER_NEAREST;
-    samplerInfo.minFilter        = VK_FILTER_NEAREST;
+    samplerInfo.magFilter        = vkFilter;
+    samplerInfo.minFilter        = vkFilter;
     samplerInfo.mipmapMode       = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     samplerInfo.addressModeU     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     samplerInfo.addressModeV     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -252,8 +257,9 @@ bool TextureArray::init(const VulkanContext&     ctx,
         return false;
     }
 
-    log::info("GPU Texture2DArray created: %ux%u x %u layers, %u mip levels",
-              tileSize, tileSize, m_layerCount, m_mipLevels);
+    log::info("GPU Texture2DArray created: %ux%u x %u layers, %u mip levels (filter=%s)",
+              tileSize, tileSize, m_layerCount, m_mipLevels,
+              (packData.filter == TextureFilterMode::Linear) ? "linear" : "nearest");
     return true;
 }
 
@@ -275,6 +281,7 @@ void TextureArray::shutdown() {
         m_image      = VK_NULL_HANDLE;
         m_allocation = VK_NULL_HANDLE;
     }
+    m_tileSize   = 0;
     m_layerCount = 0;
     m_mipLevels  = 1;
     m_ctx        = nullptr;

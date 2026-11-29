@@ -9,6 +9,7 @@ struct EngineConfig {
     uint32_t    windowWidth      = 1280;
     uint32_t    windowHeight     = 720;
     std::string windowTitle      = "Voxel Engine (Vulkan 1.3)";
+    std::string packsRootDir     = "packs";
     std::string resourcePackPath = R"(C:\VD\CProjects\1.21.4-Quadral v.6.3.01.zip)";
     std::string shaderDir        = VOXEL_SHADER_DIR;
 
@@ -39,6 +40,7 @@ struct EngineConfig {
     std::string smokeExportScPath;  // Optional SC Standalone export target (dir or .scworld)
     std::string smokePatchScPath;   // Optional SC Patch export target (dir or .scworld)
     bool        exportScAsZip     = false; // Force .scworld ZIP packaging for CLI SC export
+    std::string smokeSwitchPackPath; // Optional P2 smoke test: hot-swap to this pack mid-run and switch back
 };
 
 } // namespace voxel

@@ -195,6 +195,25 @@ bool DebugUi::wantsTextInput() const {
     return m_initialized && ImGui::GetIO().WantTextInput;
 }
 
+void DebugUi::releaseIconAtlasTexture() {
+    if (!m_initialized) return;
+    if (m_iconAtlasDescSet != VK_NULL_HANDLE) {
+        ImGui_ImplVulkan_RemoveTexture(m_iconAtlasDescSet);
+        m_iconAtlasDescSet = VK_NULL_HANDLE;
+    }
+}
+
+void DebugUi::refreshIconAtlasTexture(const Renderer& renderer) {
+    if (!m_initialized) return;
+    releaseIconAtlasTexture();
+    if (renderer.iconAtlas().isValid()) {
+        m_iconAtlasDescSet = ImGui_ImplVulkan_AddTexture(
+            renderer.iconAtlas().sampler(),
+            renderer.iconAtlas().imageView(),
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+}
+
 void DebugUi::setMcSavesRootInput(const std::string& utf8Path) {
     const size_t n = std::min(utf8Path.size(), sizeof(m_mcSavesDir) - 1);
     std::memcpy(m_mcSavesDir, utf8Path.data(), n);
@@ -205,6 +224,12 @@ void DebugUi::setScSavesRootInput(const std::string& utf8Path) {
     const size_t n = std::min(utf8Path.size(), sizeof(m_scSavesDir) - 1);
     std::memcpy(m_scSavesDir, utf8Path.data(), n);
     m_scSavesDir[n] = '\0';
+}
+
+void DebugUi::setPacksRootInput(const std::string& utf8Path) {
+    const size_t n = std::min(utf8Path.size(), sizeof(m_packsRootDir) - 1);
+    std::memcpy(m_packsRootDir, utf8Path.data(), n);
+    m_packsRootDir[n] = '\0';
 }
 
 void DebugUi::beginFrame() {
@@ -827,14 +852,98 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             ImGui::SliderFloat("Sharpness", &sky.horizonSharpness, 0.15f, 2.5f);
         }
 
-        if (ImGui::CollapsingHeader("Quadral Resource Pack")) {
-            ImGui::TextWrapped("Pack: %s", uiCtx.resourcePackPath.c_str());
+        if (ImGui::CollapsingHeader("Resource Packs (Engine v1 / MC)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const ResourcePackInfo* active = uiCtx.activeResourcePack;
+            if (active && !active->name.empty()) {
+                const bool isNative = (active->format == ResourcePackFormat::EngineNativeV1);
+                ImGui::TextColored(isNative ? ImVec4(0.35f, 0.92f, 0.78f, 1.0f) : ImVec4(0.95f, 0.78f, 0.32f, 1.0f),
+                                   "[%s]", ResourcePackManager::formatBadge(active->format));
+                ImGui::SameLine();
+                ImGui::Text("%s", active->name.c_str());
+                if (!active->version.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("v%s", active->version.c_str());
+                }
+                if (!active->author.empty()) {
+                    ImGui::TextDisabled("Author: %s", active->author.c_str());
+                }
+                if (!active->description.empty()) {
+                    ImGui::TextWrapped("%s", active->description.c_str());
+                }
+            } else {
+                ImGui::TextWrapped("Pack: %s", uiCtx.resourcePackPath.c_str());
+            }
+
             ImGui::TextColored(uiCtx.resourcePackLoaded ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
-                               "Status: %s | Texture2DArray: %u layers (%u mips) | %zu blocks",
+                               "%s | %ux%u | %u layers (%u mips) | filter=%s | tint=%s",
                                uiCtx.resourcePackLoaded ? "Loaded" : "Fallback",
+                               renderer.textureArray().tileSize(),
+                               renderer.textureArray().tileSize(),
                                renderer.textureArray().layerCount(),
                                renderer.textureArray().mipLevels(),
-                               uiCtx.blockRegistry ? uiCtx.blockRegistry->count() : 0u);
+                               active ? ResourcePackManager::filterName(active->filter) : "nearest",
+                               active ? ResourcePackManager::tintModeName(active->tintMode) : "mc_grayscale");
+
+            if (ImGui::Button("Reload Current Pack [F3+T]")) {
+                actions.reloadResourcePack = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Scan Packs")) {
+                actions.scanResourcePacks = true;
+                actions.packsRootUtf8     = m_packsRootDir;
+            }
+
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputText("##PacksRootDir", m_packsRootDir, sizeof(m_packsRootDir),
+                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
+                actions.scanResourcePacks = true;
+                actions.packsRootUtf8     = m_packsRootDir;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Resource packs scan directory (supports Engine Pack v1 folders / .zip / .vxpack and MC packs)");
+            }
+
+            if (uiCtx.availableResourcePacks) {
+                ImGui::Text("Available Packs (%zu):", uiCtx.availableResourcePacks->size());
+                if (ImGui::BeginChild("ResourcePacksList", ImVec2(0.0f, 130.0f), true)) {
+                    if (uiCtx.availableResourcePacks->empty()) {
+                        ImGui::TextDisabled("No packs found in '%s'.", m_packsRootDir);
+                    } else {
+                        for (size_t i = 0; i < uiCtx.availableResourcePacks->size(); ++i) {
+                            const ResourcePackInfo& p = (*uiCtx.availableResourcePacks)[i];
+                            const bool isActive = active && !active->path.empty() && (p.path == active->path);
+                            const bool isNative = (p.format == ResourcePackFormat::EngineNativeV1);
+
+                            ImGui::PushID(static_cast<int>(i));
+                            ImGui::TextColored(isNative ? ImVec4(0.35f, 0.92f, 0.78f, 1.0f) : ImVec4(0.95f, 0.78f, 0.32f, 1.0f),
+                                               "[%s]", ResourcePackManager::formatBadge(p.format));
+                            ImGui::SameLine();
+                            ImGui::Text("%s (%ux, %s)",
+                                        p.name.c_str(),
+                                        p.tileSize,
+                                        p.isDirectory ? "DIR" : "ZIP");
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("Path: %s\nFilter: %s | Tint: %s%s%s",
+                                                  pathToUtf8(p.path).c_str(),
+                                                  ResourcePackManager::filterName(p.filter),
+                                                  ResourcePackManager::tintModeName(p.tintMode),
+                                                  p.description.empty() ? "" : "\n",
+                                                  p.description.c_str());
+                            }
+                            ImGui::SameLine();
+                            ImGui::BeginDisabled(isActive);
+                            if (ImGui::SmallButton(isActive ? "Active" : "Apply")) {
+                                actions.switchResourcePack     = true;
+                                actions.targetResourcePackPath = p.path;
+                            }
+                            ImGui::EndDisabled();
+                            ImGui::PopID();
+                        }
+                    }
+                }
+                ImGui::EndChild();
+            }
+
             if (uiCtx.textureLayerNames && ImGui::TreeNode("Loaded Texture Layers")) {
                 for (size_t i = 0; i < uiCtx.textureLayerNames->size(); ++i) {
                     ImGui::Text("[%2zu] %s", i, (*uiCtx.textureLayerNames)[i].c_str());

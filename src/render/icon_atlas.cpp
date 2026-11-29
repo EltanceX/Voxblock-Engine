@@ -37,6 +37,37 @@ inline Rgba8 sampleTileNearest(const uint8_t* tilePixels, uint32_t tileSize, flo
     return { tilePixels[idx + 0], tilePixels[idx + 1], tilePixels[idx + 2], tilePixels[idx + 3] };
 }
 
+inline Rgba8 sampleTileBilinear(const uint8_t* tilePixels, uint32_t tileSize, float u, float v) noexcept {
+    if (!tilePixels || tileSize == 0) return { 245, 30, 235, 255 };
+    const float fx = u * static_cast<float>(tileSize) - 0.5f;
+    const float fy = v * static_cast<float>(tileSize) - 0.5f;
+    const int   x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, static_cast<int>(tileSize) - 1);
+    const int   y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, static_cast<int>(tileSize) - 1);
+    const int   x1 = std::clamp(x0 + 1, 0, static_cast<int>(tileSize) - 1);
+    const int   y1 = std::clamp(y0 + 1, 0, static_cast<int>(tileSize) - 1);
+    const float tx = std::clamp(fx - static_cast<float>(x0), 0.0f, 1.0f);
+    const float ty = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+
+    const size_t i00 = (static_cast<size_t>(y0) * tileSize + static_cast<size_t>(x0)) * 4u;
+    const size_t i10 = (static_cast<size_t>(y0) * tileSize + static_cast<size_t>(x1)) * 4u;
+    const size_t i01 = (static_cast<size_t>(y1) * tileSize + static_cast<size_t>(x0)) * 4u;
+    const size_t i11 = (static_cast<size_t>(y1) * tileSize + static_cast<size_t>(x1)) * 4u;
+
+    auto lerpCh = [&](int c) -> uint8_t {
+        const float top = static_cast<float>(tilePixels[i00 + c]) * (1.0f - tx) +
+                          static_cast<float>(tilePixels[i10 + c]) * tx;
+        const float bot = static_cast<float>(tilePixels[i01 + c]) * (1.0f - tx) +
+                          static_cast<float>(tilePixels[i11 + c]) * tx;
+        return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(top * (1.0f - ty) + bot * ty)), 0, 255));
+    };
+    return { lerpCh(0), lerpCh(1), lerpCh(2), lerpCh(3) };
+}
+
+inline Rgba8 sampleTile(const uint8_t* tilePixels, uint32_t tileSize, float u, float v, bool smooth) noexcept {
+    return smooth ? sampleTileBilinear(tilePixels, tileSize, u, v)
+                  : sampleTileNearest(tilePixels, tileSize, u, v);
+}
+
 inline Rgba8 shadeRgba(Rgba8 c, float shade, bool alphaTest) noexcept {
     if (alphaTest && c.a < 128u) {
         return { 0, 0, 0, 0 };
@@ -129,6 +160,7 @@ void bakeIsometricCube64(const BlockDef&        def,
     const bool isAlphaTest   = (def.renderLayer == BlockRenderLayer::AlphaTest);
     const bool isTransparent = (def.renderLayer == BlockRenderLayer::Transparent);
     const bool isEmissive    = (def.emission > 0);
+    const bool smoothSample  = (packData.filter == TextureFilterMode::Linear) || (tileSize > 48u);
 
     const float shadeTop   = isEmissive ? 1.05f : 1.00f;
     const float shadeLeft  = isEmissive ? 0.96f : 0.82f;
@@ -155,7 +187,7 @@ void bakeIsometricCube64(const BlockDef&        def,
                 const float uB  = 0.5f * (eyB / kDy + exB / kDx);
                 const float vB  = 0.5f * (eyB / kDy - exB / kDx);
                 if (uB >= 0.0f && uB < 1.0f && vB >= 0.0f && vB < 1.0f) {
-                    Rgba8 c = shadeRgba(sampleTileNearest(botPx ? botPx : topPx, tileSize, uB, vB), 0.52f, false);
+                    Rgba8 c = shadeRgba(sampleTile(botPx ? botPx : topPx, tileSize, uB, vB, smoothSample), 0.52f, false);
                     c.a     = static_cast<uint8_t>(static_cast<float>(c.a) * backAlphaScale);
                     blendPixelOver(outCanvas, x, y, c);
                 }
@@ -166,7 +198,7 @@ void bakeIsometricCube64(const BlockDef&        def,
                     const float yTop = (kTy + kDy) - u * kDy;
                     const float v = (py - yTop) / kH;
                     if (v >= 0.0f && v < 1.0f) {
-                        Rgba8 c = shadeRgba(sampleTileNearest(rightPx, tileSize, u, v), 0.58f, false);
+                        Rgba8 c = shadeRgba(sampleTile(rightPx, tileSize, u, v, smoothSample), 0.58f, false);
                         c.a     = static_cast<uint8_t>(static_cast<float>(c.a) * backAlphaScale);
                         blendPixelOver(outCanvas, x, y, c);
                     }
@@ -177,7 +209,7 @@ void bakeIsometricCube64(const BlockDef&        def,
                     const float yTop = kTy + u * kDy;
                     const float v = (py - yTop) / kH;
                     if (v >= 0.0f && v < 1.0f) {
-                        Rgba8 c = shadeRgba(sampleTileNearest(leftPx, tileSize, u, v), 0.65f, false);
+                        Rgba8 c = shadeRgba(sampleTile(leftPx, tileSize, u, v, smoothSample), 0.65f, false);
                         c.a     = static_cast<uint8_t>(static_cast<float>(c.a) * backAlphaScale);
                         blendPixelOver(outCanvas, x, y, c);
                     }
@@ -198,7 +230,7 @@ void bakeIsometricCube64(const BlockDef&        def,
             const float uT = 0.5f * (ey / kDy + ex / kDx);
             const float vT = 0.5f * (ey / kDy - ex / kDx);
             if (uT >= 0.0f && uT < 1.0f && vT >= 0.0f && vT < 1.0f) {
-                const Rgba8 c = shadeRgba(sampleTileNearest(topPx, tileSize, uT, vT), shadeTop, isAlphaTest);
+                const Rgba8 c = shadeRgba(sampleTile(topPx, tileSize, uT, vT, smoothSample), shadeTop, isAlphaTest);
                 blendPixelOver(outCanvas, x, y, c);
                 continue;
             }
@@ -209,7 +241,7 @@ void bakeIsometricCube64(const BlockDef&        def,
                 const float yTop = (kTy + kDy) + u * kDy;
                 const float v    = (py - yTop) / kH;
                 if (v >= 0.0f && v < 1.0f) {
-                    const Rgba8 c = shadeRgba(sampleTileNearest(leftPx, tileSize, u, v), shadeLeft, isAlphaTest);
+                    const Rgba8 c = shadeRgba(sampleTile(leftPx, tileSize, u, v, smoothSample), shadeLeft, isAlphaTest);
                     blendPixelOver(outCanvas, x, y, c);
                     continue;
                 }
@@ -221,7 +253,7 @@ void bakeIsometricCube64(const BlockDef&        def,
                 const float yTop = (kTy + 2.0f * kDy) - u * kDy;
                 const float v    = (py - yTop) / kH;
                 if (v >= 0.0f && v < 1.0f) {
-                    const Rgba8 c = shadeRgba(sampleTileNearest(rightPx, tileSize, u, v), shadeRight, isAlphaTest);
+                    const Rgba8 c = shadeRgba(sampleTile(rightPx, tileSize, u, v, smoothSample), shadeRight, isAlphaTest);
                     blendPixelOver(outCanvas, x, y, c);
                     continue;
                 }
@@ -232,33 +264,33 @@ void bakeIsometricCube64(const BlockDef&        def,
     applySubtleOutline(outCanvas, isTransparent ? 95u : 135u);
 }
 
-// Bake a crisp 64x64 2D flat icon (3x integer scale = 48x48 centered at offset 8,8) with subtle shadow.
-void bakeFlatIcon64(const uint8_t* srcRgba, uint32_t srcSize, IconCanvas& outCanvas) {
+// Bake a 64x64 2D flat icon (48x48 centered at offset 8,8) with subtle shadow.
+void bakeFlatIcon64(const uint8_t* srcRgba, uint32_t srcSize, bool smoothSample, IconCanvas& outCanvas) {
     outCanvas.fill(0u);
     if (!srcRgba || srcSize == 0) return;
 
     constexpr int kScaled = 48;
     constexpr int kOffset = (static_cast<int>(ICON_N) - kScaled) / 2; // 8
+    const bool    smooth  = smoothSample || (srcSize > static_cast<uint32_t>(kScaled));
 
     // Soft drop shadow at (+2, +2)
     for (int dy = 0; dy < kScaled; ++dy) {
-        const uint32_t sy = (static_cast<uint32_t>(dy) * srcSize) / static_cast<uint32_t>(kScaled);
+        const float v = (static_cast<float>(dy) + 0.5f) / static_cast<float>(kScaled);
         for (int dx = 0; dx < kScaled; ++dx) {
-            const uint32_t sx = (static_cast<uint32_t>(dx) * srcSize) / static_cast<uint32_t>(kScaled);
-            const size_t si   = (static_cast<size_t>(sy) * srcSize + sx) * 4u;
-            if (srcRgba[si + 3] >= 64u) {
+            const float u = (static_cast<float>(dx) + 0.5f) / static_cast<float>(kScaled);
+            const Rgba8 c = sampleTile(srcRgba, srcSize, u, v, smooth);
+            if (c.a >= 64u) {
                 blendPixelOver(outCanvas, kOffset + dx + 2, kOffset + dy + 2, { 0, 0, 0, 90 });
             }
         }
     }
 
-    // Crisp nearest-neighbor foreground blit
+    // Foreground blit (nearest for crisp pixel-art, bilinear for stylized linear / >48px icons)
     for (int dy = 0; dy < kScaled; ++dy) {
-        const uint32_t sy = (static_cast<uint32_t>(dy) * srcSize) / static_cast<uint32_t>(kScaled);
+        const float v = (static_cast<float>(dy) + 0.5f) / static_cast<float>(kScaled);
         for (int dx = 0; dx < kScaled; ++dx) {
-            const uint32_t sx = (static_cast<uint32_t>(dx) * srcSize) / static_cast<uint32_t>(kScaled);
-            const size_t si   = (static_cast<size_t>(sy) * srcSize + sx) * 4u;
-            const Rgba8 c{ srcRgba[si + 0], srcRgba[si + 1], srcRgba[si + 2], srcRgba[si + 3] };
+            const float u = (static_cast<float>(dx) + 0.5f) / static_cast<float>(kScaled);
+            const Rgba8 c = sampleTile(srcRgba, srcSize, u, v, smooth);
             blendPixelOver(outCanvas, kOffset + dx, kOffset + dy, c);
         }
     }
@@ -299,6 +331,7 @@ bool IconAtlas::init(const VulkanContext&     ctx,
     uint32_t baked3D = 0;
     uint32_t baked2D = 0;
 
+    const bool smoothFlat = (packData.filter == TextureFilterMode::Linear);
     const size_t itemCount = std::min<size_t>(items.count(), MAX_SLOTS);
     for (ItemId iid = 1; iid < itemCount; ++iid) {
         const ItemDef& def = items.get(iid);
@@ -309,14 +342,14 @@ bool IconAtlas::init(const VulkanContext&     ctx,
                 ++baked3D;
             } else {
                 const uint8_t* flatPx = getPackLayerPixels(packData, bdef.faceLayers[static_cast<size_t>(FaceDir::PosX)]);
-                bakeFlatIcon64(flatPx, packData.tileSize, canvas);
+                bakeFlatIcon64(flatPx, packData.tileSize, smoothFlat, canvas);
                 ++baked2D;
             }
             blitCanvasToAtlas(atlasPixels, def.atlasSlot, canvas);
         } else if (def.kind == ItemKind::Tool || def.kind == ItemKind::Material) {
             const auto* px2d = items.iconPixels2D(iid);
             if (px2d && !px2d->empty()) {
-                bakeFlatIcon64(px2d->data(), items.iconSize2D(iid), canvas);
+                bakeFlatIcon64(px2d->data(), items.iconSize2D(iid), smoothFlat, canvas);
                 blitCanvasToAtlas(atlasPixels, def.atlasSlot, canvas);
                 ++baked2D;
             }

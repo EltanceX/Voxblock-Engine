@@ -64,6 +64,7 @@ std::vector<std::string> getUtf8Args(int argc, char** argv) {
 voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
     voxel::EngineConfig cfg;
     bool explicitPack     = false;
+    bool explicitPacksDir = false;
     bool explicitShaders  = false;
     bool explicitSavesDir = false;
 
@@ -72,6 +73,11 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
         if (arg == "--pack" && i + 1 < args.size()) {
             cfg.resourcePackPath = args[++i];
             explicitPack = true;
+        } else if (arg == "--packs-dir" && i + 1 < args.size()) {
+            cfg.packsRootDir = args[++i];
+            explicitPacksDir = true;
+        } else if (arg == "--smoke-switch-pack" && i + 1 < args.size()) {
+            cfg.smokeSwitchPackPath = args[++i];
         } else if (arg == "--shaders" && i + 1 < args.size()) {
             cfg.shaderDir = args[++i];
             explicitShaders = true;
@@ -150,6 +156,13 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
         if (std::filesystem::is_regular_file(exeDir / "shaders" / "sky.vert.spv", ec) &&
             !std::filesystem::is_regular_file(exeDir / "CMakeCache.txt", ec)) {
             cfg.savesRootDir = voxel::pathToUtf8(exeDir / "saves");
+        }
+    }
+
+    if (!explicitPacksDir) {
+        if (std::filesystem::is_regular_file(exeDir / "shaders" / "sky.vert.spv", ec) &&
+            !std::filesystem::is_regular_file(exeDir / "CMakeCache.txt", ec)) {
+            cfg.packsRootDir = voxel::pathToUtf8(exeDir / "packs");
         }
     }
 

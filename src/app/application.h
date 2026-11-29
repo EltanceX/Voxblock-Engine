@@ -4,6 +4,7 @@
 #include "app/window.h"
 #include "assets/block_registry.h"
 #include "assets/item_registry.h"
+#include "assets/resource_pack_manager.h"
 #include "assets/texture_pack.h"
 #include "core/config.h"
 #include "io/codec_registry.h"
@@ -65,6 +66,9 @@ private:
     bool          exportCurrentWorldToSc(const std::filesystem::path& dstScPath,
                                          const ScExportOptions&       options,
                                          bool                         patchMode);
+    void          refreshResourcePacksList();
+    bool          switchResourcePack(const std::filesystem::path& packPath, bool initialStartup = false);
+    bool          reloadCurrentResourcePack();
 
     EngineConfig                m_config;
     Window                      m_window;
@@ -77,9 +81,17 @@ private:
     EditorUi                    m_editorUi;
     SkySettings                 m_sky;
     RenderSettings              m_renderSettings;
-    BlockRegistry               m_blockRegistry;
-    ItemRegistry                m_itemRegistry;
-    TexturePackData             m_texturePack;
+    BlockRegistry                 m_blockRegistry;
+    ItemRegistry                  m_itemRegistry;
+    TexturePackData               m_texturePack;
+    std::filesystem::path         m_packsRootDir;
+    std::filesystem::path         m_activePackPath;
+    std::filesystem::path         m_defaultFallbackPackPath;
+    ResourcePackInfo              m_activePackInfo{};
+    std::vector<ResourcePackInfo> m_availablePacks;
+    bool                          m_pendingReloadPack = false;
+    bool                          m_pendingSwitchPack = false;
+    std::filesystem::path         m_pendingSwitchPackPath;
     TerrainParams               m_terrainParams;
     StreamingSettings           m_streamingSettings;
     SaveSettings                m_saveSettings;

@@ -2,6 +2,7 @@
 
 #include "assets/block_registry.h"
 #include "assets/item_registry.h"
+#include "assets/resource_pack_manager.h"
 #include "io/mc_anvil_codec.h"
 #include "io/sc_world_codec.h"
 #include "io/world_persistence.h"
@@ -70,9 +71,12 @@ struct InteractionState {
 };
 
 struct DebugUiContext {
-    float                                 deltaSeconds       = 0.0f;
-    std::string                           resourcePackPath;
-    bool                                  resourcePackLoaded = false;
+    float                                     deltaSeconds       = 0.0f;
+    std::string                               resourcePackPath;
+    bool                                      resourcePackLoaded = false;
+    const ResourcePackInfo*                   activeResourcePack = nullptr;
+    const std::vector<ResourcePackInfo>*      availableResourcePacks = nullptr;
+    std::string                               packsRootUtf8;
     const std::vector<std::string>*           textureLayerNames   = nullptr;
     const BlockRegistry*                      blockRegistry       = nullptr;
     const ItemRegistry*                       itemRegistry        = nullptr;
@@ -148,6 +152,13 @@ struct DebugUiActions {
     bool                  exportScStandalone = false;
     bool                  exportScPatch      = false;
     ScExportOptions       exportScOptions;
+
+    // Resource Pack hot-swap & reload actions (P2)
+    bool                  scanResourcePacks  = false;
+    std::string           packsRootUtf8;
+    bool                  switchResourcePack = false;
+    std::filesystem::path targetResourcePackPath;
+    bool                  reloadResourcePack = false;
 };
 
 class DebugUi {
@@ -161,8 +172,15 @@ public:
     bool init(GLFWwindow* window, const Renderer& renderer);
     void shutdown();
 
+    // Must be called when GPU is idle and NOT inside an active ImGui frame:
+    // releaseIconAtlasTexture() BEFORE destroying old IconAtlas VkImageView/VkSampler,
+    // refreshIconAtlasTexture() AFTER uploading the new IconAtlas.
+    void releaseIconAtlasTexture();
+    void refreshIconAtlasTexture(const Renderer& renderer);
+
     void setMcSavesRootInput(const std::string& utf8Path);
     void setScSavesRootInput(const std::string& utf8Path);
+    void setPacksRootInput(const std::string& utf8Path);
 
     void toggleVisible() { m_visible = !m_visible; }
     bool isVisible() const { return m_visible; }
@@ -202,6 +220,7 @@ private:
     char             m_exportMcName[64]  = "VoxelEngine_Export";
     char             m_scSavesDir[320]{};
     char             m_exportScName[64]  = "VoxelEngine_SC";
+    char             m_packsRootDir[320] = "packs";
     bool             m_exportScAsZip     = false;
     bool             m_exportScCreative  = true;
     bool             m_exportScShiftY64  = false;
