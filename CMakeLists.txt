@@ -67,10 +67,13 @@ add_executable(voxel_engine
     src/io/sc_region.cpp
     src/io/sc_world_codec.cpp
     src/io/world_persistence.cpp
+    src/assets/mini_json.cpp
     src/assets/zip_reader.cpp
+    src/assets/pack_archive.cpp
     src/assets/block_registry.cpp
     src/assets/item_registry.cpp
     src/assets/texture_pack.cpp
+    src/assets/resource_pack_manager.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
     src/voxel/edit_history.cpp

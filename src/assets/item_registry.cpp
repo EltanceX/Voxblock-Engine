@@ -1,6 +1,7 @@
 #include "assets/item_registry.h"
-#include "assets/zip_reader.h"
+#include "assets/pack_archive.h"
 #include "core/log.h"
+#include "io/world_codec.h"
 
 #pragma warning(push, 0)
 #include <stb_image.h>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace voxel {
 
@@ -30,9 +32,14 @@ ItemCategory classifyBlockCategory(BlockId id) noexcept {
     return ItemCategory::Building;
 }
 
-bool decodeItemIcon16FromZip(const ZipReader& zip, const std::string& zipPath, std::vector<uint8_t>& outRgba16) {
+bool decodeItemIconFromArchive(const IPackArchive&   archive,
+                               std::string_view      relPath,
+                               uint32_t              requestedSize,
+                               std::vector<uint8_t>& outRgba,
+                               uint32_t&             outSize) {
+    if (!archive.isOpen()) return false;
     std::vector<uint8_t> compressed;
-    if (!zip.extractFile(zipPath, compressed)) {
+    if (!archive.readFile(relPath, compressed)) {
         return false;
     }
 
@@ -50,18 +57,26 @@ bool decodeItemIcon16FromZip(const ZipReader& zip, const std::string& zipPath, s
         srcH = w;
     }
 
-    constexpr uint32_t N = ItemRegistry::ITEM_ICON_SRC_SIZE;
-    outRgba16.resize(static_cast<size_t>(N) * N * 4u);
-    for (uint32_t dy = 0; dy < N; ++dy) {
-        const uint32_t sy = (dy * static_cast<uint32_t>(srcH)) / N;
-        for (uint32_t dx = 0; dx < N; ++dx) {
-            const uint32_t sx = (dx * static_cast<uint32_t>(w)) / N;
-            const size_t si   = (static_cast<size_t>(sy) * static_cast<size_t>(w) + sx) * 4u;
-            const size_t di   = (static_cast<size_t>(dy) * N + dx) * 4u;
-            outRgba16[di + 0] = decoded[si + 0];
-            outRgba16[di + 1] = decoded[si + 1];
-            outRgba16[di + 2] = decoded[si + 2];
-            outRgba16[di + 3] = decoded[si + 3];
+    const uint32_t N = (requestedSize > 0)
+        ? normalizePackTileSize(requestedSize)
+        : normalizePackTileSize(static_cast<uint32_t>(w));
+    outSize = N;
+    outRgba.resize(static_cast<size_t>(N) * N * 4u);
+
+    if (static_cast<uint32_t>(w) == N && static_cast<uint32_t>(srcH) == N) {
+        std::memcpy(outRgba.data(), decoded, outRgba.size());
+    } else {
+        for (uint32_t dy = 0; dy < N; ++dy) {
+            const uint32_t sy = (dy * static_cast<uint32_t>(srcH)) / N;
+            for (uint32_t dx = 0; dx < N; ++dx) {
+                const uint32_t sx = (dx * static_cast<uint32_t>(w)) / N;
+                const size_t si   = (static_cast<size_t>(sy) * static_cast<size_t>(w) + sx) * 4u;
+                const size_t di   = (static_cast<size_t>(dy) * N + dx) * 4u;
+                outRgba[di + 0] = decoded[si + 0];
+                outRgba[di + 1] = decoded[si + 1];
+                outRgba[di + 2] = decoded[si + 2];
+                outRgba[di + 3] = decoded[si + 3];
+            }
         }
     }
 
@@ -69,7 +84,44 @@ bool decodeItemIcon16FromZip(const ZipReader& zip, const std::string& zipPath, s
     return true;
 }
 
-// Clean procedural 16x16 fallback 2D icon when ZIP is unavailable or an entry is absent.
+bool tryLoadItemIconFromTier(const IPackArchive*   archive,
+                             ResourcePackFormat    format,
+                             const char*           engineFile,
+                             const char*           mcFile,
+                             uint32_t              requestedSize,
+                             std::vector<uint8_t>& outRgba,
+                             uint32_t&             outSize) {
+    if (!archive || !archive->isOpen()) return false;
+
+    if (format == ResourcePackFormat::EngineNativeV1) {
+        if (decodeItemIconFromArchive(*archive, std::string("textures/items/") + engineFile,
+                                      requestedSize, outRgba, outSize)) {
+            return true;
+        }
+        if (std::strcmp(engineFile, mcFile) != 0) {
+            if (decodeItemIconFromArchive(*archive, std::string("textures/items/") + mcFile,
+                                          requestedSize, outRgba, outSize)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // MinecraftLegacy
+    if (decodeItemIconFromArchive(*archive, std::string("assets/minecraft/textures/item/") + mcFile,
+                                  requestedSize, outRgba, outSize)) {
+        return true;
+    }
+    if (std::strcmp(engineFile, mcFile) != 0) {
+        if (decodeItemIconFromArchive(*archive, std::string("assets/minecraft/textures/item/") + engineFile,
+                                      requestedSize, outRgba, outSize)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Clean procedural 16x16 fallback 2D icon when pack is unavailable or an entry is absent.
 std::vector<uint8_t> makeFallbackItemIcon16(uint8_t r, uint8_t g, uint8_t b, bool diagonalTool) {
     constexpr uint32_t N = ItemRegistry::ITEM_ICON_SRC_SIZE;
     std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4u, 0u);
@@ -154,11 +206,17 @@ ItemId ItemRegistry::registerItem(ItemDef def) {
     return newId;
 }
 
-void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std::string& resourcePackZipPath) {
+void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
+                                              const IPackArchive*  primaryArchive,
+                                              ResourcePackFormat   primaryFormat,
+                                              const IPackArchive*  fallbackArchive,
+                                              ResourcePackFormat   fallbackFormat,
+                                              uint32_t             targetIconSize) {
     m_items.clear();
     m_blockToItem.clear();
     m_idByNamespace.clear();
     m_itemIconPixels.clear();
+    m_itemIconSizes.clear();
     m_loaded2DIconCount = 0;
 
     // Slot 0: None / Air
@@ -190,12 +248,13 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
         m_blockToItem[bid] = iid;
     }
 
-    // 2. Register classic 2D Tools & Materials (icons loaded from Quadral ZIP textures/item/*.png)
+    // 2. Register classic 2D Tools & Materials
     struct Builtin2DItemSpec {
         ItemKind    kind;
         const char* name;
         const char* namespacedId;
-        const char* zipPngPath;
+        const char* engineFile;
+        const char* mcFile;
         uint8_t     fbR;
         uint8_t     fbG;
         uint8_t     fbB;
@@ -203,26 +262,23 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
     };
 
     const Builtin2DItemSpec specs[] = {
-        { ItemKind::Tool,     "Terrain Brush",   "engine:brush",           "assets/minecraft/textures/item/brush.png",           215, 165,  88, true  },
-        { ItemKind::Tool,     "Diamond Pickaxe", "engine:diamond_pickaxe", "assets/minecraft/textures/item/diamond_pickaxe.png",  64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Shovel",  "engine:diamond_shovel",  "assets/minecraft/textures/item/diamond_shovel.png",   64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Axe",     "engine:diamond_axe",     "assets/minecraft/textures/item/diamond_axe.png",      64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Sword",   "engine:diamond_sword",   "assets/minecraft/textures/item/diamond_sword.png",    64, 224, 224, true  },
-        { ItemKind::Tool,     "Bucket",          "engine:bucket",          "assets/minecraft/textures/item/bucket.png",          190, 195, 205, false },
-        { ItemKind::Tool,     "Water Bucket",    "engine:water_bucket",    "assets/minecraft/textures/item/water_bucket.png",     60, 145, 235, false },
-        { ItemKind::Tool,     "Lava Bucket",     "engine:lava_bucket",     "assets/minecraft/textures/item/lava_bucket.png",     245, 115,  30, false },
-        { ItemKind::Tool,     "Compass",         "engine:compass",         "assets/minecraft/textures/item/compass_00.png",      210,  60,  60, false },
-        { ItemKind::Tool,     "Flint & Steel",   "engine:flint_and_steel", "assets/minecraft/textures/item/flint_and_steel.png", 175, 180, 190, true  },
-        { ItemKind::Material, "Coal",            "engine:coal",            "assets/minecraft/textures/item/coal.png",             48,  48,  54, false },
-        { ItemKind::Material, "Iron Ingot",      "engine:iron_ingot",      "assets/minecraft/textures/item/iron_ingot.png",      215, 218, 222, false },
-        { ItemKind::Material, "Gold Ingot",      "engine:gold_ingot",      "assets/minecraft/textures/item/gold_ingot.png",      245, 205,  60, false },
-        { ItemKind::Material, "Diamond",         "engine:diamond",         "assets/minecraft/textures/item/diamond.png",          75, 235, 235, false },
-        { ItemKind::Material, "Stick",           "engine:stick",           "assets/minecraft/textures/item/stick.png",           150, 104,  54, true  },
-        { ItemKind::Material, "Apple",           "engine:apple",           "assets/minecraft/textures/item/apple.png",           225,  48,  48, false },
+        { ItemKind::Tool,     "Terrain Brush",   "engine:brush",           "brush.png",           "brush.png",           215, 165,  88, true  },
+        { ItemKind::Tool,     "Diamond Pickaxe", "engine:diamond_pickaxe", "diamond_pickaxe.png", "diamond_pickaxe.png",  64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Shovel",  "engine:diamond_shovel",  "diamond_shovel.png",  "diamond_shovel.png",   64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Axe",     "engine:diamond_axe",     "diamond_axe.png",     "diamond_axe.png",      64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Sword",   "engine:diamond_sword",   "diamond_sword.png",   "diamond_sword.png",    64, 224, 224, true  },
+        { ItemKind::Tool,     "Bucket",          "engine:bucket",          "bucket.png",          "bucket.png",          190, 195, 205, false },
+        { ItemKind::Tool,     "Water Bucket",    "engine:water_bucket",    "water_bucket.png",    "water_bucket.png",     60, 145, 235, false },
+        { ItemKind::Tool,     "Lava Bucket",     "engine:lava_bucket",     "lava_bucket.png",     "lava_bucket.png",     245, 115,  30, false },
+        { ItemKind::Tool,     "Compass",         "engine:compass",         "compass.png",         "compass_00.png",      210,  60,  60, false },
+        { ItemKind::Tool,     "Flint & Steel",   "engine:flint_and_steel", "flint_and_steel.png", "flint_and_steel.png", 175, 180, 190, true  },
+        { ItemKind::Material, "Coal",            "engine:coal",            "coal.png",            "coal.png",             48,  48,  54, false },
+        { ItemKind::Material, "Iron Ingot",      "engine:iron_ingot",      "iron_ingot.png",      "iron_ingot.png",      215, 218, 222, false },
+        { ItemKind::Material, "Gold Ingot",      "engine:gold_ingot",      "gold_ingot.png",      "gold_ingot.png",      245, 205,  60, false },
+        { ItemKind::Material, "Diamond",         "engine:diamond",         "diamond.png",         "diamond.png",          75, 235, 235, false },
+        { ItemKind::Material, "Stick",           "engine:stick",           "stick.png",           "stick.png",           150, 104,  54, true  },
+        { ItemKind::Material, "Apple",           "engine:apple",           "apple.png",           "apple.png",           225,  48,  48, false },
     };
-
-    ZipReader zip;
-    const bool zipOpened = !resourcePackZipPath.empty() && zip.open(resourcePackZipPath);
 
     for (const auto& s : specs) {
         ItemDef idef{};
@@ -231,16 +287,26 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
         idef.blockId         = Block::Air;
         idef.name            = s.name;
         idef.namespacedId    = s.namespacedId;
-        idef.iconTexturePath = s.zipPngPath;
+        idef.iconTexturePath = s.engineFile;
         const ItemId iid     = registerItem(std::move(idef));
 
-        std::vector<uint8_t> rgba16;
-        if (zipOpened && decodeItemIcon16FromZip(zip, s.zipPngPath, rgba16)) {
+        std::vector<uint8_t> rgba;
+        uint32_t             iconSize = ITEM_ICON_SRC_SIZE;
+        bool                 loaded   = tryLoadItemIconFromTier(
+            primaryArchive, primaryFormat, s.engineFile, s.mcFile, targetIconSize, rgba, iconSize);
+        if (!loaded) {
+            loaded = tryLoadItemIconFromTier(
+                fallbackArchive, fallbackFormat, s.engineFile, s.mcFile, targetIconSize, rgba, iconSize);
+        }
+
+        if (loaded) {
             ++m_loaded2DIconCount;
         } else {
-            rgba16 = makeFallbackItemIcon16(s.fbR, s.fbG, s.fbB, s.diagonalTool);
+            rgba     = makeFallbackItemIcon16(s.fbR, s.fbG, s.fbB, s.diagonalTool);
+            iconSize = ITEM_ICON_SRC_SIZE;
         }
-        m_itemIconPixels.emplace(iid, std::move(rgba16));
+        m_itemIconPixels.emplace(iid, std::move(rgba));
+        m_itemIconSizes.emplace(iid, iconSize);
     }
 
     log::info("ItemRegistry built: %zu total items (%zu blocks + %u/%zu 2D pack icons)",
@@ -248,6 +314,18 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
               blocks.count() > 0 ? blocks.count() - 1 : 0,
               m_loaded2DIconCount,
               std::size(specs));
+}
+
+void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std::string& resourcePackPath) {
+    std::unique_ptr<IPackArchive> archive;
+    ResourcePackFormat            format = ResourcePackFormat::MinecraftLegacy;
+    if (!resourcePackPath.empty()) {
+        archive = openPackArchive(pathFromUtf8(resourcePackPath));
+        if (archive && archive->hasFile("pack.json")) {
+            format = ResourcePackFormat::EngineNativeV1;
+        }
+    }
+    buildFromBlocksAndArchives(blocks, archive.get(), format, nullptr, ResourcePackFormat::MinecraftLegacy, 0);
 }
 
 std::optional<ItemId> ItemRegistry::findByNamespace(std::string_view namespacedId) const {
@@ -261,6 +339,11 @@ std::optional<ItemId> ItemRegistry::findByNamespace(std::string_view namespacedI
 const std::vector<uint8_t>* ItemRegistry::iconPixels2D(ItemId id) const noexcept {
     auto it = m_itemIconPixels.find(id);
     return (it != m_itemIconPixels.end()) ? &it->second : nullptr;
+}
+
+uint32_t ItemRegistry::iconSize2D(ItemId id) const noexcept {
+    auto it = m_itemIconSizes.find(id);
+    return (it != m_itemIconSizes.end()) ? it->second : ITEM_ICON_SRC_SIZE;
 }
 
 const char* ItemRegistry::categoryName(ItemCategory cat) noexcept {

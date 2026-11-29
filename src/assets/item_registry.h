@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/block_registry.h"
+#include "assets/texture_pack.h"
 
 #include <cstdint>
 #include <optional>
@@ -10,6 +11,8 @@
 #include <vector>
 
 namespace voxel {
+
+class IPackArchive;
 
 using ItemId = uint16_t;
 
@@ -40,11 +43,11 @@ struct ItemDef {
     BlockId      blockId         = Block::Air; // Valid only when kind == ItemKind::Block
     std::string  name;
     std::string  namespacedId;
-    std::string  iconTexturePath; // ZIP path for 2D items (e.g. "assets/minecraft/textures/item/brush.png")
+    std::string  iconTexturePath; // Canonical relative key (e.g. "brush.png")
     uint16_t     atlasSlot       = 0;
 };
 
-// Unified registry for both placeable blocks (1..80) and 2D tools/materials.
+// Unified registry for both placeable blocks (1..80) and 2D tools/materials (81..96).
 // Hotbar & Creative Inventory operate uniformly on ItemId.
 class ItemRegistry {
 public:
@@ -52,7 +55,18 @@ public:
 
     ItemRegistry();
 
-    void buildFromBlocksAndPack(const BlockRegistry& blocks, const std::string& resourcePackZipPath);
+    // Dual-format pack loader with 3-tier fallback (Primary -> Fallback -> Procedural).
+    // Supports Engine Pack v1 (textures/items/*.png) and Minecraft Legacy (assets/minecraft/textures/item/*.png)
+    // at arbitrary square resolutions (16/32/64/128).
+    void buildFromBlocksAndArchives(const BlockRegistry& blocks,
+                                    const IPackArchive*  primaryArchive,
+                                    ResourcePackFormat   primaryFormat,
+                                    const IPackArchive*  fallbackArchive = nullptr,
+                                    ResourcePackFormat   fallbackFormat  = ResourcePackFormat::MinecraftLegacy,
+                                    uint32_t             targetIconSize  = 0);
+
+    // Legacy convenience wrapper for loading directly from a single pack path (ZIP or directory).
+    void buildFromBlocksAndPack(const BlockRegistry& blocks, const std::string& resourcePackPath);
 
     const ItemDef& get(ItemId id) const noexcept {
         return (id < m_items.size()) ? m_items[id] : m_items[Item::None];
@@ -67,19 +81,21 @@ public:
     size_t count() const noexcept { return m_items.size(); }
     uint32_t loaded2DIconCount() const noexcept { return m_loaded2DIconCount; }
 
-    // Returns 16x16 RGBA8 pixel data (1024 bytes) for non-block 2D items, or nullptr if not present.
+    // Returns RGBA8 pixel data (iconSize2D(id)^2 * 4 bytes) for non-block 2D items, or nullptr if not present.
     const std::vector<uint8_t>* iconPixels2D(ItemId id) const noexcept;
+    uint32_t                    iconSize2D(ItemId id) const noexcept;
 
     static const char* categoryName(ItemCategory cat) noexcept;
 
 private:
     ItemId registerItem(ItemDef def);
 
-    std::vector<ItemDef>                       m_items;
-    std::vector<ItemId>                        m_blockToItem;
-    std::unordered_map<std::string, ItemId>    m_idByNamespace;
+    std::vector<ItemDef>                             m_items;
+    std::vector<ItemId>                              m_blockToItem;
+    std::unordered_map<std::string, ItemId>          m_idByNamespace;
     std::unordered_map<ItemId, std::vector<uint8_t>> m_itemIconPixels;
-    uint32_t                                   m_loaded2DIconCount = 0;
+    std::unordered_map<ItemId, uint32_t>             m_itemIconSizes;
+    uint32_t                                         m_loaded2DIconCount = 0;
 };
 
 } // namespace voxel

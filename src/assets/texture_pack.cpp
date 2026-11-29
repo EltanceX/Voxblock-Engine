@@ -1,6 +1,8 @@
 #include "assets/texture_pack.h"
-#include "assets/zip_reader.h"
+#include "assets/mini_json.h"
+#include "assets/pack_archive.h"
 #include "core/log.h"
+#include "io/world_codec.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #pragma warning(push, 0)
@@ -9,14 +11,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <cstring>
+#include <optional>
+#include <unordered_map>
 
 namespace voxel {
 
 namespace {
 
-constexpr uint32_t    TILE_SIZE        = 16;
-constexpr const char* BLOCK_TEX_PREFIX = "assets/minecraft/textures/block/";
+constexpr const char* ENGINE_BLOCK_PREFIX = "textures/blocks/";
+constexpr const char* MC_BLOCK_PREFIX     = "assets/minecraft/textures/block/";
 
 struct RgbaColor {
     uint8_t r = 255;
@@ -25,14 +31,83 @@ struct RgbaColor {
     uint8_t a = 255;
 };
 
-using TilePixels = std::array<uint8_t, TILE_SIZE * TILE_SIZE * 4>;
+struct FaceTexSpec {
+    std::string png;
+    std::string overlayPng;       // Optional overlay PNG (e.g. grass_block_side_overlay.png)
+    bool        mcDefaultTint  = false; // Apply defaultTint only when effective pack tint mode is McGrayscale
+    bool        explicitTint   = false; // Apply tint unconditionally (from blocks.json)
+    RgbaColor   tint           = { 255, 255, 255, 255 };
+    bool        overrideAlpha  = false;
+    bool        isAlphaTest    = false;
+};
 
-TilePixels makeMissingTile() {
-    TilePixels px{};
-    for (uint32_t y = 0; y < TILE_SIZE; ++y) {
-        for (uint32_t x = 0; x < TILE_SIZE; ++x) {
-            const bool   magenta = (((x / 4) + (y / 4)) & 1) == 0;
-            const size_t idx     = (static_cast<size_t>(y) * TILE_SIZE + x) * 4;
+struct BlockSpec {
+    BlockId                     id           = Block::Air;
+    std::string                 name;
+    std::string                 namespacedId;
+    BlockRenderLayer            renderLayer  = BlockRenderLayer::Opaque;
+    BlockShape                  shape        = BlockShape::Cube;
+    bool                        isSolid      = true;
+    bool                        castsAO      = true;
+    bool                        selectable   = true;
+    bool                        cullSameType = false;
+    uint8_t                     emission     = 0;
+    std::array<FaceTexSpec, 6>  faces{}; // FaceDir: +X, -X, +Y, -Y, +Z (front), -Z
+};
+
+const char* blockPrefixForFormat(ResourcePackFormat fmt) noexcept {
+    return (fmt == ResourcePackFormat::EngineNativeV1) ? ENGINE_BLOCK_PREFIX : MC_BLOCK_PREFIX;
+}
+
+bool parseHexColor(std::string_view hex, RgbaColor& outColor, bool& outHasAlpha) {
+    if (!hex.empty() && hex.front() == '#') {
+        hex.remove_prefix(1);
+    }
+    if (hex.size() != 6 && hex.size() != 8) {
+        return false;
+    }
+    auto hexByte = [&](size_t pos, uint8_t& out) -> bool {
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        const int hi = nibble(hex[pos]);
+        const int lo = nibble(hex[pos + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out = static_cast<uint8_t>((hi << 4) | lo);
+        return true;
+    };
+
+    if (!hexByte(0, outColor.r) || !hexByte(2, outColor.g) || !hexByte(4, outColor.b)) {
+        return false;
+    }
+    if (hex.size() == 8) {
+        if (!hexByte(6, outColor.a)) return false;
+        outHasAlpha = true;
+    } else {
+        outColor.a  = 255;
+        outHasAlpha = false;
+    }
+    return true;
+}
+
+std::string toLowerAscii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+std::vector<uint8_t> makeMissingTile(uint32_t tileSize) {
+    std::vector<uint8_t> px(static_cast<size_t>(tileSize) * tileSize * 4u, 255u);
+    const uint32_t cell = std::max<uint32_t>(1u, tileSize / 4u);
+    for (uint32_t y = 0; y < tileSize; ++y) {
+        for (uint32_t x = 0; x < tileSize; ++x) {
+            const bool   magenta = (((x / cell) + (y / cell)) & 1u) == 0u;
+            const size_t idx     = (static_cast<size_t>(y) * tileSize + x) * 4u;
             px[idx + 0] = magenta ? 245 : 22;
             px[idx + 1] = magenta ? 30  : 22;
             px[idx + 2] = magenta ? 235 : 22;
@@ -42,11 +117,79 @@ TilePixels makeMissingTile() {
     return px;
 }
 
-bool decodeTileFromZip(const ZipReader& zip, const std::string& pngName, TilePixels& outTile) {
+void resampleTileRgba(const uint8_t*       src,
+                      uint32_t             srcW,
+                      uint32_t             srcH,
+                      uint32_t             dstSize,
+                      TextureFilterMode    filter,
+                      std::vector<uint8_t>& outDst) {
+    outDst.resize(static_cast<size_t>(dstSize) * dstSize * 4u);
+    if (srcW == dstSize && srcH == dstSize) {
+        std::memcpy(outDst.data(), src, outDst.size());
+        return;
+    }
+
+    const bool useBilinear = (filter == TextureFilterMode::Linear) || (srcW > dstSize) || (srcH > dstSize);
+    if (!useBilinear) {
+        for (uint32_t dy = 0; dy < dstSize; ++dy) {
+            const uint32_t sy = (dy * srcH) / dstSize;
+            for (uint32_t dx = 0; dx < dstSize; ++dx) {
+                const uint32_t sx     = (dx * srcW) / dstSize;
+                const size_t   srcIdx = (static_cast<size_t>(sy) * srcW + sx) * 4u;
+                const size_t   dstIdx = (static_cast<size_t>(dy) * dstSize + dx) * 4u;
+                outDst[dstIdx + 0] = src[srcIdx + 0];
+                outDst[dstIdx + 1] = src[srcIdx + 1];
+                outDst[dstIdx + 2] = src[srcIdx + 2];
+                outDst[dstIdx + 3] = src[srcIdx + 3];
+            }
+        }
+        return;
+    }
+
+    // Smooth bilinear resampling for stylized linear packs or downscaling
+    const float scaleX = static_cast<float>(srcW) / static_cast<float>(dstSize);
+    const float scaleY = static_cast<float>(srcH) / static_cast<float>(dstSize);
+    for (uint32_t dy = 0; dy < dstSize; ++dy) {
+        const float fy = (static_cast<float>(dy) + 0.5f) * scaleY - 0.5f;
+        const int   y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, static_cast<int>(srcH) - 1);
+        const int   y1 = std::clamp(y0 + 1, 0, static_cast<int>(srcH) - 1);
+        const float ty = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+
+        for (uint32_t dx = 0; dx < dstSize; ++dx) {
+            const float fx = (static_cast<float>(dx) + 0.5f) * scaleX - 0.5f;
+            const int   x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, static_cast<int>(srcW) - 1);
+            const int   x1 = std::clamp(x0 + 1, 0, static_cast<int>(srcW) - 1);
+            const float tx = std::clamp(fx - static_cast<float>(x0), 0.0f, 1.0f);
+
+            const size_t i00 = (static_cast<size_t>(y0) * srcW + static_cast<size_t>(x0)) * 4u;
+            const size_t i10 = (static_cast<size_t>(y0) * srcW + static_cast<size_t>(x1)) * 4u;
+            const size_t i01 = (static_cast<size_t>(y1) * srcW + static_cast<size_t>(x0)) * 4u;
+            const size_t i11 = (static_cast<size_t>(y1) * srcW + static_cast<size_t>(x1)) * 4u;
+
+            const size_t dstIdx = (static_cast<size_t>(dy) * dstSize + dx) * 4u;
+            for (int c = 0; c < 4; ++c) {
+                const float top = static_cast<float>(src[i00 + c]) * (1.0f - tx) +
+                                  static_cast<float>(src[i10 + c]) * tx;
+                const float bot = static_cast<float>(src[i01 + c]) * (1.0f - tx) +
+                                  static_cast<float>(src[i11 + c]) * tx;
+                const float val = top * (1.0f - ty) + bot * ty;
+                outDst[dstIdx + c] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(val)), 0, 255));
+            }
+        }
+    }
+}
+
+bool decodeTileFromArchive(const IPackArchive&   archive,
+                           ResourcePackFormat    format,
+                           const std::string&    pngName,
+                           uint32_t              tileSize,
+                           TextureFilterMode     filter,
+                           std::vector<uint8_t>& outTile) {
+    if (pngName.empty() || !archive.isOpen()) return false;
+
     std::vector<uint8_t> compressed;
-    const std::string    fullPath = std::string(BLOCK_TEX_PREFIX) + pngName;
-    if (!zip.extractFile(fullPath, compressed)) {
-        log::warn("Texture not found in ZIP: %s", fullPath.c_str());
+    const std::string    fullPath = std::string(blockPrefixForFormat(format)) + pngName;
+    if (!archive.readFile(fullPath, compressed)) {
         return false;
     }
 
@@ -54,35 +197,25 @@ bool decodeTileFromZip(const ZipReader& zip, const std::string& pngName, TilePix
     stbi_uc* decoded = stbi_load_from_memory(
         compressed.data(), static_cast<int>(compressed.size()), &w, &h, &channels, 4);
     if (!decoded || w <= 0 || h <= 0) {
-        log::warn("Failed to decode PNG: %s", pngName.c_str());
+        log::warn("Failed to decode PNG: %s", fullPath.c_str());
         if (decoded) stbi_image_free(decoded);
         return false;
     }
 
-    // Minecraft animated vertical strips (e.g. water_still.png 16x256, lava_still.png 16x320) -> top frame
+    // Animated vertical strips (e.g. water_still.png 16x256, lava_still.png 32x640) -> top frame
     int srcHeight = h;
     if (h > w && (h % w) == 0) {
         srcHeight = w;
     }
 
-    for (uint32_t dy = 0; dy < TILE_SIZE; ++dy) {
-        const uint32_t sy = (dy * static_cast<uint32_t>(srcHeight)) / TILE_SIZE;
-        for (uint32_t dx = 0; dx < TILE_SIZE; ++dx) {
-            const uint32_t sx     = (dx * static_cast<uint32_t>(w)) / TILE_SIZE;
-            const size_t   srcIdx = (static_cast<size_t>(sy) * static_cast<size_t>(w) + sx) * 4;
-            const size_t   dstIdx = (static_cast<size_t>(dy) * TILE_SIZE + dx) * 4;
-            outTile[dstIdx + 0]   = decoded[srcIdx + 0];
-            outTile[dstIdx + 1]   = decoded[srcIdx + 1];
-            outTile[dstIdx + 2]   = decoded[srcIdx + 2];
-            outTile[dstIdx + 3]   = decoded[srcIdx + 3];
-        }
-    }
+    resampleTileRgba(decoded, static_cast<uint32_t>(w), static_cast<uint32_t>(srcHeight),
+                     tileSize, filter, outTile);
 
     stbi_image_free(decoded);
     return true;
 }
 
-void applyTint(TilePixels& tile, RgbaColor tint, bool overrideAlpha = false) {
+void applyTint(std::vector<uint8_t>& tile, RgbaColor tint, bool overrideAlpha) {
     for (size_t i = 0; i < tile.size(); i += 4) {
         tile[i + 0] = static_cast<uint8_t>((static_cast<uint32_t>(tile[i + 0]) * tint.r) / 255u);
         tile[i + 1] = static_cast<uint8_t>((static_cast<uint32_t>(tile[i + 1]) * tint.g) / 255u);
@@ -93,9 +226,10 @@ void applyTint(TilePixels& tile, RgbaColor tint, bool overrideAlpha = false) {
     }
 }
 
-TilePixels compositeOverlay(const TilePixels& base, const TilePixels& overlay) {
-    TilePixels out = base;
-    for (size_t i = 0; i < out.size(); i += 4) {
+std::vector<uint8_t> compositeOverlay(const std::vector<uint8_t>& base, const std::vector<uint8_t>& overlay) {
+    std::vector<uint8_t> out = base;
+    const size_t         n   = std::min(base.size(), overlay.size());
+    for (size_t i = 0; i < n; i += 4) {
         const uint32_t a    = overlay[i + 3];
         const uint32_t invA = 255u - a;
         out[i + 0] = static_cast<uint8_t>((overlay[i + 0] * a + base[i + 0] * invA) / 255u);
@@ -106,59 +240,110 @@ TilePixels compositeOverlay(const TilePixels& base, const TilePixels& overlay) {
     return out;
 }
 
+bool resolveEffectiveMcTint(const IPackArchive* archive, ResourcePackFormat format, PackTintMode mode) {
+    if (mode == PackTintMode::McGrayscale) return true;
+    if (mode == PackTintMode::None)        return false;
+    // PackTintMode::Auto: inspect whether grass_block_side_overlay.png exists in the archive
+    if (!archive || !archive->isOpen()) return (format == ResourcePackFormat::MinecraftLegacy);
+    return archive->hasFile(std::string(blockPrefixForFormat(format)) + "grass_block_side_overlay.png");
+}
+
 class LayerBuilder {
 public:
-    LayerBuilder(const ZipReader& zip, TexturePackData& out)
-        : m_zip(zip), m_out(out) {
-        m_out.tileSize   = TILE_SIZE;
+    LayerBuilder(const PackArchiveLoadDesc& desc,
+                 uint32_t                   tileSize,
+                 bool                       primaryUseMcTint,
+                 bool                       fallbackUseMcTint,
+                 TexturePackData&           out)
+        : m_desc(desc),
+          m_tileSize(tileSize),
+          m_primaryUseMcTint(primaryUseMcTint),
+          m_fallbackUseMcTint(fallbackUseMcTint),
+          m_out(out) {
+        m_out.tileSize   = tileSize;
+        m_out.filter     = desc.filter;
         m_out.layerCount = 0;
         m_out.layerNames.clear();
         m_out.layerIsAlphaTest.clear();
         m_out.pixels.clear();
-        appendLayer("missing", makeMissingTile(), false);
+        appendLayer("missing", makeMissingTile(tileSize), false);
     }
 
-    uint16_t addSimple(const std::string& pngName, bool isAlphaTest = false) {
-        TilePixels tile{};
-        if (!decodeTileFromZip(m_zip, pngName, tile)) {
-            return 0;
-        }
-        return appendLayer(pngName, tile, isAlphaTest);
-    }
+    uint16_t buildFaceLayer(const FaceTexSpec& spec) {
+        if (spec.png.empty()) return 0;
 
-    uint16_t addTinted(const std::string& pngName,
-                       RgbaColor          tint,
-                       bool               overrideAlpha,
-                       bool               isAlphaTest,
-                       const std::string& label) {
-        TilePixels tile{};
-        if (!decodeTileFromZip(m_zip, pngName, tile)) {
-            return 0;
-        }
-        applyTint(tile, tint, overrideAlpha);
-        return appendLayer(label, tile, isAlphaTest);
-    }
+        // Decode base texture through 3-tier fallback chain: Primary -> Fallback -> Missing
+        std::vector<uint8_t> baseTile;
+        bool                 fromPrimary = false;
+        bool                 loaded      = false;
 
-    uint16_t addComposited(const std::string& basePng,
-                           const std::string& overlayPng,
-                           RgbaColor          overlayTint,
-                           const std::string& label) {
-        TilePixels base{};
-        TilePixels overlay{};
-        const bool hasBase    = decodeTileFromZip(m_zip, basePng, base);
-        const bool hasOverlay = decodeTileFromZip(m_zip, overlayPng, overlay);
-        if (!hasBase) {
+        if (m_desc.primaryArchive && m_desc.primaryArchive->isOpen()) {
+            loaded = decodeTileFromArchive(*m_desc.primaryArchive, m_desc.primaryFormat,
+                                           spec.png, m_tileSize, m_desc.filter, baseTile);
+            fromPrimary = loaded;
+        }
+        if (!loaded && m_desc.fallbackArchive && m_desc.fallbackArchive->isOpen()) {
+            loaded = decodeTileFromArchive(*m_desc.fallbackArchive, m_desc.fallbackFormat,
+                                           spec.png, m_tileSize, m_desc.filter, baseTile);
+            fromPrimary = false;
+        }
+        if (!loaded) {
             return 0;
         }
-        if (hasOverlay) {
-            applyTint(overlay, overlayTint, false);
-            return appendLayer(label, compositeOverlay(base, overlay), false);
+
+        const bool tierUsesMcTint = fromPrimary ? m_primaryUseMcTint : m_fallbackUseMcTint;
+        const bool shouldTint     = spec.explicitTint || (spec.mcDefaultTint && tierUsesMcTint);
+
+        // Compute cache key so identical layers are shared cleanly
+        std::string cacheKey;
+        cacheKey.reserve(96);
+        cacheKey.append(fromPrimary ? "P|" : "F|");
+        cacheKey.append(spec.png);
+        cacheKey.push_back('|');
+        cacheKey.append(spec.overlayPng);
+        cacheKey.push_back('|');
+        cacheKey.push_back(shouldTint ? '1' : '0');
+        if (shouldTint) {
+            char tintBuf[32];
+            std::snprintf(tintBuf, sizeof(tintBuf), ":%02x%02x%02x%02x:%d",
+                          spec.tint.r, spec.tint.g, spec.tint.b, spec.tint.a,
+                          spec.overrideAlpha ? 1 : 0);
+            cacheKey.append(tintBuf);
         }
-        return appendLayer(label, base, false);
+        cacheKey.append(spec.isAlphaTest ? "|A" : "|O");
+
+        if (auto it = m_cache.find(cacheKey); it != m_cache.end()) {
+            return it->second;
+        }
+
+        std::string label = spec.png;
+        if (!spec.overlayPng.empty()) {
+            // Try loading overlay from the same archive tier first (never mix a stylized base with an MC overlay!)
+            const IPackArchive* tierArchive = fromPrimary ? m_desc.primaryArchive : m_desc.fallbackArchive;
+            const ResourcePackFormat tierFmt = fromPrimary ? m_desc.primaryFormat : m_desc.fallbackFormat;
+            std::vector<uint8_t> overlayTile;
+            const bool hasOverlay = tierArchive && tierArchive->isOpen() &&
+                                    decodeTileFromArchive(*tierArchive, tierFmt,
+                                                          spec.overlayPng, m_tileSize, m_desc.filter, overlayTile);
+            if (hasOverlay) {
+                if (shouldTint) {
+                    applyTint(overlayTile, spec.tint, false);
+                }
+                baseTile = compositeOverlay(baseTile, overlayTile);
+                label += " (composited)";
+            }
+        } else if (shouldTint) {
+            applyTint(baseTile, spec.tint, spec.overrideAlpha);
+            label += spec.overrideAlpha ? " (tinted+alpha)" : " (tinted)";
+        }
+
+        const uint16_t idx = appendLayer(label, baseTile, spec.isAlphaTest);
+        m_cache.emplace(std::move(cacheKey), idx);
+        return idx;
     }
 
 private:
-    uint16_t appendLayer(const std::string& name, const TilePixels& tile, bool isAlphaTest) {
+    uint16_t appendLayer(const std::string& name, const std::vector<uint8_t>& tile, bool isAlphaTest) {
         const uint16_t idx = static_cast<uint16_t>(m_out.layerCount);
         m_out.layerCount++;
         m_out.layerNames.push_back(name);
@@ -167,86 +352,105 @@ private:
         return idx;
     }
 
-    const ZipReader& m_zip;
-    TexturePackData& m_out;
+    const PackArchiveLoadDesc&               m_desc;
+    uint32_t                                 m_tileSize         = 16;
+    bool                                     m_primaryUseMcTint = false;
+    bool                                     m_fallbackUseMcTint = true;
+    TexturePackData&                         m_out;
+    std::unordered_map<std::string, uint16_t> m_cache;
 };
 
-std::array<uint16_t, 6> allFaces(uint16_t layer) {
-    return { layer, layer, layer, layer, layer, layer };
+FaceTexSpec simpleFace(const char* png, bool alphaTest = false) {
+    FaceTexSpec f{};
+    f.png         = png;
+    f.isAlphaTest = alphaTest;
+    return f;
 }
 
-std::array<uint16_t, 6> topBottomSides(uint16_t top, uint16_t bottom, uint16_t side) {
+FaceTexSpec mcTintedFace(const char* png, RgbaColor tint, bool overrideAlpha = false, bool alphaTest = false) {
+    FaceTexSpec f{};
+    f.png           = png;
+    f.mcDefaultTint = true;
+    f.tint          = tint;
+    f.overrideAlpha = overrideAlpha;
+    f.isAlphaTest   = alphaTest;
+    return f;
+}
+
+FaceTexSpec mcOverlayFace(const char* basePng, const char* overlayPng, RgbaColor overlayTint) {
+    FaceTexSpec f{};
+    f.png           = basePng;
+    f.overlayPng    = overlayPng;
+    f.mcDefaultTint = true;
+    f.tint          = overlayTint;
+    return f;
+}
+
+std::array<FaceTexSpec, 6> allFaces(const FaceTexSpec& f) {
+    return { f, f, f, f, f, f };
+}
+
+std::array<FaceTexSpec, 6> topBottomSides(const FaceTexSpec& top, const FaceTexSpec& bottom, const FaceTexSpec& side) {
     return { side, side, top, bottom, side, side };
 }
 
-std::array<uint16_t, 6> frontTopBottomSide(uint16_t front, uint16_t top, uint16_t bottom, uint16_t side) {
+std::array<FaceTexSpec, 6> frontTopBottomSide(const FaceTexSpec& front,
+                                              const FaceTexSpec& top,
+                                              const FaceTexSpec& bottom,
+                                              const FaceTexSpec& side) {
     // FaceDir: +X, -X, +Y, -Y, +Z (front), -Z
     return { side, side, top, bottom, front, side };
 }
 
-BlockDef makeCube(BlockId                 id,
-                  std::string             name,
-                  std::string             nsId,
-                  std::array<uint16_t, 6> faces,
-                  uint8_t                 emission = 0) {
-    BlockDef d{};
-    d.id           = id;
-    d.name         = std::move(name);
-    d.namespacedId = std::move(nsId);
-    d.renderLayer  = BlockRenderLayer::Opaque;
-    d.shape        = BlockShape::Cube;
-    d.isSolid      = true;
-    d.castsAO      = true;
-    d.selectable   = true;
-    d.cullSameType = false;
-    d.emission     = emission;
-    d.faceLayers   = faces;
-    return d;
+BlockSpec makeCubeSpec(BlockId id, const char* name, const char* nsId,
+                       std::array<FaceTexSpec, 6> faces, uint8_t emission = 0) {
+    BlockSpec s{};
+    s.id           = id;
+    s.name         = name;
+    s.namespacedId = nsId;
+    s.renderLayer  = BlockRenderLayer::Opaque;
+    s.shape        = BlockShape::Cube;
+    s.isSolid      = true;
+    s.castsAO      = true;
+    s.selectable   = true;
+    s.cullSameType = false;
+    s.emission     = emission;
+    s.faces        = std::move(faces);
+    return s;
 }
 
-BlockDef makeLeaves(BlockId id, std::string name, std::string nsId, uint16_t layer) {
-    BlockDef d{};
-    d.id           = id;
-    d.name         = std::move(name);
-    d.namespacedId = std::move(nsId);
-    d.renderLayer  = BlockRenderLayer::AlphaTest;
-    d.shape        = BlockShape::Cube;
-    d.isSolid      = false;
-    d.castsAO      = true;
-    d.selectable   = true;
-    d.cullSameType = false;
-    d.faceLayers   = allFaces(layer);
-    return d;
+BlockSpec makeLeavesSpec(BlockId id, const char* name, const char* nsId, const char* png, RgbaColor tint) {
+    BlockSpec s{};
+    s.id           = id;
+    s.name         = name;
+    s.namespacedId = nsId;
+    s.renderLayer  = BlockRenderLayer::AlphaTest;
+    s.shape        = BlockShape::Cube;
+    s.isSolid      = false;
+    s.castsAO      = true;
+    s.selectable   = true;
+    s.cullSameType = false;
+    s.faces        = allFaces(mcTintedFace(png, tint, false, true));
+    return s;
 }
 
-BlockDef makeCross(BlockId id, std::string name, std::string nsId, uint16_t layer, uint8_t emission = 0) {
-    BlockDef d{};
-    d.id           = id;
-    d.name         = std::move(name);
-    d.namespacedId = std::move(nsId);
-    d.renderLayer  = BlockRenderLayer::AlphaTest;
-    d.shape        = BlockShape::CrossQuad;
-    d.isSolid      = false;
-    d.castsAO      = false;
-    d.selectable   = true;
-    d.cullSameType = false;
-    d.emission     = emission;
-    d.faceLayers   = allFaces(layer);
-    return d;
+BlockSpec makeCrossSpec(BlockId id, const char* name, const char* nsId, const FaceTexSpec& f, uint8_t emission = 0) {
+    BlockSpec s{};
+    s.id           = id;
+    s.name         = name;
+    s.namespacedId = nsId;
+    s.renderLayer  = BlockRenderLayer::AlphaTest;
+    s.shape        = BlockShape::CrossQuad;
+    s.isSolid      = false;
+    s.castsAO      = false;
+    s.selectable   = true;
+    s.cullSameType = false;
+    s.emission     = emission;
+    s.faces        = allFaces(f);
+    return s;
 }
 
-} // namespace
-
-bool loadQuadralTexturePack(const std::string& zipPath,
-                            BlockRegistry&     outRegistry,
-                            TexturePackData&   outTextures) {
-    ZipReader zip;
-    const bool opened = zip.open(zipPath);
-    if (!opened) {
-        log::warn("Proceeding with fallback missing-texture tiles");
-    }
-
-    // Biome tint colors calibrated for Quadral 1.21.4 neutral-gray foliage/water textures
+std::vector<BlockSpec> buildDefaultBlockSpecs() {
     constexpr RgbaColor GRASS_TINT       = { 130, 210,  95, 255 };
     constexpr RgbaColor OAK_LEAVES_TINT  = { 112, 200,  74, 255 };
     constexpr RgbaColor BIRCH_TINT       = { 134, 204,  96, 255 };
@@ -257,155 +461,48 @@ bool loadQuadralTexturePack(const std::string& zipPath,
     constexpr RgbaColor WATER_TINT       = {  95, 175, 255, 178 };
     constexpr RgbaColor ICE_TINT         = { 195, 232, 255, 205 };
 
-    LayerBuilder b(zip, outTextures);
+    std::vector<BlockSpec> specs;
+    specs.reserve(Block::Count);
 
-    // Base terrain textures
-    const uint16_t tBedrock      = b.addSimple("bedrock.png");
-    const uint16_t tStone        = b.addSimple("stone.png");
-    const uint16_t tDirt         = b.addSimple("dirt.png");
-    const uint16_t tGrassTop     = b.addTinted("grass_block_top.png", GRASS_TINT, false, false, "grass_block_top (tinted)");
-    const uint16_t tGrassSide    = b.addComposited("grass_block_side.png", "grass_block_side_overlay.png", GRASS_TINT, "grass_block_side (composited)");
-    const uint16_t tSnow         = b.addSimple("snow.png");
-    const uint16_t tSnowSide     = b.addSimple("grass_block_snow.png");
-    const uint16_t tPodzolTop    = b.addSimple("podzol_top.png");
-    const uint16_t tPodzolSide   = b.addSimple("podzol_side.png");
-    const uint16_t tMyceliumTop  = b.addSimple("mycelium_top.png");
-    const uint16_t tMyceliumSide = b.addSimple("mycelium_side.png");
-    const uint16_t tSand         = b.addSimple("sand.png");
-    const uint16_t tRedSand      = b.addSimple("red_sand.png");
-    const uint16_t tGravel       = b.addSimple("gravel.png");
+    const FaceTexSpec fDirt = simpleFace("dirt.png");
+    const FaceTexSpec fSnow = simpleFace("snow.png");
+    const FaceTexSpec fOakPlanks = simpleFace("oak_planks.png");
 
-    // Rocks & geology
-    const uint16_t tDeepslate    = b.addSimple("deepslate.png");
-    const uint16_t tCobbleDeep   = b.addSimple("cobbled_deepslate.png");
-    const uint16_t tGranite      = b.addSimple("granite.png");
-    const uint16_t tDiorite      = b.addSimple("diorite.png");
-    const uint16_t tAndesite     = b.addSimple("andesite.png");
-    const uint16_t tTuff         = b.addSimple("tuff.png");
-    const uint16_t tCalcite      = b.addSimple("calcite.png");
-    const uint16_t tClay         = b.addSimple("clay.png");
-    const uint16_t tMud          = b.addSimple("mud.png");
-    const uint16_t tMoss         = b.addSimple("moss_block.png");
-
-    // Ice & fluids
-    const uint16_t tIce          = b.addTinted("ice.png", ICE_TINT, true, false, "ice (translucent)");
-    const uint16_t tPackedIce    = b.addSimple("packed_ice.png");
-    const uint16_t tWater        = b.addTinted("water_still.png", WATER_TINT, true, false, "water_still (frame0 tinted)");
-    const uint16_t tLava         = b.addSimple("lava_still.png");
-
-    // Ores
-    const uint16_t tCoalOre      = b.addSimple("coal_ore.png");
-    const uint16_t tIronOre      = b.addSimple("iron_ore.png");
-    const uint16_t tCopperOre    = b.addSimple("copper_ore.png");
-    const uint16_t tGoldOre      = b.addSimple("gold_ore.png");
-    const uint16_t tRedstoneOre  = b.addSimple("redstone_ore.png");
-    const uint16_t tLapisOre     = b.addSimple("lapis_ore.png");
-    const uint16_t tDiamondOre   = b.addSimple("diamond_ore.png");
-    const uint16_t tEmeraldOre   = b.addSimple("emerald_ore.png");
-    const uint16_t tDCoalOre     = b.addSimple("deepslate_coal_ore.png");
-    const uint16_t tDIronOre     = b.addSimple("deepslate_iron_ore.png");
-    const uint16_t tDCopperOre   = b.addSimple("deepslate_copper_ore.png");
-    const uint16_t tDGoldOre     = b.addSimple("deepslate_gold_ore.png");
-    const uint16_t tDRedstoneOre = b.addSimple("deepslate_redstone_ore.png");
-    const uint16_t tDLapisOre    = b.addSimple("deepslate_lapis_ore.png");
-    const uint16_t tDDiamondOre  = b.addSimple("deepslate_diamond_ore.png");
-    const uint16_t tDEmeraldOre  = b.addSimple("deepslate_emerald_ore.png");
-
-    // Woods (6 species)
-    const uint16_t tOakLog       = b.addSimple("oak_log.png");
-    const uint16_t tOakLogTop    = b.addSimple("oak_log_top.png");
-    const uint16_t tOakLeaves    = b.addTinted("oak_leaves.png", OAK_LEAVES_TINT, false, true, "oak_leaves (tinted)");
-    const uint16_t tOakPlanks    = b.addSimple("oak_planks.png");
-
-    const uint16_t tBirchLog     = b.addSimple("birch_log.png");
-    const uint16_t tBirchLogTop  = b.addSimple("birch_log_top.png");
-    const uint16_t tBirchLeaves  = b.addTinted("birch_leaves.png", BIRCH_TINT, false, true, "birch_leaves (tinted)");
-    const uint16_t tBirchPlanks  = b.addSimple("birch_planks.png");
-
-    const uint16_t tSpruceLog    = b.addSimple("spruce_log.png");
-    const uint16_t tSpruceLogTop = b.addSimple("spruce_log_top.png");
-    const uint16_t tSpruceLeaves = b.addTinted("spruce_leaves.png", SPRUCE_TINT, false, true, "spruce_leaves (tinted)");
-    const uint16_t tSprucePlanks = b.addSimple("spruce_planks.png");
-
-    const uint16_t tJungleLog    = b.addSimple("jungle_log.png");
-    const uint16_t tJungleLogTop = b.addSimple("jungle_log_top.png");
-    const uint16_t tJungleLeaves = b.addTinted("jungle_leaves.png", JUNGLE_TINT, false, true, "jungle_leaves (tinted)");
-    const uint16_t tJunglePlanks = b.addSimple("jungle_planks.png");
-
-    const uint16_t tAcaciaLog    = b.addSimple("acacia_log.png");
-    const uint16_t tAcaciaLogTop = b.addSimple("acacia_log_top.png");
-    const uint16_t tAcaciaLeaves = b.addTinted("acacia_leaves.png", ACACIA_TINT, false, true, "acacia_leaves (tinted)");
-    const uint16_t tAcaciaPlanks = b.addSimple("acacia_planks.png");
-
-    const uint16_t tDarkOakLog    = b.addSimple("dark_oak_log.png");
-    const uint16_t tDarkOakLogTop = b.addSimple("dark_oak_log_top.png");
-    const uint16_t tDarkOakLeaves = b.addTinted("dark_oak_leaves.png", DARK_OAK_TINT, false, true, "dark_oak_leaves (tinted)");
-    const uint16_t tDarkOakPlanks = b.addSimple("dark_oak_planks.png");
-
-    // Building & functional
-    const uint16_t tCobble       = b.addSimple("cobblestone.png");
-    const uint16_t tStoneBricks  = b.addSimple("stone_bricks.png");
-    const uint16_t tBricks       = b.addSimple("bricks.png");
-    const uint16_t tSandstone    = b.addSimple("sandstone.png");
-    const uint16_t tSandstoneTop = b.addSimple("sandstone_top.png");
-    const uint16_t tSandstoneBot = b.addSimple("sandstone_bottom.png");
-    const uint16_t tTerracotta   = b.addSimple("terracotta.png");
-    const uint16_t tObsidian     = b.addSimple("obsidian.png");
-    const uint16_t tNetherrack   = b.addSimple("netherrack.png");
-    const uint16_t tGlass        = b.addSimple("glass.png", true);
-    const uint16_t tGlowstone    = b.addSimple("glowstone.png");
-    const uint16_t tBookshelf    = b.addSimple("bookshelf.png");
-    const uint16_t tCraftTop     = b.addSimple("crafting_table_top.png");
-    const uint16_t tCraftFront   = b.addSimple("crafting_table_front.png");
-    const uint16_t tCraftSide    = b.addSimple("crafting_table_side.png");
-    const uint16_t tFurnaceFront = b.addSimple("furnace_front.png");
-    const uint16_t tFurnaceSide  = b.addSimple("furnace_side.png");
-    const uint16_t tFurnaceTop   = b.addSimple("furnace_top.png");
-    const uint16_t tTntSide      = b.addSimple("tnt_side.png");
-    const uint16_t tTntTop       = b.addSimple("tnt_top.png");
-    const uint16_t tTntBottom    = b.addSimple("tnt_bottom.png");
-    const uint16_t tCactusSide   = b.addSimple("cactus_side.png");
-    const uint16_t tCactusTop    = b.addSimple("cactus_top.png");
-    const uint16_t tCactusBot    = b.addSimple("cactus_bottom.png");
-
-    // CrossQuad vegetation & lights
-    const uint16_t tShortGrass   = b.addTinted("short_grass.png", GRASS_TINT, false, true, "short_grass (tinted)");
-    const uint16_t tPoppy        = b.addSimple("poppy.png", true);
-    const uint16_t tDandelion    = b.addSimple("dandelion.png", true);
-    const uint16_t tBlueOrchid   = b.addSimple("blue_orchid.png", true);
-    const uint16_t tOxeyeDaisy   = b.addSimple("oxeye_daisy.png", true);
-    const uint16_t tSugarCane    = b.addTinted("sugar_cane.png", GRASS_TINT, false, true, "sugar_cane (tinted)");
-    const uint16_t tTorch        = b.addSimple("torch.png", true);
-
-    // Register base terrain
-    outRegistry.registerBlock(makeCube(Block::Bedrock,   "Bedrock",    "engine:bedrock",          allFaces(tBedrock)));
-    outRegistry.registerBlock(makeCube(Block::Stone,     "Stone",      "engine:stone",            allFaces(tStone)));
-    outRegistry.registerBlock(makeCube(Block::Dirt,      "Dirt",       "engine:dirt",             allFaces(tDirt)));
-    outRegistry.registerBlock(makeCube(Block::Grass,     "Grass",      "engine:grass_block",      topBottomSides(tGrassTop, tDirt, tGrassSide)));
-    outRegistry.registerBlock(makeCube(Block::SnowGrass, "Snow Grass", "engine:grass_block_snow", topBottomSides(tSnow, tDirt, tSnowSide)));
-    outRegistry.registerBlock(makeCube(Block::Podzol,    "Podzol",     "engine:podzol",           topBottomSides(tPodzolTop, tDirt, tPodzolSide)));
-    outRegistry.registerBlock(makeCube(Block::Mycelium,  "Mycelium",   "engine:mycelium",         topBottomSides(tMyceliumTop, tDirt, tMyceliumSide)));
-    outRegistry.registerBlock(makeCube(Block::Sand,      "Sand",       "engine:sand",             allFaces(tSand)));
-    outRegistry.registerBlock(makeCube(Block::RedSand,   "Red Sand",   "engine:red_sand",         allFaces(tRedSand)));
-    outRegistry.registerBlock(makeCube(Block::Gravel,    "Gravel",     "engine:gravel",           allFaces(tGravel)));
+    // Base terrain
+    specs.push_back(makeCubeSpec(Block::Bedrock,   "Bedrock",    "engine:bedrock",          allFaces(simpleFace("bedrock.png"))));
+    specs.push_back(makeCubeSpec(Block::Stone,     "Stone",      "engine:stone",            allFaces(simpleFace("stone.png"))));
+    specs.push_back(makeCubeSpec(Block::Dirt,      "Dirt",       "engine:dirt",             allFaces(fDirt)));
+    specs.push_back(makeCubeSpec(Block::Grass,     "Grass",      "engine:grass_block",
+                                 topBottomSides(mcTintedFace("grass_block_top.png", GRASS_TINT),
+                                                fDirt,
+                                                mcOverlayFace("grass_block_side.png", "grass_block_side_overlay.png", GRASS_TINT))));
+    specs.push_back(makeCubeSpec(Block::SnowGrass, "Snow Grass", "engine:grass_block_snow",
+                                 topBottomSides(fSnow, fDirt, simpleFace("grass_block_snow.png"))));
+    specs.push_back(makeCubeSpec(Block::Podzol,    "Podzol",     "engine:podzol",
+                                 topBottomSides(simpleFace("podzol_top.png"), fDirt, simpleFace("podzol_side.png"))));
+    specs.push_back(makeCubeSpec(Block::Mycelium,  "Mycelium",   "engine:mycelium",
+                                 topBottomSides(simpleFace("mycelium_top.png"), fDirt, simpleFace("mycelium_side.png"))));
+    specs.push_back(makeCubeSpec(Block::Sand,      "Sand",       "engine:sand",             allFaces(simpleFace("sand.png"))));
+    specs.push_back(makeCubeSpec(Block::RedSand,   "Red Sand",   "engine:red_sand",         allFaces(simpleFace("red_sand.png"))));
+    specs.push_back(makeCubeSpec(Block::Gravel,    "Gravel",     "engine:gravel",           allFaces(simpleFace("gravel.png"))));
 
     // Rocks & geology
-    outRegistry.registerBlock(makeCube(Block::Deepslate,        "Deepslate",         "engine:deepslate",         allFaces(tDeepslate)));
-    outRegistry.registerBlock(makeCube(Block::CobbledDeepslate, "Cobbled Deepslate", "engine:cobbled_deepslate", allFaces(tCobbleDeep)));
-    outRegistry.registerBlock(makeCube(Block::Granite,          "Granite",           "engine:granite",           allFaces(tGranite)));
-    outRegistry.registerBlock(makeCube(Block::Diorite,          "Diorite",           "engine:diorite",           allFaces(tDiorite)));
-    outRegistry.registerBlock(makeCube(Block::Andesite,         "Andesite",          "engine:andesite",          allFaces(tAndesite)));
-    outRegistry.registerBlock(makeCube(Block::Tuff,             "Tuff",              "engine:tuff",              allFaces(tTuff)));
-    outRegistry.registerBlock(makeCube(Block::Calcite,          "Calcite",           "engine:calcite",           allFaces(tCalcite)));
-    outRegistry.registerBlock(makeCube(Block::Clay,             "Clay",              "engine:clay",              allFaces(tClay)));
-    outRegistry.registerBlock(makeCube(Block::Mud,              "Mud",               "engine:mud",               allFaces(tMud)));
-    outRegistry.registerBlock(makeCube(Block::MossBlock,        "Moss Block",        "engine:moss_block",        allFaces(tMoss)));
+    specs.push_back(makeCubeSpec(Block::Deepslate,        "Deepslate",         "engine:deepslate",         allFaces(simpleFace("deepslate.png"))));
+    specs.push_back(makeCubeSpec(Block::CobbledDeepslate, "Cobbled Deepslate", "engine:cobbled_deepslate", allFaces(simpleFace("cobbled_deepslate.png"))));
+    specs.push_back(makeCubeSpec(Block::Granite,          "Granite",           "engine:granite",           allFaces(simpleFace("granite.png"))));
+    specs.push_back(makeCubeSpec(Block::Diorite,          "Diorite",           "engine:diorite",           allFaces(simpleFace("diorite.png"))));
+    specs.push_back(makeCubeSpec(Block::Andesite,         "Andesite",          "engine:andesite",          allFaces(simpleFace("andesite.png"))));
+    specs.push_back(makeCubeSpec(Block::Tuff,             "Tuff",              "engine:tuff",              allFaces(simpleFace("tuff.png"))));
+    specs.push_back(makeCubeSpec(Block::Calcite,          "Calcite",           "engine:calcite",           allFaces(simpleFace("calcite.png"))));
+    specs.push_back(makeCubeSpec(Block::Clay,             "Clay",              "engine:clay",              allFaces(simpleFace("clay.png"))));
+    specs.push_back(makeCubeSpec(Block::Mud,              "Mud",               "engine:mud",               allFaces(simpleFace("mud.png"))));
+    specs.push_back(makeCubeSpec(Block::MossBlock,        "Moss Block",        "engine:moss_block",        allFaces(simpleFace("moss_block.png"))));
 
     // Snow, ice & fluids
-    outRegistry.registerBlock(makeCube(Block::Snow,      "Snow",       "engine:snow_block", allFaces(tSnow)));
-    outRegistry.registerBlock(makeCube(Block::PackedIce, "Packed Ice", "engine:packed_ice", allFaces(tPackedIce)));
+    specs.push_back(makeCubeSpec(Block::Snow,      "Snow",       "engine:snow_block", allFaces(fSnow)));
+    specs.push_back(makeCubeSpec(Block::PackedIce, "Packed Ice", "engine:packed_ice", allFaces(simpleFace("packed_ice.png"))));
     {
-        BlockDef ice{};
+        BlockSpec ice{};
         ice.id           = Block::Ice;
         ice.name         = "Ice";
         ice.namespacedId = "engine:ice";
@@ -415,11 +512,11 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         ice.castsAO      = false;
         ice.selectable   = true;
         ice.cullSameType = true;
-        ice.faceLayers   = allFaces(tIce);
-        outRegistry.registerBlock(ice);
+        ice.faces        = allFaces(mcTintedFace("ice.png", ICE_TINT, true, false));
+        specs.push_back(std::move(ice));
     }
     {
-        BlockDef water{};
+        BlockSpec water{};
         water.id           = Block::Water;
         water.name         = "Water";
         water.namespacedId = "engine:water";
@@ -429,65 +526,77 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         water.castsAO      = false;
         water.selectable   = false;
         water.cullSameType = true;
-        water.faceLayers   = allFaces(tWater);
-        outRegistry.registerBlock(water);
+        water.faces        = allFaces(mcTintedFace("water_still.png", WATER_TINT, true, false));
+        specs.push_back(std::move(water));
     }
     {
-        BlockDef lava = makeCube(Block::Lava, "Lava", "engine:lava", allFaces(tLava), 15);
+        BlockSpec lava = makeCubeSpec(Block::Lava, "Lava", "engine:lava", allFaces(simpleFace("lava_still.png")), 15);
         lava.selectable   = false;
         lava.castsAO      = false;
         lava.cullSameType = true;
-        outRegistry.registerBlock(lava);
+        specs.push_back(std::move(lava));
     }
 
     // Ores
-    outRegistry.registerBlock(makeCube(Block::CoalOre,              "Coal Ore",               "engine:coal_ore",               allFaces(tCoalOre)));
-    outRegistry.registerBlock(makeCube(Block::IronOre,              "Iron Ore",               "engine:iron_ore",               allFaces(tIronOre)));
-    outRegistry.registerBlock(makeCube(Block::CopperOre,            "Copper Ore",             "engine:copper_ore",             allFaces(tCopperOre)));
-    outRegistry.registerBlock(makeCube(Block::GoldOre,              "Gold Ore",               "engine:gold_ore",               allFaces(tGoldOre)));
-    outRegistry.registerBlock(makeCube(Block::RedstoneOre,          "Redstone Ore",           "engine:redstone_ore",           allFaces(tRedstoneOre)));
-    outRegistry.registerBlock(makeCube(Block::LapisOre,             "Lapis Ore",              "engine:lapis_ore",              allFaces(tLapisOre)));
-    outRegistry.registerBlock(makeCube(Block::DiamondOre,           "Diamond Ore",            "engine:diamond_ore",            allFaces(tDiamondOre)));
-    outRegistry.registerBlock(makeCube(Block::EmeraldOre,           "Emerald Ore",            "engine:emerald_ore",            allFaces(tEmeraldOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateCoalOre,     "Deepslate Coal Ore",     "engine:deepslate_coal_ore",     allFaces(tDCoalOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateIronOre,     "Deepslate Iron Ore",     "engine:deepslate_iron_ore",     allFaces(tDIronOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateCopperOre,   "Deepslate Copper Ore",   "engine:deepslate_copper_ore",   allFaces(tDCopperOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateGoldOre,     "Deepslate Gold Ore",     "engine:deepslate_gold_ore",     allFaces(tDGoldOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateRedstoneOre, "Deepslate Redstone Ore", "engine:deepslate_redstone_ore", allFaces(tDRedstoneOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateLapisOre,    "Deepslate Lapis Ore",    "engine:deepslate_lapis_ore",    allFaces(tDLapisOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateDiamondOre,  "Deepslate Diamond Ore",  "engine:deepslate_diamond_ore",  allFaces(tDDiamondOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateEmeraldOre,  "Deepslate Emerald Ore",  "engine:deepslate_emerald_ore",  allFaces(tDEmeraldOre)));
+    specs.push_back(makeCubeSpec(Block::CoalOre,              "Coal Ore",               "engine:coal_ore",               allFaces(simpleFace("coal_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::IronOre,              "Iron Ore",               "engine:iron_ore",               allFaces(simpleFace("iron_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::CopperOre,            "Copper Ore",             "engine:copper_ore",             allFaces(simpleFace("copper_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::GoldOre,              "Gold Ore",               "engine:gold_ore",               allFaces(simpleFace("gold_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::RedstoneOre,          "Redstone Ore",           "engine:redstone_ore",           allFaces(simpleFace("redstone_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::LapisOre,             "Lapis Ore",              "engine:lapis_ore",              allFaces(simpleFace("lapis_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DiamondOre,           "Diamond Ore",            "engine:diamond_ore",            allFaces(simpleFace("diamond_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::EmeraldOre,           "Emerald Ore",            "engine:emerald_ore",            allFaces(simpleFace("emerald_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateCoalOre,     "Deepslate Coal Ore",     "engine:deepslate_coal_ore",     allFaces(simpleFace("deepslate_coal_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateIronOre,     "Deepslate Iron Ore",     "engine:deepslate_iron_ore",     allFaces(simpleFace("deepslate_iron_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateCopperOre,   "Deepslate Copper Ore",   "engine:deepslate_copper_ore",   allFaces(simpleFace("deepslate_copper_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateGoldOre,     "Deepslate Gold Ore",     "engine:deepslate_gold_ore",     allFaces(simpleFace("deepslate_gold_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateRedstoneOre, "Deepslate Redstone Ore", "engine:deepslate_redstone_ore", allFaces(simpleFace("deepslate_redstone_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateLapisOre,    "Deepslate Lapis Ore",    "engine:deepslate_lapis_ore",    allFaces(simpleFace("deepslate_lapis_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateDiamondOre,  "Deepslate Diamond Ore",  "engine:deepslate_diamond_ore",  allFaces(simpleFace("deepslate_diamond_ore.png"))));
+    specs.push_back(makeCubeSpec(Block::DeepslateEmeraldOre,  "Deepslate Emerald Ore",  "engine:deepslate_emerald_ore",  allFaces(simpleFace("deepslate_emerald_ore.png"))));
 
-    // Woods
-    outRegistry.registerBlock(makeCube(Block::OakLog,        "Oak Log",         "engine:oak_log",        topBottomSides(tOakLogTop, tOakLogTop, tOakLog)));
-    outRegistry.registerBlock(makeLeaves(Block::OakLeaves,   "Oak Leaves",      "engine:oak_leaves",     tOakLeaves));
-    outRegistry.registerBlock(makeCube(Block::OakPlanks,     "Oak Planks",      "engine:oak_planks",     allFaces(tOakPlanks)));
-    outRegistry.registerBlock(makeCube(Block::BirchLog,      "Birch Log",       "engine:birch_log",      topBottomSides(tBirchLogTop, tBirchLogTop, tBirchLog)));
-    outRegistry.registerBlock(makeLeaves(Block::BirchLeaves, "Birch Leaves",    "engine:birch_leaves",   tBirchLeaves));
-    outRegistry.registerBlock(makeCube(Block::BirchPlanks,   "Birch Planks",    "engine:birch_planks",   allFaces(tBirchPlanks)));
-    outRegistry.registerBlock(makeCube(Block::SpruceLog,     "Spruce Log",      "engine:spruce_log",     topBottomSides(tSpruceLogTop, tSpruceLogTop, tSpruceLog)));
-    outRegistry.registerBlock(makeLeaves(Block::SpruceLeaves,"Spruce Leaves",   "engine:spruce_leaves",  tSpruceLeaves));
-    outRegistry.registerBlock(makeCube(Block::SprucePlanks,  "Spruce Planks",   "engine:spruce_planks",  allFaces(tSprucePlanks)));
-    outRegistry.registerBlock(makeCube(Block::JungleLog,     "Jungle Log",      "engine:jungle_log",     topBottomSides(tJungleLogTop, tJungleLogTop, tJungleLog)));
-    outRegistry.registerBlock(makeLeaves(Block::JungleLeaves,"Jungle Leaves",   "engine:jungle_leaves",  tJungleLeaves));
-    outRegistry.registerBlock(makeCube(Block::JunglePlanks,  "Jungle Planks",   "engine:jungle_planks",  allFaces(tJunglePlanks)));
-    outRegistry.registerBlock(makeCube(Block::AcaciaLog,     "Acacia Log",      "engine:acacia_log",     topBottomSides(tAcaciaLogTop, tAcaciaLogTop, tAcaciaLog)));
-    outRegistry.registerBlock(makeLeaves(Block::AcaciaLeaves,"Acacia Leaves",   "engine:acacia_leaves",  tAcaciaLeaves));
-    outRegistry.registerBlock(makeCube(Block::AcaciaPlanks,  "Acacia Planks",   "engine:acacia_planks",  allFaces(tAcaciaPlanks)));
-    outRegistry.registerBlock(makeCube(Block::DarkOakLog,    "Dark Oak Log",    "engine:dark_oak_log",   topBottomSides(tDarkOakLogTop, tDarkOakLogTop, tDarkOakLog)));
-    outRegistry.registerBlock(makeLeaves(Block::DarkOakLeaves,"Dark Oak Leaves","engine:dark_oak_leaves",tDarkOakLeaves));
-    outRegistry.registerBlock(makeCube(Block::DarkOakPlanks, "Dark Oak Planks", "engine:dark_oak_planks",allFaces(tDarkOakPlanks)));
+    // Woods (6 species)
+    specs.push_back(makeCubeSpec(Block::OakLog,        "Oak Log",         "engine:oak_log",
+                                 topBottomSides(simpleFace("oak_log_top.png"), simpleFace("oak_log_top.png"), simpleFace("oak_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::OakLeaves,   "Oak Leaves",      "engine:oak_leaves",     "oak_leaves.png", OAK_LEAVES_TINT));
+    specs.push_back(makeCubeSpec(Block::OakPlanks,     "Oak Planks",      "engine:oak_planks",     allFaces(fOakPlanks)));
+
+    specs.push_back(makeCubeSpec(Block::BirchLog,      "Birch Log",       "engine:birch_log",
+                                 topBottomSides(simpleFace("birch_log_top.png"), simpleFace("birch_log_top.png"), simpleFace("birch_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::BirchLeaves, "Birch Leaves",    "engine:birch_leaves",   "birch_leaves.png", BIRCH_TINT));
+    specs.push_back(makeCubeSpec(Block::BirchPlanks,   "Birch Planks",    "engine:birch_planks",   allFaces(simpleFace("birch_planks.png"))));
+
+    specs.push_back(makeCubeSpec(Block::SpruceLog,     "Spruce Log",      "engine:spruce_log",
+                                 topBottomSides(simpleFace("spruce_log_top.png"), simpleFace("spruce_log_top.png"), simpleFace("spruce_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::SpruceLeaves,"Spruce Leaves",   "engine:spruce_leaves",  "spruce_leaves.png", SPRUCE_TINT));
+    specs.push_back(makeCubeSpec(Block::SprucePlanks,  "Spruce Planks",   "engine:spruce_planks",  allFaces(simpleFace("spruce_planks.png"))));
+
+    specs.push_back(makeCubeSpec(Block::JungleLog,     "Jungle Log",      "engine:jungle_log",
+                                 topBottomSides(simpleFace("jungle_log_top.png"), simpleFace("jungle_log_top.png"), simpleFace("jungle_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::JungleLeaves,"Jungle Leaves",   "engine:jungle_leaves",  "jungle_leaves.png", JUNGLE_TINT));
+    specs.push_back(makeCubeSpec(Block::JunglePlanks,  "Jungle Planks",   "engine:jungle_planks",  allFaces(simpleFace("jungle_planks.png"))));
+
+    specs.push_back(makeCubeSpec(Block::AcaciaLog,     "Acacia Log",      "engine:acacia_log",
+                                 topBottomSides(simpleFace("acacia_log_top.png"), simpleFace("acacia_log_top.png"), simpleFace("acacia_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::AcaciaLeaves,"Acacia Leaves",   "engine:acacia_leaves",  "acacia_leaves.png", ACACIA_TINT));
+    specs.push_back(makeCubeSpec(Block::AcaciaPlanks,  "Acacia Planks",   "engine:acacia_planks",  allFaces(simpleFace("acacia_planks.png"))));
+
+    specs.push_back(makeCubeSpec(Block::DarkOakLog,    "Dark Oak Log",    "engine:dark_oak_log",
+                                 topBottomSides(simpleFace("dark_oak_log_top.png"), simpleFace("dark_oak_log_top.png"), simpleFace("dark_oak_log.png"))));
+    specs.push_back(makeLeavesSpec(Block::DarkOakLeaves,"Dark Oak Leaves","engine:dark_oak_leaves","dark_oak_leaves.png", DARK_OAK_TINT));
+    specs.push_back(makeCubeSpec(Block::DarkOakPlanks, "Dark Oak Planks", "engine:dark_oak_planks",allFaces(simpleFace("dark_oak_planks.png"))));
 
     // Building & functional
-    outRegistry.registerBlock(makeCube(Block::Cobblestone,   "Cobblestone",    "engine:cobblestone",    allFaces(tCobble)));
-    outRegistry.registerBlock(makeCube(Block::StoneBricks,   "Stone Bricks",   "engine:stone_bricks",   allFaces(tStoneBricks)));
-    outRegistry.registerBlock(makeCube(Block::Bricks,        "Bricks",         "engine:bricks",         allFaces(tBricks)));
-    outRegistry.registerBlock(makeCube(Block::Sandstone,     "Sandstone",      "engine:sandstone",      topBottomSides(tSandstoneTop, tSandstoneBot, tSandstone)));
-    outRegistry.registerBlock(makeCube(Block::Terracotta,    "Terracotta",     "engine:terracotta",     allFaces(tTerracotta)));
-    outRegistry.registerBlock(makeCube(Block::Obsidian,      "Obsidian",       "engine:obsidian",       allFaces(tObsidian)));
-    outRegistry.registerBlock(makeCube(Block::Netherrack,    "Netherrack",     "engine:netherrack",     allFaces(tNetherrack)));
+    specs.push_back(makeCubeSpec(Block::Cobblestone,   "Cobblestone",    "engine:cobblestone",    allFaces(simpleFace("cobblestone.png"))));
+    specs.push_back(makeCubeSpec(Block::StoneBricks,   "Stone Bricks",   "engine:stone_bricks",   allFaces(simpleFace("stone_bricks.png"))));
+    specs.push_back(makeCubeSpec(Block::Bricks,        "Bricks",         "engine:bricks",         allFaces(simpleFace("bricks.png"))));
+    specs.push_back(makeCubeSpec(Block::Sandstone,     "Sandstone",      "engine:sandstone",
+                                 topBottomSides(simpleFace("sandstone_top.png"), simpleFace("sandstone_bottom.png"), simpleFace("sandstone.png"))));
+    specs.push_back(makeCubeSpec(Block::Terracotta,    "Terracotta",     "engine:terracotta",     allFaces(simpleFace("terracotta.png"))));
+    specs.push_back(makeCubeSpec(Block::Obsidian,      "Obsidian",       "engine:obsidian",       allFaces(simpleFace("obsidian.png"))));
+    specs.push_back(makeCubeSpec(Block::Netherrack,    "Netherrack",     "engine:netherrack",     allFaces(simpleFace("netherrack.png"))));
     {
-        BlockDef glass{};
+        BlockSpec glass{};
         glass.id           = Block::Glass;
         glass.name         = "Glass";
         glass.namespacedId = "engine:glass";
@@ -497,24 +606,281 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         glass.castsAO      = false;
         glass.selectable   = true;
         glass.cullSameType = true;
-        glass.faceLayers   = allFaces(tGlass);
-        outRegistry.registerBlock(glass);
+        glass.faces        = allFaces(simpleFace("glass.png", true));
+        specs.push_back(std::move(glass));
     }
-    outRegistry.registerBlock(makeCube(Block::Glowstone,     "Glowstone",      "engine:glowstone",      allFaces(tGlowstone), 15));
-    outRegistry.registerBlock(makeCube(Block::Bookshelf,     "Bookshelf",      "engine:bookshelf",      topBottomSides(tOakPlanks, tOakPlanks, tBookshelf)));
-    outRegistry.registerBlock(makeCube(Block::CraftingTable, "Crafting Table", "engine:crafting_table", frontTopBottomSide(tCraftFront, tCraftTop, tOakPlanks, tCraftSide)));
-    outRegistry.registerBlock(makeCube(Block::Furnace,       "Furnace",        "engine:furnace",        frontTopBottomSide(tFurnaceFront, tFurnaceTop, tFurnaceTop, tFurnaceSide)));
-    outRegistry.registerBlock(makeCube(Block::TNT,           "TNT",            "engine:tnt",            topBottomSides(tTntTop, tTntBottom, tTntSide)));
-    outRegistry.registerBlock(makeCube(Block::Cactus,        "Cactus",         "engine:cactus",         topBottomSides(tCactusTop, tCactusBot, tCactusSide)));
+    specs.push_back(makeCubeSpec(Block::Glowstone,     "Glowstone",      "engine:glowstone",      allFaces(simpleFace("glowstone.png")), 15));
+    specs.push_back(makeCubeSpec(Block::Bookshelf,     "Bookshelf",      "engine:bookshelf",
+                                 topBottomSides(fOakPlanks, fOakPlanks, simpleFace("bookshelf.png"))));
+    specs.push_back(makeCubeSpec(Block::CraftingTable, "Crafting Table", "engine:crafting_table",
+                                 frontTopBottomSide(simpleFace("crafting_table_front.png"),
+                                                    simpleFace("crafting_table_top.png"),
+                                                    fOakPlanks,
+                                                    simpleFace("crafting_table_side.png"))));
+    specs.push_back(makeCubeSpec(Block::Furnace,       "Furnace",        "engine:furnace",
+                                 frontTopBottomSide(simpleFace("furnace_front.png"),
+                                                    simpleFace("furnace_top.png"),
+                                                    simpleFace("furnace_top.png"),
+                                                    simpleFace("furnace_side.png"))));
+    specs.push_back(makeCubeSpec(Block::TNT,           "TNT",            "engine:tnt",
+                                 topBottomSides(simpleFace("tnt_top.png"), simpleFace("tnt_bottom.png"), simpleFace("tnt_side.png"))));
+    specs.push_back(makeCubeSpec(Block::Cactus,        "Cactus",         "engine:cactus",
+                                 topBottomSides(simpleFace("cactus_top.png"), simpleFace("cactus_bottom.png"), simpleFace("cactus_side.png"))));
 
     // CrossQuad flora & lights
-    outRegistry.registerBlock(makeCross(Block::ShortGrass, "Short Grass", "engine:short_grass", tShortGrass));
-    outRegistry.registerBlock(makeCross(Block::Poppy,      "Poppy",       "engine:poppy",       tPoppy));
-    outRegistry.registerBlock(makeCross(Block::Dandelion,  "Dandelion",   "engine:dandelion",   tDandelion));
-    outRegistry.registerBlock(makeCross(Block::BlueOrchid, "Blue Orchid", "engine:blue_orchid", tBlueOrchid));
-    outRegistry.registerBlock(makeCross(Block::OxeyeDaisy, "Oxeye Daisy", "engine:oxeye_daisy", tOxeyeDaisy));
-    outRegistry.registerBlock(makeCross(Block::SugarCane,  "Sugar Cane",  "engine:sugar_cane",  tSugarCane));
-    outRegistry.registerBlock(makeCross(Block::Torch,      "Torch",       "engine:torch",       tTorch, 15));
+    specs.push_back(makeCrossSpec(Block::ShortGrass, "Short Grass", "engine:short_grass", mcTintedFace("short_grass.png", GRASS_TINT, false, true)));
+    specs.push_back(makeCrossSpec(Block::Poppy,      "Poppy",       "engine:poppy",       simpleFace("poppy.png", true)));
+    specs.push_back(makeCrossSpec(Block::Dandelion,  "Dandelion",   "engine:dandelion",   simpleFace("dandelion.png", true)));
+    specs.push_back(makeCrossSpec(Block::BlueOrchid, "Blue Orchid", "engine:blue_orchid", simpleFace("blue_orchid.png", true)));
+    specs.push_back(makeCrossSpec(Block::OxeyeDaisy, "Oxeye Daisy", "engine:oxeye_daisy", simpleFace("oxeye_daisy.png", true)));
+    specs.push_back(makeCrossSpec(Block::SugarCane,  "Sugar Cane",  "engine:sugar_cane",  mcTintedFace("sugar_cane.png", GRASS_TINT, false, true)));
+    specs.push_back(makeCrossSpec(Block::Torch,      "Torch",       "engine:torch",       simpleFace("torch.png", true), 15));
+
+    return specs;
+}
+
+void applyBlocksJsonOverrides(const IPackArchive& archive, std::vector<BlockSpec>& specs) {
+    std::string text;
+    if (!archive.readTextFile("blocks.json", text)) {
+        return;
+    }
+
+    JsonValue   root;
+    std::string err;
+    if (!parseJson(text, root, &err) || !root.isObject()) {
+        log::warn("blocks.json parse error: %s", err.c_str());
+        return;
+    }
+
+    const JsonValue* blocksNode = root.find("blocks");
+    if (!blocksNode || !blocksNode->isObject()) {
+        return;
+    }
+
+    // Map canonical "engine:*" and "minecraft:*" -> index into specs
+    std::unordered_map<std::string, size_t> nameToIdx;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        nameToIdx[specs[i].namespacedId] = i;
+        if (specs[i].namespacedId.starts_with("engine:")) {
+            nameToIdx["minecraft:" + specs[i].namespacedId.substr(7)] = i;
+            nameToIdx[specs[i].namespacedId.substr(7)]                = i;
+        }
+    }
+
+    auto setFacePng = [](FaceTexSpec& f, const std::string& png) {
+        f.png = png;
+        f.overlayPng.clear();
+    };
+
+    auto applyTintString = [](FaceTexSpec& f, const std::string& hex) {
+        RgbaColor c{};
+        bool      hasAlpha = false;
+        if (parseHexColor(hex, c, hasAlpha)) {
+            f.explicitTint  = true;
+            f.tint          = c;
+            f.overrideAlpha = hasAlpha;
+        }
+    };
+
+    constexpr size_t kPosX = static_cast<size_t>(FaceDir::PosX);
+    constexpr size_t kNegX = static_cast<size_t>(FaceDir::NegX);
+    constexpr size_t kPosY = static_cast<size_t>(FaceDir::PosY);
+    constexpr size_t kNegY = static_cast<size_t>(FaceDir::NegY);
+    constexpr size_t kPosZ = static_cast<size_t>(FaceDir::PosZ);
+    constexpr size_t kNegZ = static_cast<size_t>(FaceDir::NegZ);
+    const std::array<size_t, 4> kSides = { kPosX, kNegX, kPosZ, kNegZ };
+
+    uint32_t appliedCount = 0;
+    for (const auto& [blockKey, entry] : blocksNode->asObject()) {
+        if (!entry.isObject()) continue;
+        auto it = nameToIdx.find(blockKey);
+        if (it == nameToIdx.end()) continue;
+
+        BlockSpec& spec = specs[it->second];
+
+        // Optional renderLayer override
+        if (const JsonValue* rl = entry.find("renderLayer"); rl && rl->isString()) {
+            const std::string s = toLowerAscii(rl->asString());
+            if (s == "opaque") {
+                spec.renderLayer = BlockRenderLayer::Opaque;
+                spec.isSolid     = true;
+            } else if (s == "alpha_test" || s == "alphatest" || s == "cutout") {
+                spec.renderLayer = BlockRenderLayer::AlphaTest;
+                spec.isSolid     = false;
+            } else if (s == "transparent" || s == "translucent") {
+                spec.renderLayer = BlockRenderLayer::Transparent;
+                spec.isSolid     = false;
+            }
+            const bool isAlpha = (spec.renderLayer == BlockRenderLayer::AlphaTest);
+            for (auto& f : spec.faces) f.isAlphaTest = isAlpha;
+        }
+
+        // Optional emission override
+        if (const JsonValue* em = entry.find("emission"); em && em->isNumber()) {
+            spec.emission = static_cast<uint8_t>(std::clamp<int64_t>(em->asInt(), 0, 15));
+        }
+
+        // Texture assignments (general -> specific)
+        if (const JsonValue* v = entry.find("all"); v && v->isString()) {
+            for (auto& f : spec.faces) setFacePng(f, v->asString());
+        }
+        if (const JsonValue* v = entry.find("side"); v && v->isString()) {
+            for (size_t s : kSides) setFacePng(spec.faces[s], v->asString());
+        }
+        if (const JsonValue* v = entry.find("top"); v && v->isString()) {
+            setFacePng(spec.faces[kPosY], v->asString());
+        }
+        if (const JsonValue* v = entry.find("bottom"); v && v->isString()) {
+            setFacePng(spec.faces[kNegY], v->asString());
+        }
+        if (const JsonValue* v = entry.find("front"); v && v->isString()) {
+            setFacePng(spec.faces[kPosZ], v->asString());
+        }
+
+        const std::pair<const char*, size_t> explicitFaces[6] = {
+            { "pos_x", kPosX }, { "neg_x", kNegX },
+            { "pos_y", kPosY }, { "neg_y", kNegY },
+            { "pos_z", kPosZ }, { "neg_z", kNegZ }
+        };
+        for (const auto& [fkey, fidx] : explicitFaces) {
+            if (const JsonValue* v = entry.find(fkey); v && v->isString()) {
+                setFacePng(spec.faces[fidx], v->asString());
+            }
+        }
+
+        // Optional side overlay (e.g. grass_block_side_overlay.png)
+        if (const JsonValue* v = entry.find("sideOverlay"); v && v->isString()) {
+            for (size_t s : kSides) {
+                spec.faces[s].overlayPng = v->asString();
+            }
+        }
+
+        // Optional explicit tints (#RRGGBB or #RRGGBBAA)
+        if (const JsonValue* v = entry.find("tint"); v && v->isString()) {
+            for (auto& f : spec.faces) applyTintString(f, v->asString());
+        }
+        if (const JsonValue* v = entry.find("sideTint"); v && v->isString()) {
+            for (size_t s : kSides) applyTintString(spec.faces[s], v->asString());
+        }
+        if (const JsonValue* v = entry.find("sideOverlayTint"); v && v->isString()) {
+            for (size_t s : kSides) applyTintString(spec.faces[s], v->asString());
+        }
+        if (const JsonValue* v = entry.find("topTint"); v && v->isString()) {
+            applyTintString(spec.faces[kPosY], v->asString());
+        }
+        if (const JsonValue* v = entry.find("bottomTint"); v && v->isString()) {
+            applyTintString(spec.faces[kNegY], v->asString());
+        }
+        if (const JsonValue* v = entry.find("frontTint"); v && v->isString()) {
+            applyTintString(spec.faces[kPosZ], v->asString());
+        }
+
+        const std::pair<const char*, size_t> explicitTints[6] = {
+            { "pos_xTint", kPosX }, { "neg_xTint", kNegX },
+            { "pos_yTint", kPosY }, { "neg_yTint", kNegY },
+            { "pos_zTint", kPosZ }, { "neg_zTint", kNegZ }
+        };
+        for (const auto& [tkey, fidx] : explicitTints) {
+            if (const JsonValue* v = entry.find(tkey); v && v->isString()) {
+                applyTintString(spec.faces[fidx], v->asString());
+            }
+        }
+
+        ++appliedCount;
+    }
+
+    if (appliedCount > 0) {
+        log::info("Applied %u block override(s) from blocks.json", appliedCount);
+    }
+}
+
+uint32_t probePngWidth(const IPackArchive& archive, std::string_view relPath) {
+    std::vector<uint8_t> bytes;
+    if (!archive.readFile(relPath, bytes) || bytes.empty()) return 0;
+    int w = 0, h = 0, ch = 0;
+    if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &ch) || w <= 0) {
+        return 0;
+    }
+    return static_cast<uint32_t>(w);
+}
+
+} // namespace
+
+uint32_t normalizePackTileSize(uint32_t rawWidth) noexcept {
+    if (rawWidth == 0)  return 16u;
+    if (rawWidth <= 24) return 16u;
+    if (rawWidth <= 48) return 32u;
+    if (rawWidth <= 96) return 64u;
+    return 128u;
+}
+
+uint32_t detectArchiveBlockTileSize(const IPackArchive& archive, ResourcePackFormat format) {
+    if (!archive.isOpen()) return 0;
+    const std::string prefix = blockPrefixForFormat(format);
+
+    // Fast path: probe common representative blocks first
+    static constexpr const char* kProbeCandidates[] = {
+        "stone.png", "dirt.png", "grass_block_top.png", "bedrock.png", "oak_planks.png", "sand.png"
+    };
+    for (const char* name : kProbeCandidates) {
+        const uint32_t w = probePngWidth(archive, prefix + name);
+        if (w > 0) return normalizePackTileSize(w);
+    }
+
+    // Fallback: inspect first PNG inside the block textures folder
+    for (const std::string& f : archive.listFiles(prefix)) {
+        if (f.size() > 4 && toLowerAscii(f.substr(f.size() - 4)) == ".png") {
+            const uint32_t w = probePngWidth(archive, f);
+            if (w > 0) return normalizePackTileSize(w);
+        }
+    }
+    return 0;
+}
+
+bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
+                                 BlockRegistry&             outRegistry,
+                                 TexturePackData&           outTextures) {
+    // Determine target tileSize (requested -> primary auto-detect -> fallback auto-detect -> 16)
+    uint32_t tileSize = (desc.requestedTileSize > 0) ? normalizePackTileSize(desc.requestedTileSize) : 0u;
+    if (tileSize == 0 && desc.primaryArchive && desc.primaryArchive->isOpen()) {
+        tileSize = detectArchiveBlockTileSize(*desc.primaryArchive, desc.primaryFormat);
+    }
+    if (tileSize == 0 && desc.fallbackArchive && desc.fallbackArchive->isOpen()) {
+        tileSize = detectArchiveBlockTileSize(*desc.fallbackArchive, desc.fallbackFormat);
+    }
+    if (tileSize == 0) {
+        tileSize = 16u;
+    }
+
+    const bool primaryMcTint  = resolveEffectiveMcTint(desc.primaryArchive, desc.primaryFormat, desc.primaryTintMode);
+    const bool fallbackMcTint = resolveEffectiveMcTint(desc.fallbackArchive, desc.fallbackFormat, desc.fallbackTintMode);
+
+    std::vector<BlockSpec> specs = buildDefaultBlockSpecs();
+    if (desc.primaryArchive && desc.primaryArchive->isOpen() &&
+        desc.primaryFormat == ResourcePackFormat::EngineNativeV1 &&
+        desc.primaryArchive->hasFile("blocks.json")) {
+        applyBlocksJsonOverrides(*desc.primaryArchive, specs);
+    }
+
+    LayerBuilder builder(desc, tileSize, primaryMcTint, fallbackMcTint, outTextures);
+
+    for (const BlockSpec& s : specs) {
+        BlockDef def{};
+        def.id           = s.id;
+        def.name         = s.name;
+        def.namespacedId = s.namespacedId;
+        def.renderLayer  = s.renderLayer;
+        def.shape        = s.shape;
+        def.isSolid      = s.isSolid;
+        def.castsAO      = s.castsAO;
+        def.selectable   = s.selectable;
+        def.cullSameType = s.cullSameType;
+        def.emission     = s.emission;
+        for (size_t f = 0; f < 6; ++f) {
+            def.faceLayers[f] = builder.buildFaceLayer(s.faces[f]);
+        }
+        outRegistry.registerBlock(std::move(def));
+    }
 
     // Aliases for engine & Minecraft 1.20.1 compatibility
     outRegistry.registerAlias("engine:grass", Block::ShortGrass);
@@ -523,9 +889,36 @@ bool loadQuadralTexturePack(const std::string& zipPath,
     outRegistry.registerAlias("minecraft:fern", Block::ShortGrass);
     outRegistry.registerAlias("minecraft:snow", Block::Snow);
 
-    log::info("Loaded Quadral texture pack: %u layers (%ux%u), %zu block types",
-              outTextures.layerCount, outTextures.tileSize, outTextures.tileSize, outRegistry.count());
-    return opened;
+    const bool anyLoaded = (desc.primaryArchive && desc.primaryArchive->isOpen()) ||
+                           (desc.fallbackArchive && desc.fallbackArchive->isOpen());
+
+    log::info("Loaded texture pack: %u layers (%ux%u, filter=%s, format=%s), %zu block types",
+              outTextures.layerCount, outTextures.tileSize, outTextures.tileSize,
+              (outTextures.filter == TextureFilterMode::Linear) ? "linear" : "nearest",
+              (desc.primaryFormat == ResourcePackFormat::EngineNativeV1) ? "EngineV1" : "MC",
+              outRegistry.count());
+    return anyLoaded;
+}
+
+bool loadQuadralTexturePack(const std::string& zipPath,
+                            BlockRegistry&     outRegistry,
+                            TexturePackData&   outTextures) {
+    std::unique_ptr<IPackArchive> archive;
+    if (!zipPath.empty()) {
+        archive = openPackArchive(pathFromUtf8(zipPath));
+    }
+    if (!archive) {
+        log::warn("Proceeding with fallback missing-texture tiles");
+    }
+
+    PackArchiveLoadDesc desc{};
+    desc.primaryArchive    = archive.get();
+    desc.primaryFormat     = ResourcePackFormat::MinecraftLegacy;
+    desc.primaryTintMode   = PackTintMode::McGrayscale;
+    desc.requestedTileSize = 16;
+    desc.filter            = TextureFilterMode::Nearest;
+
+    return loadTexturePackFromArchives(desc, outRegistry, outTextures);
 }
 
 } // namespace voxel

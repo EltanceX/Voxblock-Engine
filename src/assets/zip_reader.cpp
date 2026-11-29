@@ -64,6 +64,15 @@ void ZipReader::close() {
     m_archiveBytes.clear();
 }
 
+bool ZipReader::hasFile(const std::string& internalPath) const {
+    if (!m_archive) {
+        return false;
+    }
+    auto* zip = static_cast<mz_zip_archive*>(m_archive);
+    const int idx = mz_zip_reader_locate_file(zip, internalPath.c_str(), nullptr, 0);
+    return idx >= 0 && !mz_zip_reader_is_file_a_directory(zip, static_cast<mz_uint>(idx));
+}
+
 bool ZipReader::extractFile(const std::string& internalPath, std::vector<uint8_t>& outBytes) const {
     if (!m_archive) {
         return false;
@@ -82,6 +91,27 @@ bool ZipReader::extractFile(const std::string& internalPath, std::vector<uint8_t
     }
     mz_free(data);
     return true;
+}
+
+std::vector<std::string> ZipReader::listFiles() const {
+    std::vector<std::string> files;
+    if (!m_archive) {
+        return files;
+    }
+
+    auto* zip = static_cast<mz_zip_archive*>(m_archive);
+    const mz_uint count = mz_zip_reader_get_num_files(zip);
+    files.reserve(count);
+    for (mz_uint i = 0; i < count; ++i) {
+        if (mz_zip_reader_is_file_a_directory(zip, i)) {
+            continue;
+        }
+        mz_zip_archive_file_stat st{};
+        if (mz_zip_reader_file_stat(zip, i, &st)) {
+            files.emplace_back(st.m_filename);
+        }
+    }
+    return files;
 }
 
 } // namespace voxel

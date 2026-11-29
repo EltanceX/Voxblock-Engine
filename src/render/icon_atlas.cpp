@@ -316,7 +316,7 @@ bool IconAtlas::init(const VulkanContext&     ctx,
         } else if (def.kind == ItemKind::Tool || def.kind == ItemKind::Material) {
             const auto* px2d = items.iconPixels2D(iid);
             if (px2d && !px2d->empty()) {
-                bakeFlatIcon64(px2d->data(), ItemRegistry::ITEM_ICON_SRC_SIZE, canvas);
+                bakeFlatIcon64(px2d->data(), items.iconSize2D(iid), canvas);
                 blitCanvasToAtlas(atlasPixels, def.atlasSlot, canvas);
                 ++baked2D;
             }
