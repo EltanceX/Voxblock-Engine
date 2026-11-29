@@ -41,13 +41,10 @@ struct CullUniformData {
 };
 static_assert(sizeof(CullUniformData) == 112);
 
-struct SelectionBoxPushConstants {
+struct DebugLinePushConstants {
     glm::mat4 viewProj;
-    glm::vec4 boxMin;
-    glm::vec4 boxMax;
-    glm::vec4 color;
 };
-static_assert(sizeof(SelectionBoxPushConstants) == 112);
+static_assert(sizeof(DebugLinePushConstants) == 64);
 
 inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
     return (value + alignment - 1u) & ~(alignment - 1u);
@@ -467,6 +464,17 @@ bool Renderer::createFrameSyncObjects() {
         }
         frame.stagingCursor   = 0;
         frame.stagedSubmitted = true;
+
+        frame.debugLineBuf = createBuffer(
+            m_context.allocator(),
+            static_cast<VkDeviceSize>(MAX_DEBUG_LINE_VERTICES) * sizeof(DebugLineVertex),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            VMA_MEMORY_USAGE_AUTO,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        if (!frame.debugLineBuf.buffer || !frame.debugLineBuf.mapped) {
+            log::error("Failed to create per-frame dynamic debug line vertex buffer");
+            return false;
+        }
     }
     return true;
 }
@@ -476,6 +484,7 @@ void Renderer::destroyFrameSyncObjects() {
     if (dev == VK_NULL_HANDLE) return;
 
     for (auto& frame : m_frames) {
+        destroyBuffer(m_context.allocator(), frame.debugLineBuf);
         destroyBuffer(m_context.allocator(), frame.stagingBuffer);
         destroyBuffer(m_context.allocator(), frame.countReadbackBuf);
         destroyBuffer(m_context.allocator(), frame.drawCountBuf);
@@ -966,7 +975,7 @@ bool Renderer::createDebugLinePipeline(const std::string& shaderDir) {
     VkPushConstantRange pushRange{};
     pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     pushRange.offset     = 0;
-    pushRange.size       = sizeof(SelectionBoxPushConstants);
+    pushRange.size       = sizeof(DebugLinePushConstants);
 
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -980,9 +989,26 @@ bool Renderer::createDebugLinePipeline(const std::string& shaderDir) {
         return false;
     }
 
+    VkVertexInputBindingDescription lineBinding{};
+    lineBinding.binding   = 0;
+    lineBinding.stride    = sizeof(DebugLineVertex);
+    lineBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    std::vector<VkVertexInputAttributeDescription> lineAttrs(2);
+    lineAttrs[0].location = 0;
+    lineAttrs[0].binding  = 0;
+    lineAttrs[0].format   = VK_FORMAT_R32G32B32_SFLOAT;
+    lineAttrs[0].offset   = offsetof(DebugLineVertex, pos);
+
+    lineAttrs[1].location = 1;
+    lineAttrs[1].binding  = 0;
+    lineAttrs[1].format   = VK_FORMAT_R32G32B32A32_SFLOAT;
+    lineAttrs[1].offset   = offsetof(DebugLineVertex, color);
+
     GraphicsPipelineBuilder builder;
     m_debugLinePipeline = builder
         .setShaders(vert, frag)
+        .setVertexInput({ lineBinding }, lineAttrs)
         .setInputTopology(VK_PRIMITIVE_TOPOLOGY_LINE_LIST)
         .setPolygonMode(VK_POLYGON_MODE_FILL)
         .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
@@ -1038,7 +1064,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const glm::vec3& cameraPos,
                            const SkySettings& sky,
                            const RenderSettings& renderSettings,
-                           const SelectionBox& selectionBox,
+                           std::span<const DebugLineVertex> debugLines,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
     if (!m_framePrepared) {
         if (!beginFrame()) {
@@ -1419,17 +1445,23 @@ bool Renderer::renderFrame(float elapsedSeconds,
         }
     }
 
-    // Pass 4: Targeted block wireframe selection box (24 bufferless line vertices)
-    if (selectionBox.visible && m_debugLinePipeline != VK_NULL_HANDLE) {
+    // Pass 4: Dynamic 3D debug lines (selection box, Landscape brush rings, 3D spheres)
+    const uint32_t lineVertCount = static_cast<uint32_t>(
+        std::min<size_t>(debugLines.size(), MAX_DEBUG_LINE_VERTICES)) & ~1u;
+    if (lineVertCount >= 2u && m_debugLinePipeline != VK_NULL_HANDLE && frame.debugLineBuf.mapped) {
+        const VkDeviceSize lineBytes = static_cast<VkDeviceSize>(lineVertCount) * sizeof(DebugLineVertex);
+        std::memcpy(frame.debugLineBuf.mapped, debugLines.data(), static_cast<size_t>(lineBytes));
+        vmaFlushAllocation(m_context.allocator(), frame.debugLineBuf.allocation, 0, lineBytes);
+
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_debugLinePipeline);
-        SelectionBoxPushConstants boxPc{};
-        boxPc.viewProj = viewProj;
-        boxPc.boxMin   = glm::vec4(selectionBox.minP, 1.0f);
-        boxPc.boxMax   = glm::vec4(selectionBox.maxP, 1.0f);
-        boxPc.color    = selectionBox.color;
+        const VkBuffer     lineVb     = frame.debugLineBuf.buffer;
+        const VkDeviceSize lineOffset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &lineVb, &lineOffset);
+
+        DebugLinePushConstants linePc{ viewProj };
         vkCmdPushConstants(cmd, m_debugLinePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
-                           0, sizeof(SelectionBoxPushConstants), &boxPc);
-        vkCmdDraw(cmd, 24, 1, 0, 0);
+                           0, sizeof(DebugLinePushConstants), &linePc);
+        vkCmdDraw(cmd, lineVertCount, 1, 0, 0);
         drawCalls++;
     }
 

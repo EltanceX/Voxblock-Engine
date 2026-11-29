@@ -234,7 +234,7 @@ void World::remeshChunkImmediate(const ChunkCoord& coord, ChunkSlot& slot) {
     }
 }
 
-bool World::setBlock(const glm::ivec3& worldPos, BlockId newId) {
+bool World::setBlock(const glm::ivec3& worldPos, BlockId newId, BlockId* outOldId) {
     if (!m_demoMode) {
         const int minY = m_generator->params().minChunkY * CHUNK_SIZE;
         const int maxY = (m_generator->params().maxChunkY + 1) * CHUNK_SIZE - 1;
@@ -251,6 +251,9 @@ bool World::setBlock(const glm::ivec3& worldPos, BlockId newId) {
 
     const glm::ivec3 local = worldToLocalCoord(worldPos);
     const BlockId    oldId = it->second.voxels->get(local.x, local.y, local.z);
+    if (outOldId) {
+        *outOldId = oldId;
+    }
     if (oldId == newId) {
         return false;
     }
@@ -291,6 +294,168 @@ bool World::setBlock(const glm::ivec3& worldPos, BlockId newId) {
     }
 
     return true;
+}
+
+uint32_t World::applyBlockEditsBatch(std::span<const VoxelBlockEdit>   edits,
+                                     std::vector<VoxelBlockUndoEntry>* outUndoEntries) {
+    if (edits.empty()) {
+        return 0;
+    }
+
+    const int minY = m_demoMode ? 0 : (m_generator->params().minChunkY * CHUNK_SIZE);
+    const int maxY = m_demoMode ? (CHUNK_SIZE - 1) : ((m_generator->params().maxChunkY + 1) * CHUNK_SIZE - 1);
+
+    // 1. Group edits by ChunkCoord so each chunk undergoes at most ONE 64KB CoW clone
+    std::unordered_map<ChunkCoord, std::vector<size_t>, ChunkCoordHash> grouped;
+    grouped.reserve(std::min<size_t>(edits.size(), 64));
+    for (size_t i = 0; i < edits.size(); ++i) {
+        const glm::ivec3& wp = edits[i].pos;
+        if (wp.y < minY || wp.y > maxY) {
+            continue;
+        }
+        const ChunkCoord coord = worldToChunkCoord(wp);
+        grouped[coord].push_back(i);
+    }
+
+    std::unordered_set<ChunkCoord, ChunkCoordHash> immediateRemesh;
+    std::unordered_set<ChunkCoord, ChunkCoordHash> asyncRemesh;
+    immediateRemesh.reserve(grouped.size() * 2u);
+
+    uint32_t changedCount = 0;
+
+    // 2. Apply all voxel changes per chunk with single CoW clone & single dirty/edited mark
+    for (const auto& [coord, indices] : grouped) {
+        auto it = m_slots.find(coord);
+        if (it == m_slots.end() || !it->second.voxels) {
+            continue;
+        }
+
+        std::shared_ptr<ChunkVoxelData> nextVoxels;
+        bool chunkChanged = false;
+
+        for (size_t idx : indices) {
+            const VoxelBlockEdit& e     = edits[idx];
+            const glm::ivec3      local = worldToLocalCoord(e.pos);
+            const BlockId         curId = nextVoxels
+                ? nextVoxels->get(local.x, local.y, local.z)
+                : it->second.voxels->get(local.x, local.y, local.z);
+            if (curId == e.newId) {
+                continue;
+            }
+
+            if (!nextVoxels) {
+                nextVoxels = std::make_shared<ChunkVoxelData>(*it->second.voxels);
+            }
+            nextVoxels->set(local.x, local.y, local.z, e.newId);
+            chunkChanged = true;
+            ++changedCount;
+
+            if (outUndoEntries) {
+                outUndoEntries->push_back(VoxelBlockUndoEntry{ e.pos, curId, e.newId });
+            }
+
+            // Record boundary neighbors for deduplicated remesh
+            const int bx = (local.x == 0) ? -1 : (local.x == CHUNK_SIZE - 1 ? 1 : 0);
+            const int by = (local.y == 0) ? -1 : (local.y == CHUNK_SIZE - 1 ? 1 : 0);
+            const int bz = (local.z == 0) ? -1 : (local.z == CHUNK_SIZE - 1 ? 1 : 0);
+            if (bx != 0 || by != 0 || bz != 0) {
+                for (int dy = (by == -1 ? -1 : 0); dy <= (by == 1 ? 1 : 0); ++dy) {
+                    for (int dz = (bz == -1 ? -1 : 0); dz <= (bz == 1 ? 1 : 0); ++dz) {
+                        for (int dx = (bx == -1 ? -1 : 0); dx <= (bx == 1 ? 1 : 0); ++dx) {
+                            if (dx == 0 && dy == 0 && dz == 0) continue;
+                            const ChunkCoord nbCoord = coord + ChunkCoord{ dx, dy, dz };
+                            const int manhattan = std::abs(dx) + std::abs(dy) + std::abs(dz);
+                            if (manhattan == 1) {
+                                immediateRemesh.insert(nbCoord);
+                            } else {
+                                asyncRemesh.insert(nbCoord);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (chunkChanged && nextVoxels) {
+            it->second.voxels      = std::move(nextVoxels);
+            it->second.dirtyOnDisk = true;
+            m_editedChunks.insert(coord);
+            immediateRemesh.insert(coord);
+        }
+    }
+
+    if (changedCount == 0) {
+        return 0;
+    }
+
+    // 3. Deduplicated remesh pass: at most 1 remesh per unique chunk.
+    //    Cap synchronous main-thread remeshes to 16 per batch so giant undos never stall the frame.
+    constexpr uint32_t MAX_SYNC_REMESH_PER_BATCH = 16u;
+    uint32_t syncCount = 0;
+
+    for (const ChunkCoord& c : immediateRemesh) {
+        auto it = m_slots.find(c);
+        if (it == m_slots.end() || !it->second.voxels) continue;
+        if (it->second.voxels->nonAirCount == 0 && !it->second.hasGpuMesh) continue;
+
+        if (syncCount < MAX_SYNC_REMESH_PER_BATCH) {
+            remeshChunkImmediate(c, it->second);
+            ++syncCount;
+        } else {
+            it->second.state = ChunkState::QueuedMesh;
+            submitMeshJob(c, it->second, 0, m_meshingMode, true);
+        }
+    }
+
+    for (const ChunkCoord& c : asyncRemesh) {
+        if (immediateRemesh.find(c) != immediateRemesh.end()) continue;
+        auto it = m_slots.find(c);
+        if (it == m_slots.end() || !it->second.voxels || it->second.voxels->nonAirCount == 0) continue;
+        it->second.state = ChunkState::QueuedMesh;
+        submitMeshJob(c, it->second, 0, m_meshingMode, true);
+    }
+
+    return changedCount;
+}
+
+std::optional<int> World::findSurfaceY(int  wx,
+                                       int  wz,
+                                       int  hintY,
+                                       int  maxScanDist,
+                                       bool ignoreFluids) const {
+    if (!m_registry) {
+        return std::nullopt;
+    }
+
+    const int minY = m_demoMode ? 0 : (m_generator->params().minChunkY * CHUNK_SIZE);
+    const int maxY = m_demoMode ? (CHUNK_SIZE - 1) : ((m_generator->params().maxChunkY + 1) * CHUNK_SIZE - 1);
+    const int startY = std::clamp(hintY, minY, maxY);
+
+    auto isSurfaceBlock = [&](int y) -> bool {
+        const BlockId id = getBlock({ wx, y, wz });
+        if (id == Block::Air) return false;
+        if (m_registry->get(id).isSolid) return true;
+        if (!ignoreFluids && (id == Block::Water || id == Block::Lava)) return true;
+        return false;
+    };
+
+    const int scanCap = std::max(1, maxScanDist);
+    if (isSurfaceBlock(startY)) {
+        int y = startY;
+        const int upperLim = std::min(maxY, startY + scanCap);
+        while (y < upperLim && isSurfaceBlock(y + 1)) {
+            ++y;
+        }
+        return y;
+    }
+
+    const int lowerLim = std::max(minY, startY - scanCap);
+    for (int y = startY - 1; y >= lowerLim; --y) {
+        if (isSurfaceBlock(y)) {
+            return y;
+        }
+    }
+    return std::nullopt;
 }
 
 bool World::hasAllNeighborsGenerated(const ChunkCoord& coord) const {

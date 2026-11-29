@@ -407,6 +407,7 @@ bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
 
     m_activeWorldMeta = meta;
     m_terrainParams   = meta.terrainParams;
+    m_editHistory.clear();
     m_world.setAllowProceduralFallback(meta.allowProceduralFallback);
     m_world.resetTerrain(m_terrainParams);
     if (m_persistence.activeFormatId() == "voxel_native") {
@@ -453,6 +454,7 @@ void Application::regenerateCurrentWorld() {
         return;
     }
 
+    m_editHistory.clear();
     m_world.resetTerrain(m_terrainParams);
     m_renderSettings.enableFog = true;
     syncFogToRenderDistance();
@@ -471,7 +473,10 @@ void Application::processPendingBlockActions() {
     }
 
     if (doBreak) {
-        m_world.setBlock(m_interaction.currentHit.blockPos, Block::Air);
+        BlockId oldId = Block::Air;
+        if (m_world.setBlock(m_interaction.currentHit.blockPos, Block::Air, &oldId)) {
+            m_editHistory.pushSingleEdit("Break Block", m_interaction.currentHit.blockPos, oldId, Block::Air);
+        }
     } else if (doPlace) {
         const glm::ivec3 placePos = m_interaction.currentHit.blockPos + m_interaction.currentHit.faceNormal;
         const BlockId    placeId  = m_interaction.activeBlock(m_itemRegistry);
@@ -481,7 +486,10 @@ void Application::processPendingBlockActions() {
         const bool isSolid        = m_blockRegistry.get(placeId).isSolid;
         const bool overlapsPlayer = m_player.intersectsBlock(placePos);
         if (!isSolid || !overlapsPlayer) {
-            m_world.setBlock(placePos, placeId);
+            BlockId oldId = Block::Air;
+            if (m_world.setBlock(placePos, placeId, &oldId)) {
+                m_editHistory.pushSingleEdit("Place Block", placePos, oldId, placeId);
+            }
         }
     } else if (doPick) {
         const BlockId hitId = m_interaction.currentHit.blockId;
@@ -511,8 +519,23 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    m_window.setKeyCallback([this](int key, int action, int /*mods*/) {
+    m_window.setKeyCallback([this](int key, int action, int mods) {
         if (action == GLFW_PRESS) {
+            if ((mods & GLFW_MOD_CONTROL) != 0 && !m_debugUi.wantsTextInput()) {
+                if (key == GLFW_KEY_Z) {
+                    if ((mods & GLFW_MOD_SHIFT) != 0) {
+                        m_pendingRedo = true;
+                    } else {
+                        m_pendingUndo = true;
+                    }
+                    return;
+                }
+                if (key == GLFW_KEY_Y) {
+                    m_pendingRedo = true;
+                    return;
+                }
+            }
+
             if (key == GLFW_KEY_F1) {
                 m_debugUi.toggleVisible();
             } else if (key == GLFW_KEY_F2) {
@@ -788,6 +811,21 @@ int Application::run() {
         // Process queued Left/Right/Middle block edit clicks (0-frame latency remesh)
         processPendingBlockActions();
 
+        if (m_pendingUndo) {
+            m_pendingUndo = false;
+            const uint32_t restored = m_editHistory.undo(m_world);
+            if (restored > 0) {
+                log::info("Undo applied (%u voxel(s) restored)", restored);
+            }
+        }
+        if (m_pendingRedo) {
+            m_pendingRedo = false;
+            const uint32_t reapplied = m_editHistory.redo(m_world);
+            if (reapplied > 0) {
+                log::info("Redo applied (%u voxel(s) re-applied)", reapplied);
+            }
+        }
+
         // Periodic auto-save for modified chunks + world.meta
         if (!m_config.disablePersistence && m_persistence.isOpen() &&
             m_saveSettings.autoSaveEnabled && !m_world.isDemoMode()) {
@@ -867,10 +905,27 @@ int Application::run() {
 
         uiCtx.editedChunksCount     = static_cast<uint32_t>(m_world.editedChunks().size());
         uiCtx.engineMode            = m_mode;
+        uiCtx.undoCount             = static_cast<uint32_t>(m_editHistory.undoCount());
+        uiCtx.redoCount             = static_cast<uint32_t>(m_editHistory.redoCount());
+        uiCtx.nextUndoLabel         = m_editHistory.nextUndoLabel();
+        uiCtx.nextRedoLabel         = m_editHistory.nextRedoLabel();
 
         const DebugUiActions actions = m_debugUi.buildWidgets(
             m_renderer, m_camera, m_player, m_sky, m_renderSettings,
             m_terrainParams, m_streamingSettings, m_saveSettings, m_interaction, uiCtx);
+
+        if (actions.undoEdit) {
+            const uint32_t restored = m_editHistory.undo(m_world);
+            if (restored > 0) {
+                log::info("Undo applied (%u voxel(s) restored)", restored);
+            }
+        }
+        if (actions.redoEdit) {
+            const uint32_t reapplied = m_editHistory.redo(m_world);
+            if (reapplied > 0) {
+                log::info("Redo applied (%u voxel(s) re-applied)", reapplied);
+            }
+        }
 
         if (actions.openCreativeInventory && !m_hudUi.isInventoryOpen()) {
             if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
@@ -959,6 +1014,7 @@ int Application::run() {
             if (!m_config.disablePersistence && m_persistence.isOpen() && !m_world.isDemoMode()) {
                 saveCurrentWorld(true);
             }
+            m_editHistory.clear();
             m_world.loadDemoChunk();
             m_renderSettings.enableFog = false;
             resetCameraToWorldSpawn();
@@ -967,13 +1023,13 @@ int Application::run() {
             resetCameraToWorldSpawn();
         }
 
-        SelectionBox selectionBox{};
+        m_debugLines.clear();
         if (m_mode == EngineMode::Play && m_interaction.currentHit.hit) {
             constexpr float eps = 0.004f;
-            selectionBox.visible = true;
-            selectionBox.minP    = glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps);
-            selectionBox.maxP    = glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps);
-            selectionBox.color   = { 0.04f, 0.04f, 0.04f, 0.92f };
+            m_debugLines.addBox(
+                glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps),
+                glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps),
+                { 0.04f, 0.04f, 0.04f, 0.92f });
         }
 
         const VkExtent2D extent = m_renderer.swapchain().extent();
@@ -983,7 +1039,7 @@ int Application::run() {
         const glm::mat4 viewProj = m_camera.viewProjectionMatrix(aspect);
 
         const bool ok = m_renderer.renderFrame(
-            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, selectionBox,
+            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, m_debugLines.vertices(),
             [this](VkCommandBuffer cmd) {
                 m_debugUi.endFrameAndRender(cmd);
             });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/camera.h"
+#include "core/debug_lines.h"
 #include "core/types.h"
 #include "render/gpu_chunk_pool.h"
 #include "render/icon_atlas.h"
@@ -17,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -55,13 +57,6 @@ struct RenderSettings {
     float     ambientStrength      = 0.32f;
 };
 
-struct SelectionBox {
-    bool      visible = false;
-    glm::vec3 minP    = { 0.0f, 0.0f, 0.0f };
-    glm::vec3 maxP    = { 1.0f, 1.0f, 1.0f };
-    glm::vec4 color   = { 0.05f, 0.05f, 0.05f, 0.92f };
-};
-
 struct RenderFrameStats {
     uint64_t frameIndex         = 0;
     uint32_t gpuChunks          = 0;
@@ -88,8 +83,9 @@ enum class ChunkUploadResult : uint8_t {
 
 class Renderer {
 public:
-    static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT = 2;
-    static constexpr VkDeviceSize FRAME_STAGING_BYTES  = 16u * 1024u * 1024u; // 16 MB per frame slot
+    static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT    = 2;
+    static constexpr VkDeviceSize FRAME_STAGING_BYTES     = 16u * 1024u * 1024u; // 16 MB per frame slot
+    static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES = 4096u;               // Up to 2048 3D line segments/frame
 
     Renderer() = default;
     ~Renderer();
@@ -126,7 +122,7 @@ public:
                      const glm::vec3& cameraPos,
                      const SkySettings& sky,
                      const RenderSettings& renderSettings,
-                     const SelectionBox& selectionBox,
+                     std::span<const DebugLineVertex> debugLines,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
 
     const VulkanContext&    context() const { return m_context; }
@@ -168,6 +164,8 @@ private:
         std::vector<VkBufferCopy>    stagedVertexCopies;
         bool                         stagedSubmitted         = true;
         std::vector<MegaBufferSlice> pendingVirtualFrees;
+
+        AllocatedBuffer              debugLineBuf{};
     };
 
     bool createFrameSyncObjects();

@@ -13,6 +13,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -48,6 +50,17 @@ enum class MeshUploadStatus : uint8_t {
     Ok = 0,
     StagingFull,
     PoolFull
+};
+
+struct VoxelBlockEdit {
+    glm::ivec3 pos{ 0, 0, 0 };
+    BlockId    newId = Block::Air;
+};
+
+struct VoxelBlockUndoEntry {
+    glm::ivec3 pos{ 0, 0, 0 };
+    BlockId    oldId = Block::Air;
+    BlockId    newId = Block::Air;
 };
 
 struct WorldStats {
@@ -112,10 +125,20 @@ public:
     void loadDemoChunk();
 
     // Main-thread world voxel queries & Copy-on-Write block edits (0-frame latency remesh)
-    BlockId getBlock(const glm::ivec3& worldPos) const;
-    bool    setBlock(const glm::ivec3& worldPos, BlockId newId);
+    BlockId  getBlock(const glm::ivec3& worldPos) const;
+    bool     setBlock(const glm::ivec3& worldPos, BlockId newId, BlockId* outOldId = nullptr);
+    // Batched CoW write: at most 1 chunk clone + 1 dirty mark + 1 deduplicated remesh per affected chunk.
+    // Returns number of voxels actually modified.
+    uint32_t applyBlockEditsBatch(std::span<const VoxelBlockEdit>   edits,
+                                  std::vector<VoxelBlockUndoEntry>* outUndoEntries = nullptr);
+    // Fast surface height lookup around hintY (returns top solid block Y, or nullopt if none within scan radius).
+    std::optional<int> findSurfaceY(int  wx,
+                                    int  wz,
+                                    int  hintY,
+                                    int  maxScanDist  = 48,
+                                    bool ignoreFluids = true) const;
     // Returns true if the chunk covering worldPos (clamped to world Y bounds) has generated/loaded voxels.
-    bool    isPositionChunkLoaded(const glm::ivec3& worldPos) const noexcept;
+    bool     isPositionChunkLoaded(const glm::ivec3& worldPos) const noexcept;
 
     void update(const glm::vec3& cameraPos, const StreamingSettings& settings);
 

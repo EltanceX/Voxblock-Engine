@@ -13,6 +13,7 @@
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
 #include "ui/hud_ui.h"
+#include "voxel/edit_history.h"
 #include "voxel/player_controller.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
@@ -105,11 +106,15 @@ private:
     std::string                        m_lastScExportPathUtf8;
     ImportExportStats                  m_lastScExportStats{};
     World                        m_world;
+    EditHistory                  m_editHistory;
+    DebugLineBatch               m_debugLines;
 
     float             m_autoSaveAccumSec      = 0.0f;
     bool              m_pendingBreakBlock     = false;
     bool              m_pendingPlaceBlock     = false;
     bool              m_pendingPickBlock      = false;
+    bool              m_pendingUndo           = false;
+    bool              m_pendingRedo           = false;
     bool              m_spacePressedThisFrame = false;
     int               m_lastRenderDistance    = -1;
     bool              m_resourcePackLoaded = false;

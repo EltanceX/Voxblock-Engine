@@ -104,6 +104,10 @@ struct DebugUiContext {
 
     uint32_t                                  editedChunksCount   = 0;
     EngineMode                                engineMode          = EngineMode::Play;
+    uint32_t                                  undoCount           = 0;
+    uint32_t                                  redoCount           = 0;
+    std::string                               nextUndoLabel;
+    std::string                               nextRedoLabel;
 };
 
 struct DebugUiActions {
@@ -116,6 +120,8 @@ struct DebugUiActions {
     EngineMode            targetMode            = EngineMode::Play;
     bool                  teleportRequested     = false;
     glm::vec3             teleportPos{};
+    bool                  undoEdit              = false;
+    bool                  redoEdit              = false;
     bool                  saveWorldNow          = false;
     bool                  refreshSavesList   = false;
     bool                  createNewWorld     = false;

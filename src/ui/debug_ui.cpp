@@ -599,6 +599,34 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 ImGui::Text("Modified (Dirty) Chunks: %u", uiCtx.world->stats().dirtyOnDiskCount);
             }
 
+            {
+                char undoBtn[96];
+                char redoBtn[96];
+                if (uiCtx.undoCount > 0 && !uiCtx.nextUndoLabel.empty()) {
+                    std::snprintf(undoBtn, sizeof(undoBtn), "Undo (%u: %s)##UndoBtn", uiCtx.undoCount, uiCtx.nextUndoLabel.c_str());
+                } else {
+                    std::snprintf(undoBtn, sizeof(undoBtn), "Undo (%u)##UndoBtn", uiCtx.undoCount);
+                }
+                if (uiCtx.redoCount > 0 && !uiCtx.nextRedoLabel.empty()) {
+                    std::snprintf(redoBtn, sizeof(redoBtn), "Redo (%u: %s)##RedoBtn", uiCtx.redoCount, uiCtx.nextRedoLabel.c_str());
+                } else {
+                    std::snprintf(redoBtn, sizeof(redoBtn), "Redo (%u)##RedoBtn", uiCtx.redoCount);
+                }
+                ImGui::BeginDisabled(uiCtx.undoCount == 0);
+                if (ImGui::Button(undoBtn)) {
+                    actions.undoEdit = true;
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(uiCtx.redoCount == 0);
+                if (ImGui::Button(redoBtn)) {
+                    actions.redoEdit = true;
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::TextDisabled("[Ctrl+Z/Y]");
+            }
+
             ImGui::SliderFloat("Reach Distance", &interaction.reachDistance, 3.0f, 20.0f, "%.1f");
             ImGui::Checkbox("Show Crosshair & Hotbar", &interaction.showHud);
             ImGui::SameLine();
