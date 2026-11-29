@@ -7,7 +7,7 @@ BlockRegistry::BlockRegistry() {
     BlockDef air{};
     air.id           = Block::Air;
     air.name         = "Air";
-    air.namespacedId = "minecraft:air";
+    air.namespacedId = "engine:air";
     air.renderLayer  = BlockRenderLayer::None;
     air.shape        = BlockShape::Cube;
     air.isSolid      = false;
@@ -16,7 +16,8 @@ BlockRegistry::BlockRegistry() {
     air.cullSameType = false;
     air.emission     = 0;
     m_blocks[Block::Air] = air;
-    m_idByNamespace[air.namespacedId] = Block::Air;
+    m_idByNamespace[air.namespacedId]     = Block::Air;
+    m_idByNamespace["minecraft:air"]      = Block::Air;
     m_idByNamespace["minecraft:cave_air"] = Block::Air;
     m_idByNamespace["minecraft:void_air"] = Block::Air;
 }
@@ -27,6 +28,16 @@ void BlockRegistry::registerBlock(BlockDef def) {
     }
     if (!def.namespacedId.empty()) {
         m_idByNamespace[def.namespacedId] = def.id;
+        // Auto-register read-only minecraft:<key> compatibility alias for legacy .vxr saves & MC import
+        constexpr std::string_view kEnginePrefix = "engine:";
+        if (def.namespacedId.starts_with(kEnginePrefix)) {
+            std::string mcAlias;
+            mcAlias.reserve(10u + (def.namespacedId.size() - kEnginePrefix.size()));
+            mcAlias.append("minecraft:");
+            mcAlias.append(def.namespacedId.data() + kEnginePrefix.size(),
+                           def.namespacedId.size() - kEnginePrefix.size());
+            m_idByNamespace[std::move(mcAlias)] = def.id;
+        }
     }
     m_blocks[def.id] = std::move(def);
 }

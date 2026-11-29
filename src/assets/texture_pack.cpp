@@ -378,37 +378,37 @@ bool loadQuadralTexturePack(const std::string& zipPath,
     const uint16_t tTorch        = b.addSimple("torch.png", true);
 
     // Register base terrain
-    outRegistry.registerBlock(makeCube(Block::Bedrock,   "Bedrock",    "minecraft:bedrock",        allFaces(tBedrock)));
-    outRegistry.registerBlock(makeCube(Block::Stone,     "Stone",      "minecraft:stone",          allFaces(tStone)));
-    outRegistry.registerBlock(makeCube(Block::Dirt,      "Dirt",       "minecraft:dirt",           allFaces(tDirt)));
-    outRegistry.registerBlock(makeCube(Block::Grass,     "Grass",      "minecraft:grass_block",    topBottomSides(tGrassTop, tDirt, tGrassSide)));
-    outRegistry.registerBlock(makeCube(Block::SnowGrass, "Snow Grass", "minecraft:grass_block_snow", topBottomSides(tSnow, tDirt, tSnowSide)));
-    outRegistry.registerBlock(makeCube(Block::Podzol,    "Podzol",     "minecraft:podzol",         topBottomSides(tPodzolTop, tDirt, tPodzolSide)));
-    outRegistry.registerBlock(makeCube(Block::Mycelium,  "Mycelium",   "minecraft:mycelium",       topBottomSides(tMyceliumTop, tDirt, tMyceliumSide)));
-    outRegistry.registerBlock(makeCube(Block::Sand,      "Sand",       "minecraft:sand",           allFaces(tSand)));
-    outRegistry.registerBlock(makeCube(Block::RedSand,   "Red Sand",   "minecraft:red_sand",       allFaces(tRedSand)));
-    outRegistry.registerBlock(makeCube(Block::Gravel,    "Gravel",     "minecraft:gravel",         allFaces(tGravel)));
+    outRegistry.registerBlock(makeCube(Block::Bedrock,   "Bedrock",    "engine:bedrock",          allFaces(tBedrock)));
+    outRegistry.registerBlock(makeCube(Block::Stone,     "Stone",      "engine:stone",            allFaces(tStone)));
+    outRegistry.registerBlock(makeCube(Block::Dirt,      "Dirt",       "engine:dirt",             allFaces(tDirt)));
+    outRegistry.registerBlock(makeCube(Block::Grass,     "Grass",      "engine:grass_block",      topBottomSides(tGrassTop, tDirt, tGrassSide)));
+    outRegistry.registerBlock(makeCube(Block::SnowGrass, "Snow Grass", "engine:grass_block_snow", topBottomSides(tSnow, tDirt, tSnowSide)));
+    outRegistry.registerBlock(makeCube(Block::Podzol,    "Podzol",     "engine:podzol",           topBottomSides(tPodzolTop, tDirt, tPodzolSide)));
+    outRegistry.registerBlock(makeCube(Block::Mycelium,  "Mycelium",   "engine:mycelium",         topBottomSides(tMyceliumTop, tDirt, tMyceliumSide)));
+    outRegistry.registerBlock(makeCube(Block::Sand,      "Sand",       "engine:sand",             allFaces(tSand)));
+    outRegistry.registerBlock(makeCube(Block::RedSand,   "Red Sand",   "engine:red_sand",         allFaces(tRedSand)));
+    outRegistry.registerBlock(makeCube(Block::Gravel,    "Gravel",     "engine:gravel",           allFaces(tGravel)));
 
     // Rocks & geology
-    outRegistry.registerBlock(makeCube(Block::Deepslate,        "Deepslate",         "minecraft:deepslate",         allFaces(tDeepslate)));
-    outRegistry.registerBlock(makeCube(Block::CobbledDeepslate, "Cobbled Deepslate", "minecraft:cobbled_deepslate", allFaces(tCobbleDeep)));
-    outRegistry.registerBlock(makeCube(Block::Granite,          "Granite",           "minecraft:granite",           allFaces(tGranite)));
-    outRegistry.registerBlock(makeCube(Block::Diorite,          "Diorite",           "minecraft:diorite",           allFaces(tDiorite)));
-    outRegistry.registerBlock(makeCube(Block::Andesite,         "Andesite",          "minecraft:andesite",          allFaces(tAndesite)));
-    outRegistry.registerBlock(makeCube(Block::Tuff,             "Tuff",              "minecraft:tuff",              allFaces(tTuff)));
-    outRegistry.registerBlock(makeCube(Block::Calcite,          "Calcite",           "minecraft:calcite",           allFaces(tCalcite)));
-    outRegistry.registerBlock(makeCube(Block::Clay,             "Clay",              "minecraft:clay",              allFaces(tClay)));
-    outRegistry.registerBlock(makeCube(Block::Mud,              "Mud",               "minecraft:mud",               allFaces(tMud)));
-    outRegistry.registerBlock(makeCube(Block::MossBlock,        "Moss Block",        "minecraft:moss_block",        allFaces(tMoss)));
+    outRegistry.registerBlock(makeCube(Block::Deepslate,        "Deepslate",         "engine:deepslate",         allFaces(tDeepslate)));
+    outRegistry.registerBlock(makeCube(Block::CobbledDeepslate, "Cobbled Deepslate", "engine:cobbled_deepslate", allFaces(tCobbleDeep)));
+    outRegistry.registerBlock(makeCube(Block::Granite,          "Granite",           "engine:granite",           allFaces(tGranite)));
+    outRegistry.registerBlock(makeCube(Block::Diorite,          "Diorite",           "engine:diorite",           allFaces(tDiorite)));
+    outRegistry.registerBlock(makeCube(Block::Andesite,         "Andesite",          "engine:andesite",          allFaces(tAndesite)));
+    outRegistry.registerBlock(makeCube(Block::Tuff,             "Tuff",              "engine:tuff",              allFaces(tTuff)));
+    outRegistry.registerBlock(makeCube(Block::Calcite,          "Calcite",           "engine:calcite",           allFaces(tCalcite)));
+    outRegistry.registerBlock(makeCube(Block::Clay,             "Clay",              "engine:clay",              allFaces(tClay)));
+    outRegistry.registerBlock(makeCube(Block::Mud,              "Mud",               "engine:mud",               allFaces(tMud)));
+    outRegistry.registerBlock(makeCube(Block::MossBlock,        "Moss Block",        "engine:moss_block",        allFaces(tMoss)));
 
     // Snow, ice & fluids
-    outRegistry.registerBlock(makeCube(Block::Snow,      "Snow",       "minecraft:snow_block", allFaces(tSnow)));
-    outRegistry.registerBlock(makeCube(Block::PackedIce, "Packed Ice", "minecraft:packed_ice", allFaces(tPackedIce)));
+    outRegistry.registerBlock(makeCube(Block::Snow,      "Snow",       "engine:snow_block", allFaces(tSnow)));
+    outRegistry.registerBlock(makeCube(Block::PackedIce, "Packed Ice", "engine:packed_ice", allFaces(tPackedIce)));
     {
         BlockDef ice{};
         ice.id           = Block::Ice;
         ice.name         = "Ice";
-        ice.namespacedId = "minecraft:ice";
+        ice.namespacedId = "engine:ice";
         ice.renderLayer  = BlockRenderLayer::Transparent;
         ice.shape        = BlockShape::Cube;
         ice.isSolid      = false;
@@ -422,7 +422,7 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         BlockDef water{};
         water.id           = Block::Water;
         water.name         = "Water";
-        water.namespacedId = "minecraft:water";
+        water.namespacedId = "engine:water";
         water.renderLayer  = BlockRenderLayer::Transparent;
         water.shape        = BlockShape::Cube;
         water.isSolid      = false;
@@ -433,7 +433,7 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         outRegistry.registerBlock(water);
     }
     {
-        BlockDef lava = makeCube(Block::Lava, "Lava", "minecraft:lava", allFaces(tLava), 15);
+        BlockDef lava = makeCube(Block::Lava, "Lava", "engine:lava", allFaces(tLava), 15);
         lava.selectable   = false;
         lava.castsAO      = false;
         lava.cullSameType = true;
@@ -441,56 +441,56 @@ bool loadQuadralTexturePack(const std::string& zipPath,
     }
 
     // Ores
-    outRegistry.registerBlock(makeCube(Block::CoalOre,              "Coal Ore",               "minecraft:coal_ore",               allFaces(tCoalOre)));
-    outRegistry.registerBlock(makeCube(Block::IronOre,              "Iron Ore",               "minecraft:iron_ore",               allFaces(tIronOre)));
-    outRegistry.registerBlock(makeCube(Block::CopperOre,            "Copper Ore",             "minecraft:copper_ore",             allFaces(tCopperOre)));
-    outRegistry.registerBlock(makeCube(Block::GoldOre,              "Gold Ore",               "minecraft:gold_ore",               allFaces(tGoldOre)));
-    outRegistry.registerBlock(makeCube(Block::RedstoneOre,          "Redstone Ore",           "minecraft:redstone_ore",           allFaces(tRedstoneOre)));
-    outRegistry.registerBlock(makeCube(Block::LapisOre,             "Lapis Ore",              "minecraft:lapis_ore",              allFaces(tLapisOre)));
-    outRegistry.registerBlock(makeCube(Block::DiamondOre,           "Diamond Ore",            "minecraft:diamond_ore",            allFaces(tDiamondOre)));
-    outRegistry.registerBlock(makeCube(Block::EmeraldOre,           "Emerald Ore",            "minecraft:emerald_ore",            allFaces(tEmeraldOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateCoalOre,     "Deepslate Coal Ore",     "minecraft:deepslate_coal_ore",     allFaces(tDCoalOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateIronOre,     "Deepslate Iron Ore",     "minecraft:deepslate_iron_ore",     allFaces(tDIronOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateCopperOre,   "Deepslate Copper Ore",   "minecraft:deepslate_copper_ore",   allFaces(tDCopperOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateGoldOre,     "Deepslate Gold Ore",     "minecraft:deepslate_gold_ore",     allFaces(tDGoldOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateRedstoneOre, "Deepslate Redstone Ore", "minecraft:deepslate_redstone_ore", allFaces(tDRedstoneOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateLapisOre,    "Deepslate Lapis Ore",    "minecraft:deepslate_lapis_ore",    allFaces(tDLapisOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateDiamondOre,  "Deepslate Diamond Ore",  "minecraft:deepslate_diamond_ore",  allFaces(tDDiamondOre)));
-    outRegistry.registerBlock(makeCube(Block::DeepslateEmeraldOre,  "Deepslate Emerald Ore",  "minecraft:deepslate_emerald_ore",  allFaces(tDEmeraldOre)));
+    outRegistry.registerBlock(makeCube(Block::CoalOre,              "Coal Ore",               "engine:coal_ore",               allFaces(tCoalOre)));
+    outRegistry.registerBlock(makeCube(Block::IronOre,              "Iron Ore",               "engine:iron_ore",               allFaces(tIronOre)));
+    outRegistry.registerBlock(makeCube(Block::CopperOre,            "Copper Ore",             "engine:copper_ore",             allFaces(tCopperOre)));
+    outRegistry.registerBlock(makeCube(Block::GoldOre,              "Gold Ore",               "engine:gold_ore",               allFaces(tGoldOre)));
+    outRegistry.registerBlock(makeCube(Block::RedstoneOre,          "Redstone Ore",           "engine:redstone_ore",           allFaces(tRedstoneOre)));
+    outRegistry.registerBlock(makeCube(Block::LapisOre,             "Lapis Ore",              "engine:lapis_ore",              allFaces(tLapisOre)));
+    outRegistry.registerBlock(makeCube(Block::DiamondOre,           "Diamond Ore",            "engine:diamond_ore",            allFaces(tDiamondOre)));
+    outRegistry.registerBlock(makeCube(Block::EmeraldOre,           "Emerald Ore",            "engine:emerald_ore",            allFaces(tEmeraldOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateCoalOre,     "Deepslate Coal Ore",     "engine:deepslate_coal_ore",     allFaces(tDCoalOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateIronOre,     "Deepslate Iron Ore",     "engine:deepslate_iron_ore",     allFaces(tDIronOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateCopperOre,   "Deepslate Copper Ore",   "engine:deepslate_copper_ore",   allFaces(tDCopperOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateGoldOre,     "Deepslate Gold Ore",     "engine:deepslate_gold_ore",     allFaces(tDGoldOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateRedstoneOre, "Deepslate Redstone Ore", "engine:deepslate_redstone_ore", allFaces(tDRedstoneOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateLapisOre,    "Deepslate Lapis Ore",    "engine:deepslate_lapis_ore",    allFaces(tDLapisOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateDiamondOre,  "Deepslate Diamond Ore",  "engine:deepslate_diamond_ore",  allFaces(tDDiamondOre)));
+    outRegistry.registerBlock(makeCube(Block::DeepslateEmeraldOre,  "Deepslate Emerald Ore",  "engine:deepslate_emerald_ore",  allFaces(tDEmeraldOre)));
 
     // Woods
-    outRegistry.registerBlock(makeCube(Block::OakLog,        "Oak Log",         "minecraft:oak_log",        topBottomSides(tOakLogTop, tOakLogTop, tOakLog)));
-    outRegistry.registerBlock(makeLeaves(Block::OakLeaves,   "Oak Leaves",      "minecraft:oak_leaves",     tOakLeaves));
-    outRegistry.registerBlock(makeCube(Block::OakPlanks,     "Oak Planks",      "minecraft:oak_planks",     allFaces(tOakPlanks)));
-    outRegistry.registerBlock(makeCube(Block::BirchLog,      "Birch Log",       "minecraft:birch_log",      topBottomSides(tBirchLogTop, tBirchLogTop, tBirchLog)));
-    outRegistry.registerBlock(makeLeaves(Block::BirchLeaves, "Birch Leaves",    "minecraft:birch_leaves",   tBirchLeaves));
-    outRegistry.registerBlock(makeCube(Block::BirchPlanks,   "Birch Planks",    "minecraft:birch_planks",   allFaces(tBirchPlanks)));
-    outRegistry.registerBlock(makeCube(Block::SpruceLog,     "Spruce Log",      "minecraft:spruce_log",     topBottomSides(tSpruceLogTop, tSpruceLogTop, tSpruceLog)));
-    outRegistry.registerBlock(makeLeaves(Block::SpruceLeaves,"Spruce Leaves",   "minecraft:spruce_leaves",  tSpruceLeaves));
-    outRegistry.registerBlock(makeCube(Block::SprucePlanks,  "Spruce Planks",   "minecraft:spruce_planks",  allFaces(tSprucePlanks)));
-    outRegistry.registerBlock(makeCube(Block::JungleLog,     "Jungle Log",      "minecraft:jungle_log",     topBottomSides(tJungleLogTop, tJungleLogTop, tJungleLog)));
-    outRegistry.registerBlock(makeLeaves(Block::JungleLeaves,"Jungle Leaves",   "minecraft:jungle_leaves",  tJungleLeaves));
-    outRegistry.registerBlock(makeCube(Block::JunglePlanks,  "Jungle Planks",   "minecraft:jungle_planks",  allFaces(tJunglePlanks)));
-    outRegistry.registerBlock(makeCube(Block::AcaciaLog,     "Acacia Log",      "minecraft:acacia_log",     topBottomSides(tAcaciaLogTop, tAcaciaLogTop, tAcaciaLog)));
-    outRegistry.registerBlock(makeLeaves(Block::AcaciaLeaves,"Acacia Leaves",   "minecraft:acacia_leaves",  tAcaciaLeaves));
-    outRegistry.registerBlock(makeCube(Block::AcaciaPlanks,  "Acacia Planks",   "minecraft:acacia_planks",  allFaces(tAcaciaPlanks)));
-    outRegistry.registerBlock(makeCube(Block::DarkOakLog,    "Dark Oak Log",    "minecraft:dark_oak_log",   topBottomSides(tDarkOakLogTop, tDarkOakLogTop, tDarkOakLog)));
-    outRegistry.registerBlock(makeLeaves(Block::DarkOakLeaves,"Dark Oak Leaves","minecraft:dark_oak_leaves",tDarkOakLeaves));
-    outRegistry.registerBlock(makeCube(Block::DarkOakPlanks, "Dark Oak Planks", "minecraft:dark_oak_planks",allFaces(tDarkOakPlanks)));
+    outRegistry.registerBlock(makeCube(Block::OakLog,        "Oak Log",         "engine:oak_log",        topBottomSides(tOakLogTop, tOakLogTop, tOakLog)));
+    outRegistry.registerBlock(makeLeaves(Block::OakLeaves,   "Oak Leaves",      "engine:oak_leaves",     tOakLeaves));
+    outRegistry.registerBlock(makeCube(Block::OakPlanks,     "Oak Planks",      "engine:oak_planks",     allFaces(tOakPlanks)));
+    outRegistry.registerBlock(makeCube(Block::BirchLog,      "Birch Log",       "engine:birch_log",      topBottomSides(tBirchLogTop, tBirchLogTop, tBirchLog)));
+    outRegistry.registerBlock(makeLeaves(Block::BirchLeaves, "Birch Leaves",    "engine:birch_leaves",   tBirchLeaves));
+    outRegistry.registerBlock(makeCube(Block::BirchPlanks,   "Birch Planks",    "engine:birch_planks",   allFaces(tBirchPlanks)));
+    outRegistry.registerBlock(makeCube(Block::SpruceLog,     "Spruce Log",      "engine:spruce_log",     topBottomSides(tSpruceLogTop, tSpruceLogTop, tSpruceLog)));
+    outRegistry.registerBlock(makeLeaves(Block::SpruceLeaves,"Spruce Leaves",   "engine:spruce_leaves",  tSpruceLeaves));
+    outRegistry.registerBlock(makeCube(Block::SprucePlanks,  "Spruce Planks",   "engine:spruce_planks",  allFaces(tSprucePlanks)));
+    outRegistry.registerBlock(makeCube(Block::JungleLog,     "Jungle Log",      "engine:jungle_log",     topBottomSides(tJungleLogTop, tJungleLogTop, tJungleLog)));
+    outRegistry.registerBlock(makeLeaves(Block::JungleLeaves,"Jungle Leaves",   "engine:jungle_leaves",  tJungleLeaves));
+    outRegistry.registerBlock(makeCube(Block::JunglePlanks,  "Jungle Planks",   "engine:jungle_planks",  allFaces(tJunglePlanks)));
+    outRegistry.registerBlock(makeCube(Block::AcaciaLog,     "Acacia Log",      "engine:acacia_log",     topBottomSides(tAcaciaLogTop, tAcaciaLogTop, tAcaciaLog)));
+    outRegistry.registerBlock(makeLeaves(Block::AcaciaLeaves,"Acacia Leaves",   "engine:acacia_leaves",  tAcaciaLeaves));
+    outRegistry.registerBlock(makeCube(Block::AcaciaPlanks,  "Acacia Planks",   "engine:acacia_planks",  allFaces(tAcaciaPlanks)));
+    outRegistry.registerBlock(makeCube(Block::DarkOakLog,    "Dark Oak Log",    "engine:dark_oak_log",   topBottomSides(tDarkOakLogTop, tDarkOakLogTop, tDarkOakLog)));
+    outRegistry.registerBlock(makeLeaves(Block::DarkOakLeaves,"Dark Oak Leaves","engine:dark_oak_leaves",tDarkOakLeaves));
+    outRegistry.registerBlock(makeCube(Block::DarkOakPlanks, "Dark Oak Planks", "engine:dark_oak_planks",allFaces(tDarkOakPlanks)));
 
     // Building & functional
-    outRegistry.registerBlock(makeCube(Block::Cobblestone,   "Cobblestone",    "minecraft:cobblestone",    allFaces(tCobble)));
-    outRegistry.registerBlock(makeCube(Block::StoneBricks,   "Stone Bricks",   "minecraft:stone_bricks",   allFaces(tStoneBricks)));
-    outRegistry.registerBlock(makeCube(Block::Bricks,        "Bricks",         "minecraft:bricks",         allFaces(tBricks)));
-    outRegistry.registerBlock(makeCube(Block::Sandstone,     "Sandstone",      "minecraft:sandstone",      topBottomSides(tSandstoneTop, tSandstoneBot, tSandstone)));
-    outRegistry.registerBlock(makeCube(Block::Terracotta,    "Terracotta",     "minecraft:terracotta",     allFaces(tTerracotta)));
-    outRegistry.registerBlock(makeCube(Block::Obsidian,      "Obsidian",       "minecraft:obsidian",       allFaces(tObsidian)));
-    outRegistry.registerBlock(makeCube(Block::Netherrack,    "Netherrack",     "minecraft:netherrack",     allFaces(tNetherrack)));
+    outRegistry.registerBlock(makeCube(Block::Cobblestone,   "Cobblestone",    "engine:cobblestone",    allFaces(tCobble)));
+    outRegistry.registerBlock(makeCube(Block::StoneBricks,   "Stone Bricks",   "engine:stone_bricks",   allFaces(tStoneBricks)));
+    outRegistry.registerBlock(makeCube(Block::Bricks,        "Bricks",         "engine:bricks",         allFaces(tBricks)));
+    outRegistry.registerBlock(makeCube(Block::Sandstone,     "Sandstone",      "engine:sandstone",      topBottomSides(tSandstoneTop, tSandstoneBot, tSandstone)));
+    outRegistry.registerBlock(makeCube(Block::Terracotta,    "Terracotta",     "engine:terracotta",     allFaces(tTerracotta)));
+    outRegistry.registerBlock(makeCube(Block::Obsidian,      "Obsidian",       "engine:obsidian",       allFaces(tObsidian)));
+    outRegistry.registerBlock(makeCube(Block::Netherrack,    "Netherrack",     "engine:netherrack",     allFaces(tNetherrack)));
     {
         BlockDef glass{};
         glass.id           = Block::Glass;
         glass.name         = "Glass";
-        glass.namespacedId = "minecraft:glass";
+        glass.namespacedId = "engine:glass";
         glass.renderLayer  = BlockRenderLayer::AlphaTest;
         glass.shape        = BlockShape::Cube;
         glass.isSolid      = false;
@@ -500,23 +500,24 @@ bool loadQuadralTexturePack(const std::string& zipPath,
         glass.faceLayers   = allFaces(tGlass);
         outRegistry.registerBlock(glass);
     }
-    outRegistry.registerBlock(makeCube(Block::Glowstone,     "Glowstone",      "minecraft:glowstone",      allFaces(tGlowstone), 15));
-    outRegistry.registerBlock(makeCube(Block::Bookshelf,     "Bookshelf",      "minecraft:bookshelf",      topBottomSides(tOakPlanks, tOakPlanks, tBookshelf)));
-    outRegistry.registerBlock(makeCube(Block::CraftingTable, "Crafting Table", "minecraft:crafting_table", frontTopBottomSide(tCraftFront, tCraftTop, tOakPlanks, tCraftSide)));
-    outRegistry.registerBlock(makeCube(Block::Furnace,       "Furnace",        "minecraft:furnace",        frontTopBottomSide(tFurnaceFront, tFurnaceTop, tFurnaceTop, tFurnaceSide)));
-    outRegistry.registerBlock(makeCube(Block::TNT,           "TNT",            "minecraft:tnt",            topBottomSides(tTntTop, tTntBottom, tTntSide)));
-    outRegistry.registerBlock(makeCube(Block::Cactus,        "Cactus",         "minecraft:cactus",         topBottomSides(tCactusTop, tCactusBot, tCactusSide)));
+    outRegistry.registerBlock(makeCube(Block::Glowstone,     "Glowstone",      "engine:glowstone",      allFaces(tGlowstone), 15));
+    outRegistry.registerBlock(makeCube(Block::Bookshelf,     "Bookshelf",      "engine:bookshelf",      topBottomSides(tOakPlanks, tOakPlanks, tBookshelf)));
+    outRegistry.registerBlock(makeCube(Block::CraftingTable, "Crafting Table", "engine:crafting_table", frontTopBottomSide(tCraftFront, tCraftTop, tOakPlanks, tCraftSide)));
+    outRegistry.registerBlock(makeCube(Block::Furnace,       "Furnace",        "engine:furnace",        frontTopBottomSide(tFurnaceFront, tFurnaceTop, tFurnaceTop, tFurnaceSide)));
+    outRegistry.registerBlock(makeCube(Block::TNT,           "TNT",            "engine:tnt",            topBottomSides(tTntTop, tTntBottom, tTntSide)));
+    outRegistry.registerBlock(makeCube(Block::Cactus,        "Cactus",         "engine:cactus",         topBottomSides(tCactusTop, tCactusBot, tCactusSide)));
 
     // CrossQuad flora & lights
-    outRegistry.registerBlock(makeCross(Block::ShortGrass, "Short Grass", "minecraft:short_grass", tShortGrass));
-    outRegistry.registerBlock(makeCross(Block::Poppy,      "Poppy",       "minecraft:poppy",       tPoppy));
-    outRegistry.registerBlock(makeCross(Block::Dandelion,  "Dandelion",   "minecraft:dandelion",   tDandelion));
-    outRegistry.registerBlock(makeCross(Block::BlueOrchid, "Blue Orchid", "minecraft:blue_orchid", tBlueOrchid));
-    outRegistry.registerBlock(makeCross(Block::OxeyeDaisy, "Oxeye Daisy", "minecraft:oxeye_daisy", tOxeyeDaisy));
-    outRegistry.registerBlock(makeCross(Block::SugarCane,  "Sugar Cane",  "minecraft:sugar_cane",  tSugarCane));
-    outRegistry.registerBlock(makeCross(Block::Torch,      "Torch",       "minecraft:torch",       tTorch, 15));
+    outRegistry.registerBlock(makeCross(Block::ShortGrass, "Short Grass", "engine:short_grass", tShortGrass));
+    outRegistry.registerBlock(makeCross(Block::Poppy,      "Poppy",       "engine:poppy",       tPoppy));
+    outRegistry.registerBlock(makeCross(Block::Dandelion,  "Dandelion",   "engine:dandelion",   tDandelion));
+    outRegistry.registerBlock(makeCross(Block::BlueOrchid, "Blue Orchid", "engine:blue_orchid", tBlueOrchid));
+    outRegistry.registerBlock(makeCross(Block::OxeyeDaisy, "Oxeye Daisy", "engine:oxeye_daisy", tOxeyeDaisy));
+    outRegistry.registerBlock(makeCross(Block::SugarCane,  "Sugar Cane",  "engine:sugar_cane",  tSugarCane));
+    outRegistry.registerBlock(makeCross(Block::Torch,      "Torch",       "engine:torch",       tTorch, 15));
 
-    // Aliases for Minecraft 1.20.1 compatibility (M8 readiness)
+    // Aliases for engine & Minecraft 1.20.1 compatibility
+    outRegistry.registerAlias("engine:grass", Block::ShortGrass);
     outRegistry.registerAlias("minecraft:grass", Block::ShortGrass);
     outRegistry.registerAlias("minecraft:tall_grass", Block::ShortGrass);
     outRegistry.registerAlias("minecraft:fern", Block::ShortGrass);

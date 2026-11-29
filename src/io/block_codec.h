@@ -71,7 +71,7 @@ public:
         if (m_registry) {
             return m_registry->get(engineId).namespacedId;
         }
-        static const std::string kAir = "minecraft:air";
+        static const std::string kAir = "engine:air";
         return kAir;
     }
 

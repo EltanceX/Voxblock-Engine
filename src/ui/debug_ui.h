@@ -64,8 +64,8 @@ struct InteractionState {
         hotbar[4] = items.itemForBlock(Block::StoneBricks);
         hotbar[5] = items.itemForBlock(Block::Grass);
         hotbar[6] = items.itemForBlock(Block::Torch);
-        hotbar[7] = items.findByNamespace("minecraft:diamond_pickaxe").value_or(items.itemForBlock(Block::Deepslate));
-        hotbar[8] = items.findByNamespace("minecraft:brush").value_or(items.itemForBlock(Block::TNT));
+        hotbar[7] = items.findByNamespace("engine:diamond_pickaxe").value_or(items.itemForBlock(Block::Deepslate));
+        hotbar[8] = items.findByNamespace("engine:brush").value_or(items.itemForBlock(Block::TNT));
     }
 };
 

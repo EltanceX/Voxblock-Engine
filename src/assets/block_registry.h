@@ -126,7 +126,7 @@ enum class BlockShape : uint8_t {
 struct BlockDef {
     BlockId                 id           = Block::Air;
     std::string             name;
-    std::string             namespacedId; // e.g. "minecraft:stone"
+    std::string             namespacedId; // e.g. "engine:stone"
     BlockRenderLayer        renderLayer  = BlockRenderLayer::None;
     BlockShape              shape        = BlockShape::Cube;
     bool                    isSolid      = false; // Culls adjacent solid faces

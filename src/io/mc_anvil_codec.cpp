@@ -243,6 +243,33 @@ bool MinecraftAnvilCodec::probePath(const std::filesystem::path& path) const {
            std::filesystem::is_directory(path / "region", ec);
 }
 
+std::string MinecraftAnvilCodec::toMinecraftBlockName(BlockId id, const BlockRegistry& registry) {
+    // MC 1.20.1 (DataVersion 3465) special canonical names
+    if (id == Block::ShortGrass) {
+        return "minecraft:grass"; // Renamed to short_grass only in 1.20.3+
+    }
+    if (id == Block::SnowGrass) {
+        return "minecraft:grass_block"; // Paired with Properties.snowy="true"
+    }
+
+    const std::string& ns = registry.get(id).namespacedId;
+    if (ns.empty()) {
+        return "minecraft:air";
+    }
+    constexpr std::string_view kEnginePrefix = "engine:";
+    if (ns.starts_with(kEnginePrefix)) {
+        std::string mcName;
+        mcName.reserve(10u + (ns.size() - kEnginePrefix.size()));
+        mcName.append("minecraft:");
+        mcName.append(ns.data() + kEnginePrefix.size(), ns.size() - kEnginePrefix.size());
+        return mcName;
+    }
+    if (ns.find(':') == std::string::npos) {
+        return std::string("minecraft:") + ns;
+    }
+    return ns;
+}
+
 BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
                                                     const NbtValue*      properties,
                                                     const BlockRegistry& registry,
@@ -969,29 +996,19 @@ NbtValue makeMcBlockStateNbt(BlockId id, const BlockRegistry& registry) {
     NbtCompound props;
 
     // MC 1.20.1 (DataVersion 3465) canonical blockstate names & essential default properties
-    if (id == Block::ShortGrass) {
-        state["Name"] = NbtValue::makeString("minecraft:grass"); // Renamed to short_grass only in 1.20.3+
-    } else if (id == Block::SnowGrass) {
-        state["Name"]  = NbtValue::makeString("minecraft:grass_block");
+    state["Name"] = NbtValue::makeString(MinecraftAnvilCodec::toMinecraftBlockName(id, registry));
+
+    if (id == Block::SnowGrass) {
         props["snowy"] = NbtValue::makeString("true");
-    } else if (id == Block::Water) {
-        state["Name"]  = NbtValue::makeString("minecraft:water");
-        props["level"] = NbtValue::makeString("0");
-    } else if (id == Block::Lava) {
-        state["Name"]  = NbtValue::makeString("minecraft:lava");
+    } else if (id == Block::Water || id == Block::Lava) {
         props["level"] = NbtValue::makeString("0");
     } else if (id == Block::OakLeaves || id == Block::BirchLeaves || id == Block::SpruceLeaves ||
                id == Block::JungleLeaves || id == Block::AcaciaLeaves || id == Block::DarkOakLeaves) {
-        state["Name"]       = NbtValue::makeString(registry.get(id).namespacedId);
         props["persistent"] = NbtValue::makeString("true");
         props["distance"]   = NbtValue::makeString("1");
     } else if (id == Block::OakLog || id == Block::BirchLog || id == Block::SpruceLog ||
                id == Block::JungleLog || id == Block::AcaciaLog || id == Block::DarkOakLog) {
-        state["Name"] = NbtValue::makeString(registry.get(id).namespacedId);
         props["axis"] = NbtValue::makeString("y");
-    } else {
-        const std::string& ns = registry.get(id).namespacedId;
-        state["Name"] = NbtValue::makeString(ns.empty() ? "minecraft:air" : ns);
     }
 
     if (!props.empty()) {

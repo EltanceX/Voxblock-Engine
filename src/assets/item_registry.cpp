@@ -126,9 +126,11 @@ ItemRegistry::ItemRegistry() {
     empty.category     = ItemCategory::Terrain;
     empty.blockId      = Block::Air;
     empty.name         = "Empty";
-    empty.namespacedId = "minecraft:air";
+    empty.namespacedId = "engine:air";
     empty.atlasSlot    = 0;
     m_items.push_back(std::move(empty));
+    m_idByNamespace["engine:air"]    = Item::None;
+    m_idByNamespace["minecraft:air"] = Item::None;
 }
 
 ItemId ItemRegistry::registerItem(ItemDef def) {
@@ -137,6 +139,16 @@ ItemId ItemRegistry::registerItem(ItemDef def) {
     def.atlasSlot      = newId;
     if (!def.namespacedId.empty()) {
         m_idByNamespace[def.namespacedId] = newId;
+        // Auto-register read-only minecraft:<key> alias for backward compatibility
+        constexpr std::string_view kEnginePrefix = "engine:";
+        if (def.namespacedId.starts_with(kEnginePrefix)) {
+            std::string mcAlias;
+            mcAlias.reserve(10u + (def.namespacedId.size() - kEnginePrefix.size()));
+            mcAlias.append("minecraft:");
+            mcAlias.append(def.namespacedId.data() + kEnginePrefix.size(),
+                           def.namespacedId.size() - kEnginePrefix.size());
+            m_idByNamespace[std::move(mcAlias)] = newId;
+        }
     }
     m_items.push_back(std::move(def));
     return newId;
@@ -157,9 +169,10 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
         empty.category     = ItemCategory::Terrain;
         empty.blockId      = Block::Air;
         empty.name         = "Empty";
-        empty.namespacedId = "minecraft:air";
+        empty.namespacedId = "engine:air";
         empty.atlasSlot    = 0;
         m_items.push_back(std::move(empty));
+        m_idByNamespace["engine:air"]    = Item::None;
         m_idByNamespace["minecraft:air"] = Item::None;
     }
 
@@ -190,22 +203,22 @@ void ItemRegistry::buildFromBlocksAndPack(const BlockRegistry& blocks, const std
     };
 
     const Builtin2DItemSpec specs[] = {
-        { ItemKind::Tool,     "Terrain Brush",   "minecraft:brush",           "assets/minecraft/textures/item/brush.png",           215, 165,  88, true  },
-        { ItemKind::Tool,     "Diamond Pickaxe", "minecraft:diamond_pickaxe", "assets/minecraft/textures/item/diamond_pickaxe.png",  64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Shovel",  "minecraft:diamond_shovel",  "assets/minecraft/textures/item/diamond_shovel.png",   64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Axe",     "minecraft:diamond_axe",     "assets/minecraft/textures/item/diamond_axe.png",      64, 224, 224, true  },
-        { ItemKind::Tool,     "Diamond Sword",   "minecraft:diamond_sword",   "assets/minecraft/textures/item/diamond_sword.png",    64, 224, 224, true  },
-        { ItemKind::Tool,     "Bucket",          "minecraft:bucket",          "assets/minecraft/textures/item/bucket.png",          190, 195, 205, false },
-        { ItemKind::Tool,     "Water Bucket",    "minecraft:water_bucket",    "assets/minecraft/textures/item/water_bucket.png",     60, 145, 235, false },
-        { ItemKind::Tool,     "Lava Bucket",     "minecraft:lava_bucket",     "assets/minecraft/textures/item/lava_bucket.png",     245, 115,  30, false },
-        { ItemKind::Tool,     "Compass",         "minecraft:compass",         "assets/minecraft/textures/item/compass_00.png",      210,  60,  60, false },
-        { ItemKind::Tool,     "Flint & Steel",   "minecraft:flint_and_steel", "assets/minecraft/textures/item/flint_and_steel.png", 175, 180, 190, true  },
-        { ItemKind::Material, "Coal",            "minecraft:coal",            "assets/minecraft/textures/item/coal.png",             48,  48,  54, false },
-        { ItemKind::Material, "Iron Ingot",      "minecraft:iron_ingot",      "assets/minecraft/textures/item/iron_ingot.png",      215, 218, 222, false },
-        { ItemKind::Material, "Gold Ingot",      "minecraft:gold_ingot",      "assets/minecraft/textures/item/gold_ingot.png",      245, 205,  60, false },
-        { ItemKind::Material, "Diamond",         "minecraft:diamond",         "assets/minecraft/textures/item/diamond.png",          75, 235, 235, false },
-        { ItemKind::Material, "Stick",           "minecraft:stick",           "assets/minecraft/textures/item/stick.png",           150, 104,  54, true  },
-        { ItemKind::Material, "Apple",           "minecraft:apple",           "assets/minecraft/textures/item/apple.png",           225,  48,  48, false },
+        { ItemKind::Tool,     "Terrain Brush",   "engine:brush",           "assets/minecraft/textures/item/brush.png",           215, 165,  88, true  },
+        { ItemKind::Tool,     "Diamond Pickaxe", "engine:diamond_pickaxe", "assets/minecraft/textures/item/diamond_pickaxe.png",  64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Shovel",  "engine:diamond_shovel",  "assets/minecraft/textures/item/diamond_shovel.png",   64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Axe",     "engine:diamond_axe",     "assets/minecraft/textures/item/diamond_axe.png",      64, 224, 224, true  },
+        { ItemKind::Tool,     "Diamond Sword",   "engine:diamond_sword",   "assets/minecraft/textures/item/diamond_sword.png",    64, 224, 224, true  },
+        { ItemKind::Tool,     "Bucket",          "engine:bucket",          "assets/minecraft/textures/item/bucket.png",          190, 195, 205, false },
+        { ItemKind::Tool,     "Water Bucket",    "engine:water_bucket",    "assets/minecraft/textures/item/water_bucket.png",     60, 145, 235, false },
+        { ItemKind::Tool,     "Lava Bucket",     "engine:lava_bucket",     "assets/minecraft/textures/item/lava_bucket.png",     245, 115,  30, false },
+        { ItemKind::Tool,     "Compass",         "engine:compass",         "assets/minecraft/textures/item/compass_00.png",      210,  60,  60, false },
+        { ItemKind::Tool,     "Flint & Steel",   "engine:flint_and_steel", "assets/minecraft/textures/item/flint_and_steel.png", 175, 180, 190, true  },
+        { ItemKind::Material, "Coal",            "engine:coal",            "assets/minecraft/textures/item/coal.png",             48,  48,  54, false },
+        { ItemKind::Material, "Iron Ingot",      "engine:iron_ingot",      "assets/minecraft/textures/item/iron_ingot.png",      215, 218, 222, false },
+        { ItemKind::Material, "Gold Ingot",      "engine:gold_ingot",      "assets/minecraft/textures/item/gold_ingot.png",      245, 205,  60, false },
+        { ItemKind::Material, "Diamond",         "engine:diamond",         "assets/minecraft/textures/item/diamond.png",          75, 235, 235, false },
+        { ItemKind::Material, "Stick",           "engine:stick",           "assets/minecraft/textures/item/stick.png",           150, 104,  54, true  },
+        { ItemKind::Material, "Apple",           "engine:apple",           "assets/minecraft/textures/item/apple.png",           225,  48,  48, false },
     };
 
     ZipReader zip;

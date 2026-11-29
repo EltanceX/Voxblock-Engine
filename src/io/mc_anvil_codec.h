@@ -73,6 +73,9 @@ public:
                                           const BlockRegistry& registry,
                                           bool*                outMapped = nullptr);
 
+    // Translates an engine BlockId (engine:*) to a canonical Minecraft 1.20.1 (DV 3465) blockstate name (minecraft:*).
+    static std::string toMinecraftBlockName(BlockId id, const BlockRegistry& registry);
+
     // Fast multithreaded bulk importer: converts all region/*.mca into engine native .vxr save,
     // preserving sourceArchiveDir in world.meta for M9 non-destructive patch export.
     static bool importSaveToNative(const std::filesystem::path& mcSaveDir,
