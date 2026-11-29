@@ -74,6 +74,7 @@ add_executable(voxel_engine
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
     src/voxel/edit_history.cpp
+    src/voxel/landscape_editor.cpp
     src/voxel/player_controller.cpp
     src/voxel/raycast.cpp
     src/voxel/terrain_gen.cpp
@@ -87,6 +88,7 @@ add_executable(voxel_engine
     src/render/texture_array.cpp
     src/render/renderer.cpp
     src/ui/debug_ui.cpp
+    src/ui/editor_ui.cpp
     src/ui/hud_ui.cpp
 )
 

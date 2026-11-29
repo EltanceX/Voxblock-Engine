@@ -4,6 +4,7 @@
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#include <glm/gtc/matrix_inverse.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -57,6 +58,9 @@ void Application::setEngineMode(EngineMode nextMode) {
     if (nextMode == m_mode) {
         return;
     }
+    m_landscapeEditor.finishStroke(m_editHistory);
+    m_landscapeEditor.reset();
+
     m_mode = nextMode;
     m_spacePressedThisFrame = false;
     m_pendingBreakBlock     = false;
@@ -67,10 +71,14 @@ void Application::setEngineMode(EngineMode nextMode) {
         syncPlayerFromCamera(m_world.isDemoMode());
     } else {
         m_camera.setPosition(m_player.eyePosition());
+        // Unlock cursor automatically on entering Edit mode for Unreal-style direct brush aiming & panel access
+        if (m_camera.isCursorLocked()) {
+            m_camera.setCursorLocked(m_window.handle(), false);
+        }
     }
 
     log::info("Engine mode switched to: %s",
-              m_mode == EngineMode::Play ? "Play (Physics)" : "Edit (Free Camera)");
+              m_mode == EngineMode::Play ? "Play (Physics)" : "Edit (Landscape Editor)");
 }
 
 void Application::syncFogToRenderDistance() {
@@ -407,6 +415,7 @@ bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
 
     m_activeWorldMeta = meta;
     m_terrainParams   = meta.terrainParams;
+    m_landscapeEditor.reset();
     m_editHistory.clear();
     m_world.setAllowProceduralFallback(meta.allowProceduralFallback);
     m_world.resetTerrain(m_terrainParams);
@@ -454,6 +463,7 @@ void Application::regenerateCurrentWorld() {
         return;
     }
 
+    m_landscapeEditor.reset();
     m_editHistory.clear();
     m_world.resetTerrain(m_terrainParams);
     m_renderSettings.enableFog = true;
@@ -544,9 +554,18 @@ bool Application::init(const EngineConfig& config) {
                 }
             } else if (key == GLFW_KEY_E) {
                 if (!m_debugUi.wantsTextInput()) {
+                    m_landscapeEditor.finishStroke(m_editHistory);
                     if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
                         m_camera.setCursorLocked(m_window.handle(), *targetLock);
                     }
+                }
+            } else if (key == GLFW_KEY_LEFT_BRACKET) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
+                    m_landscapeEditor.adjustRadius(-1.0f);
+                }
+            } else if (key == GLFW_KEY_RIGHT_BRACKET) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
+                    m_landscapeEditor.adjustRadius(1.0f);
                 }
             } else if (key == GLFW_KEY_TAB) {
                 if (!m_hudUi.isInventoryOpen()) {
@@ -603,6 +622,15 @@ bool Application::init(const EngineConfig& config) {
         }
         if (!m_camera.isCursorLocked() && m_debugUi.wantsMouse()) {
             return;
+        }
+        if (m_mode == EngineMode::Edit) {
+            GLFWwindow* win = m_window.handle();
+            const bool altHeld = (glfwGetKey(win, GLFW_KEY_LEFT_ALT) == GLFW_PRESS) ||
+                                 (glfwGetKey(win, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS);
+            if (altHeld) {
+                m_landscapeEditor.adjustRadius(yoffset > 0.0 ? 1.0f : -1.0f);
+                return;
+            }
         }
         const int n = static_cast<int>(InteractionState::HOTBAR_SIZE);
         if (yoffset > 0.0) {
@@ -799,17 +827,86 @@ int Application::run() {
         // Advance multithreaded streaming & budgeted uploads
         m_world.update(m_camera.position(), m_streamingSettings);
 
-        // Run 3D DDA voxel raycast from camera
-        m_interaction.currentHit = raycastVoxelDDA(
-            m_camera.position(),
-            m_camera.forward(),
-            m_interaction.reachDistance,
-            [this](const glm::ivec3& p) { return m_world.getBlock(p); },
-            m_blockRegistry,
-            m_interaction.includeFluids);
+        const VkExtent2D extent = m_renderer.swapchain().extent();
+        const float aspect = (extent.height > 0)
+            ? (static_cast<float>(extent.width) / static_cast<float>(extent.height))
+            : (16.0f / 9.0f);
+        const glm::mat4 viewProj = m_camera.viewProjectionMatrix(aspect);
 
-        // Process queued Left/Right/Middle block edit clicks (0-frame latency remesh)
-        processPendingBlockActions();
+        if (m_mode == EngineMode::Play) {
+            // Play mode: 3D DDA voxel raycast from camera center
+            m_interaction.currentHit = raycastVoxelDDA(
+                m_camera.position(),
+                m_camera.forward(),
+                m_interaction.reachDistance,
+                [this](const glm::ivec3& p) { return m_world.getBlock(p); },
+                m_blockRegistry,
+                m_interaction.includeFluids);
+
+            // Process queued Left/Right/Middle block edit clicks (0-frame latency remesh)
+            processPendingBlockActions();
+        } else {
+            // Edit mode: Unreal-style cursor-unprojected raycast (or center ray if cursor is locked)
+            glm::vec3 rayOrigin = m_camera.position();
+            glm::vec3 rayDir    = m_camera.forward();
+            GLFWwindow* win     = m_window.handle();
+
+            if (!m_camera.isCursorLocked() && win) {
+                int winW = 0, winH = 0;
+                glfwGetWindowSize(win, &winW, &winH);
+                double mx = 0.0, my = 0.0;
+                glfwGetCursorPos(win, &mx, &my);
+                if (winW > 0 && winH > 0) {
+                    const float ndcX = (2.0f * static_cast<float>(mx) / static_cast<float>(winW)) - 1.0f;
+                    const float ndcY = (2.0f * static_cast<float>(my) / static_cast<float>(winH)) - 1.0f;
+                    const glm::mat4 invVP = glm::inverse(viewProj);
+                    glm::vec4 nearW = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
+                    glm::vec4 farW  = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+                    if (std::abs(nearW.w) > 1e-6f && std::abs(farW.w) > 1e-6f) {
+                        nearW /= nearW.w;
+                        farW  /= farW.w;
+                        rayOrigin = glm::vec3(nearW);
+                        rayDir    = glm::normalize(glm::vec3(farW - nearW));
+                    }
+                }
+            }
+
+            RaycastHit editHit{};
+            const bool suppressHover = m_hudUi.isInventoryOpen() ||
+                                       (!m_landscapeEditor.isStrokeActive() && uiCapturesMouse);
+            if (!suppressHover) {
+                editHit = raycastVoxelDDA(
+                    rayOrigin,
+                    rayDir,
+                    m_landscapeEditor.settings().reachDistance,
+                    [this](const glm::ivec3& p) { return m_world.getBlock(p); },
+                    m_blockRegistry,
+                    false);
+            }
+            m_interaction.currentHit = editHit;
+
+            const bool lmbDown = win && !m_hudUi.isInventoryOpen() &&
+                                 (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+            const bool shiftDown = win &&
+                                   ((glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) ||
+                                    (glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS));
+            const bool altDown = win &&
+                                 ((glfwGetKey(win, GLFW_KEY_LEFT_ALT) == GLFW_PRESS) ||
+                                  (glfwGetKey(win, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS));
+            const bool allowStartStroke = !m_hudUi.isInventoryOpen() && !uiCapturesMouse && !m_camera.isRmbDragging();
+
+            m_landscapeEditor.update(
+                dt,
+                editHit,
+                lmbDown,
+                shiftDown,
+                altDown,
+                allowStartStroke,
+                m_interaction.activeBlock(m_itemRegistry),
+                m_blockRegistry,
+                m_world,
+                m_editHistory);
+        }
 
         if (m_pendingUndo) {
             m_pendingUndo = false;
@@ -951,6 +1048,8 @@ int Application::run() {
         hudCtx.playerOnGround     = m_player.isOnGround();
         hudCtx.playerInWater      = m_player.isInWater();
         hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
+        hudCtx.editToolName       = LandscapeEditor::toolName(m_landscapeEditor.settings().tool);
+        hudCtx.editBrushRadius    = m_landscapeEditor.settings().radius;
 
         const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
         if (hudActions.requestCursorLockChange) {
@@ -958,6 +1057,38 @@ int Application::run() {
         }
         if (hudActions.requestModeChange) {
             setEngineMode(hudActions.targetMode);
+        }
+
+        if (m_mode == EngineMode::Edit) {
+            EditorUiContext editorCtx{};
+            editorCtx.itemRegistry       = &m_itemRegistry;
+            editorCtx.blockRegistry      = &m_blockRegistry;
+            editorCtx.iconAtlasTextureId = m_debugUi.iconAtlasTextureId();
+            editorCtx.activeHotbarItem   = m_interaction.activeItem();
+            editorCtx.undoCount          = static_cast<uint32_t>(m_editHistory.undoCount());
+            editorCtx.redoCount          = static_cast<uint32_t>(m_editHistory.redoCount());
+            editorCtx.nextUndoLabel      = m_editHistory.nextUndoLabel();
+            editorCtx.nextRedoLabel      = m_editHistory.nextRedoLabel();
+
+            const EditorUiActions editorActions = m_editorUi.buildWidgets(m_landscapeEditor, editorCtx);
+            if (editorActions.undoEdit) {
+                const uint32_t restored = m_editHistory.undo(m_world);
+                if (restored > 0) {
+                    log::info("Undo applied (%u voxel(s) restored)", restored);
+                }
+            }
+            if (editorActions.redoEdit) {
+                const uint32_t reapplied = m_editHistory.redo(m_world);
+                if (reapplied > 0) {
+                    log::info("Redo applied (%u voxel(s) re-applied)", reapplied);
+                }
+            }
+            if (editorActions.openCreativeInventory && !m_hudUi.isInventoryOpen()) {
+                m_landscapeEditor.finishStroke(m_editHistory);
+                if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
+                    m_camera.setCursorLocked(m_window.handle(), *targetLock);
+                }
+            }
         }
 
         if (m_streamingSettings.renderDistance != m_lastRenderDistance && !m_world.isDemoMode()) {
@@ -1014,6 +1145,7 @@ int Application::run() {
             if (!m_config.disablePersistence && m_persistence.isOpen() && !m_world.isDemoMode()) {
                 saveCurrentWorld(true);
             }
+            m_landscapeEditor.reset();
             m_editHistory.clear();
             m_world.loadDemoChunk();
             m_renderSettings.enableFog = false;
@@ -1030,13 +1162,9 @@ int Application::run() {
                 glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps),
                 glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps),
                 { 0.04f, 0.04f, 0.04f, 0.92f });
+        } else if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
+            m_landscapeEditor.appendPreviewLines(m_world, m_debugLines);
         }
-
-        const VkExtent2D extent = m_renderer.swapchain().extent();
-        const float aspect = (extent.height > 0)
-            ? (static_cast<float>(extent.width) / static_cast<float>(extent.height))
-            : (16.0f / 9.0f);
-        const glm::mat4 viewProj = m_camera.viewProjectionMatrix(aspect);
 
         const bool ok = m_renderer.renderFrame(
             elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, m_debugLines.vertices(),

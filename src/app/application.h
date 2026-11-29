@@ -12,8 +12,10 @@
 #include "io/world_persistence.h"
 #include "render/renderer.h"
 #include "ui/debug_ui.h"
+#include "ui/editor_ui.h"
 #include "ui/hud_ui.h"
 #include "voxel/edit_history.h"
+#include "voxel/landscape_editor.h"
 #include "voxel/player_controller.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
@@ -72,6 +74,7 @@ private:
     Renderer                    m_renderer;
     DebugUi                     m_debugUi;
     HudUi                       m_hudUi;
+    EditorUi                    m_editorUi;
     SkySettings                 m_sky;
     RenderSettings              m_renderSettings;
     BlockRegistry               m_blockRegistry;
@@ -107,6 +110,7 @@ private:
     ImportExportStats                  m_lastScExportStats{};
     World                        m_world;
     EditHistory                  m_editHistory;
+    LandscapeEditor              m_landscapeEditor;
     DebugLineBatch               m_debugLines;
 
     float             m_autoSaveAccumSec      = 0.0f;

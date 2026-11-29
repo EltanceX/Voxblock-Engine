@@ -23,6 +23,8 @@ struct HudUiContext {
     bool                 playerOnGround     = false;
     bool                 playerInWater      = false;
     bool                 playerWaitingChunk = false;
+    const char*          editToolName       = nullptr;
+    float                editBrushRadius    = 0.0f;
 };
 
 struct HudUiActions {

@@ -149,26 +149,29 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
 
     const bool interactive = (!ctx.cursorLocked || m_inventoryOpen);
 
-    const char* statusText = "FREE CAM";
+    char statusBuf[48] = "FREE CAM";
     ImVec4 statusCol(0.98f, 0.78f, 0.36f, 1.0f);
     if (ctx.mode == EngineMode::Play) {
         if (ctx.playerWaitingChunk) {
-            statusText = "LOADING";
-            statusCol  = ImVec4(0.95f, 0.72f, 0.30f, 1.0f);
+            std::snprintf(statusBuf, sizeof(statusBuf), "LOADING");
+            statusCol = ImVec4(0.95f, 0.72f, 0.30f, 1.0f);
         } else if (ctx.playerFlying) {
-            statusText = "FLYING";
-            statusCol  = ImVec4(0.45f, 0.88f, 1.00f, 1.0f);
+            std::snprintf(statusBuf, sizeof(statusBuf), "FLYING");
+            statusCol = ImVec4(0.45f, 0.88f, 1.00f, 1.0f);
         } else if (ctx.playerInWater) {
-            statusText = "SWIMMING";
-            statusCol  = ImVec4(0.35f, 0.75f, 1.00f, 1.0f);
+            std::snprintf(statusBuf, sizeof(statusBuf), "SWIMMING");
+            statusCol = ImVec4(0.35f, 0.75f, 1.00f, 1.0f);
         } else if (ctx.playerOnGround) {
-            statusText = "WALK";
-            statusCol  = ImVec4(0.42f, 0.94f, 0.56f, 1.0f);
+            std::snprintf(statusBuf, sizeof(statusBuf), "WALK");
+            statusCol = ImVec4(0.42f, 0.94f, 0.56f, 1.0f);
         } else {
-            statusText = "AIR";
-            statusCol  = ImVec4(0.82f, 0.88f, 0.96f, 1.0f);
+            std::snprintf(statusBuf, sizeof(statusBuf), "AIR");
+            statusCol = ImVec4(0.82f, 0.88f, 0.96f, 1.0f);
         }
+    } else if (ctx.editToolName && ctx.editToolName[0] != '\0') {
+        std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f", ctx.editToolName, ctx.editBrushRadius);
     }
+    const char* statusText = statusBuf;
 
     constexpr float barH = 34.0f;
     const float barY     = vp->WorkPos.y + 10.0f;
@@ -291,9 +294,10 @@ void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
                           activeDef.name.c_str(),
                           itemKindLabel(activeDef, ctx.blockRegistry));
         } else if (ctx.mode == EngineMode::Edit) {
+            const char* toolStr = (ctx.editToolName && ctx.editToolName[0] != '\0') ? ctx.editToolName : "Brush";
             std::snprintf(caption, sizeof(caption),
-                          "[Edit: %s]  Free Camera (WASD/Space/Shift + RMB Look) | F2: Play | E: Inventory",
-                          activeDef.name.c_str());
+                          "[Edit: %s | %s]  LMB: Apply | Shift+LMB: Invert | RMB+WASD: Fly | [ / ]: Size | Ctrl+Z: Undo | F2: Play",
+                          toolStr, activeDef.name.c_str());
         } else if (ctx.cursorLocked) {
             const char* flyHint = ctx.playerFlying ? "2xSpace: Land | Space/Shift: Up/Down" : "2xSpace: Fly";
             if (activeDef.kind == ItemKind::Block) {
