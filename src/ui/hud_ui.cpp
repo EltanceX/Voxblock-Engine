@@ -169,7 +169,12 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
             statusCol = ImVec4(0.82f, 0.88f, 0.96f, 1.0f);
         }
     } else if (ctx.editToolName && ctx.editToolName[0] != '\0') {
-        std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f", ctx.editToolName, ctx.editBrushRadius);
+        if (ctx.editSpaceModeName && ctx.editSpaceModeName[0] != '\0') {
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s [%s] R=%.1f",
+                          ctx.editToolName, ctx.editSpaceModeName, ctx.editBrushRadius);
+        } else {
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f", ctx.editToolName, ctx.editBrushRadius);
+        }
     }
     const char* statusText = statusBuf;
 

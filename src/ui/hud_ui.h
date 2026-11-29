@@ -24,6 +24,7 @@ struct HudUiContext {
     bool                 playerInWater      = false;
     bool                 playerWaitingChunk = false;
     const char*          editToolName       = nullptr;
+    const char*          editSpaceModeName  = nullptr;
     float                editBrushRadius    = 0.0f;
 };
 

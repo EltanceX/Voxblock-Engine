@@ -1049,6 +1049,7 @@ int Application::run() {
         hudCtx.playerInWater      = m_player.isInWater();
         hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
         hudCtx.editToolName       = LandscapeEditor::toolName(m_landscapeEditor.settings().tool);
+        hudCtx.editSpaceModeName  = LandscapeEditor::spaceModeName(m_landscapeEditor.settings().spaceMode);
         hudCtx.editBrushRadius    = m_landscapeEditor.settings().radius;
 
         const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
