@@ -45,6 +45,7 @@ private:
     void setEngineMode(EngineMode nextMode);
     void syncFogToRenderDistance();
     void processPendingBlockActions();
+    void updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldItemRenderParams& outParams);
 
     WorldMetadata buildCurrentWorldMetadata() const;
     bool          openOrCreateWorld(const std::filesystem::path& worldDir,
@@ -135,6 +136,15 @@ private:
     bool              m_pendingRedo           = false;
     bool              m_spacePressedThisFrame = false;
     int               m_lastRenderDistance    = -1;
+    uint64_t          m_resourcePackEpoch     = 0;
+    ItemId            m_cachedHeldItem        = Item::None;
+    int               m_cachedHeldSlot        = -1;
+    uint64_t          m_cachedHeldPackEpoch   = 0;
+    HeldItemPoseKind  m_heldItemPose          = HeldItemPoseKind::None;
+    float             m_heldSwingTimer        = 0.0f; // 0 = idle, (0..1] = active swing
+    float             m_heldEquipProgress     = 1.0f; // 0..1 raise-in on hotbar switch
+    float             m_heldBobPhase          = 0.0f;
+    float             m_heldBobAmp            = 0.0f;
     bool              m_resourcePackLoaded = false;
     bool              m_initialized        = false;
 };

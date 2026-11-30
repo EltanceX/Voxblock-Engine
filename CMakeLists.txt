@@ -28,6 +28,8 @@ set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/voxel_water.frag"
     "${SHADER_SRC_DIR}/debug_line.vert"
     "${SHADER_SRC_DIR}/debug_line.frag"
+    "${SHADER_SRC_DIR}/held_item.vert"
+    "${SHADER_SRC_DIR}/held_item.frag"
     "${SHADER_SRC_DIR}/cull_chunks.comp"
 )
 
@@ -87,6 +89,7 @@ add_executable(voxel_engine
     src/render/vk_buffer.cpp
     src/render/vk_pipeline.cpp
     src/render/gpu_chunk_pool.cpp
+    src/render/held_item_mesh.cpp
     src/render/icon_atlas.cpp
     src/render/texture_array.cpp
     src/render/renderer.cpp

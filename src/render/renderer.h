@@ -4,6 +4,7 @@
 #include "core/debug_lines.h"
 #include "core/types.h"
 #include "render/gpu_chunk_pool.h"
+#include "render/held_item_mesh.h"
 #include "render/icon_atlas.h"
 #include "render/texture_array.h"
 #include "render/vk_buffer.h"
@@ -81,11 +82,18 @@ enum class ChunkUploadResult : uint8_t {
     PoolFull     // Mega-Buffer VRAM or MAX_GPU_CHUNKS full (World should evict farthest GPU chunks)
 };
 
+struct HeldItemRenderParams {
+    bool      visible     = false;
+    glm::mat4 modelMatrix = glm::mat4(1.0f); // Camera-space model transform (pose + bob + equip + swing)
+    float     fovYDeg     = 56.0f;
+};
+
 class Renderer {
 public:
     static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT    = 2;
     static constexpr VkDeviceSize FRAME_STAGING_BYTES     = 16u * 1024u * 1024u; // 16 MB per frame slot
     static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES = 4096u;               // Up to 2048 3D line segments/frame
+    static constexpr uint32_t     MAX_HELD_ITEM_VERTICES  = 32768u;              // Up to 5461 quads (cubes & 1px sprites)
 
     Renderer() = default;
     ~Renderer();
@@ -104,6 +112,8 @@ public:
     bool uploadIconAtlas(const BlockRegistry&   blocks,
                          const TexturePackData& packData,
                          const ItemRegistry&    items);
+    // Updates the cached first-person held item mesh (zero GPU stall; uploaded lazily per frame slot).
+    void setHeldItemMesh(const HeldItemMesh& mesh);
 
     // Waits on the current frame fence, reads back GPU cull stats, frees deferred Mega-Buffer slices,
     // and readies per-frame staging. Must be called before World::update() uploads streaming chunks.
@@ -123,6 +133,7 @@ public:
                      const SkySettings& sky,
                      const RenderSettings& renderSettings,
                      std::span<const DebugLineVertex> debugLines,
+                     const HeldItemRenderParams& heldItem,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
 
     const VulkanContext&    context() const { return m_context; }
@@ -166,6 +177,8 @@ private:
         std::vector<MegaBufferSlice> pendingVirtualFrees;
 
         AllocatedBuffer              debugLineBuf{};
+        AllocatedBuffer              heldItemBuf{};
+        uint64_t                     uploadedHeldItemRev     = 0;
     };
 
     bool createFrameSyncObjects();
@@ -183,6 +196,8 @@ private:
     void destroyCullPipeline();
     bool createDebugLinePipeline(const std::string& shaderDir);
     void destroyDebugLinePipeline();
+    bool createHeldItemPipelines(const std::string& shaderDir);
+    void destroyHeldItemPipelines();
     bool handleSwapchainRecreate();
     void updateDescriptorTextureBindings();
     void deferFreeSlice(MegaBufferSlice& slice);
@@ -220,8 +235,16 @@ private:
     VkPipelineLayout m_cullPipelineLayout      = VK_NULL_HANDLE;
     VkPipeline       m_cullPipeline            = VK_NULL_HANDLE;
 
-    VkPipelineLayout m_debugLinePipelineLayout = VK_NULL_HANDLE;
-    VkPipeline       m_debugLinePipeline       = VK_NULL_HANDLE;
+    VkPipelineLayout m_debugLinePipelineLayout    = VK_NULL_HANDLE;
+    VkPipeline       m_debugLinePipeline          = VK_NULL_HANDLE;
+
+    VkPipelineLayout m_heldItemPipelineLayout     = VK_NULL_HANDLE;
+    VkPipeline       m_heldItemOpaquePipeline     = VK_NULL_HANDLE;
+    VkPipeline       m_heldItemTransparentPipeline = VK_NULL_HANDLE;
+
+    std::vector<HeldItemVertex> m_heldItemVertices;
+    bool                        m_heldItemIsTransparent = false;
+    uint64_t                    m_heldItemMeshRevision  = 1;
 
     // Reusable per-frame scratch vectors (zero per-frame heap alloc)
     std::vector<uint32_t>     m_dirtyMetaSlotsScratch;

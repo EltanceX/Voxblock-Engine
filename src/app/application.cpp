@@ -4,7 +4,9 @@
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -522,6 +524,115 @@ void Application::processPendingBlockActions() {
     }
 }
 
+void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldItemRenderParams& outParams) {
+    outParams = HeldItemRenderParams{};
+    if (m_mode != EngineMode::Play || !m_interaction.showHud) {
+        return;
+    }
+
+    const ItemId activeItem = m_interaction.activeItem();
+    const int    activeSlot = m_interaction.activeSlot;
+
+    // Trigger equip raise-in animation when switching hotbar slots or replacing the item in the active slot
+    if (activeItem != m_cachedHeldItem || activeSlot != m_cachedHeldSlot) {
+        m_heldEquipProgress = 0.0f;
+        m_cachedHeldSlot    = activeSlot;
+    }
+
+    // Rebuild 3D cube or 1-pixel-thick extruded item mesh lazily on item or resource pack change
+    if (activeItem != m_cachedHeldItem || m_resourcePackEpoch != m_cachedHeldPackEpoch) {
+        const HeldItemMesh mesh = buildHeldItemMesh(activeItem, m_itemRegistry, m_blockRegistry, m_texturePack);
+        m_renderer.setHeldItemMesh(mesh);
+        m_heldItemPose        = mesh.poseKind;
+        m_cachedHeldItem      = activeItem;
+        m_cachedHeldPackEpoch = m_resourcePackEpoch;
+    }
+
+    if (m_heldItemPose == HeldItemPoseKind::None || activeItem == Item::None) {
+        return;
+    }
+
+    const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
+
+    // 1. Equip raise progress (0 -> 1 over ~0.16s)
+    if (m_heldEquipProgress < 1.0f) {
+        m_heldEquipProgress = std::min(1.0f, m_heldEquipProgress + clampedDt / 0.16f);
+    }
+    const float smoothEquip = m_heldEquipProgress * m_heldEquipProgress * (3.0f - 2.0f * m_heldEquipProgress);
+    const float equipDipY   = (1.0f - smoothEquip) * -0.34f;
+
+    // 2. Swing arc animation (0 -> 1 over ~0.24s)
+    float swingT = 0.0f;
+    if (m_heldSwingTimer > 0.0f) {
+        m_heldSwingTimer += clampedDt / 0.24f;
+        if (m_heldSwingTimer >= 1.0f) {
+            m_heldSwingTimer = 0.0f;
+        } else {
+            swingT = m_heldSwingTimer;
+        }
+    }
+    const float pi      = glm::pi<float>();
+    const float swingS  = std::sin(pi * swingT);
+    const float swingS2 = std::sin(pi * std::sqrt(swingT));
+    const glm::vec3 swingPos(
+        -0.22f * swingS,
+         0.09f * std::sin(pi * swingT * 2.0f) * (1.0f - swingT),
+        -0.18f * swingS);
+    const float swingRotX = -52.0f * swingS2;
+    const float swingRotY =  28.0f * swingS;
+    const float swingRotZ = -18.0f * swingS;
+
+    // 3. Walk bobbing (synced to horizontal movement on ground) + subtle idle breathing
+    const glm::vec3 vel        = m_player.velocity();
+    const float     horizSpeed = std::hypot(vel.x, vel.z);
+    const bool      walking    = m_player.isOnGround() && !m_player.isFlying() && horizSpeed > 0.25f;
+    const float     targetAmp  = walking ? std::clamp(horizSpeed / 6.0f, 0.25f, 1.0f) : 0.0f;
+    m_heldBobAmp += (targetAmp - m_heldBobAmp) * std::min(1.0f, clampedDt * 12.0f);
+    if (walking) {
+        m_heldBobPhase += clampedDt * std::clamp(horizSpeed * 1.55f, 5.5f, 13.0f);
+    }
+
+    const float bobX  =  std::cos(m_heldBobPhase) * 0.030f * m_heldBobAmp;
+    const float bobY  = -std::abs(std::sin(m_heldBobPhase)) * 0.034f * m_heldBobAmp +
+                         std::sin(elapsedSeconds * 2.0f) * 0.005f;
+
+    // 4. Compose camera-space viewmodel matrix per item pose class
+    glm::mat4 model(1.0f);
+    if (m_heldItemPose == HeldItemPoseKind::CubeBlock) {
+        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.52f + bobY + equipDipY, -1.04f) + swingPos);
+        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::rotate(model, glm::radians(42.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(10.0f),     glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-5.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::scale(model, glm::vec3(0.42f));
+    } else if (m_heldItemPose == HeldItemPoseKind::Tool2D) {
+        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.43f + bobY + equipDipY, -0.90f) + swingPos);
+        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::rotate(model, glm::radians(-62.0f),    glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-12.0f),    glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(16.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::scale(model, glm::vec3(0.68f));
+    } else {
+        // FlatItem2D (Materials & CrossQuad flora/torch) angled obliquely so 1px depth reads clearly
+        model = glm::translate(model, glm::vec3(0.52f + bobX, -0.45f + bobY + equipDipY, -0.94f) + swingPos);
+        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::rotate(model, glm::radians(-34.0f),    glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-8.0f),     glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(10.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::scale(model, glm::vec3(0.58f));
+    }
+
+    outParams.visible     = true;
+    outParams.modelMatrix = model;
+    outParams.fovYDeg     = 56.0f;
+}
+
 void Application::refreshResourcePacksList() {
     std::vector<std::filesystem::path> extras;
     if (!m_defaultFallbackPackPath.empty()) extras.push_back(m_defaultFallbackPackPath);
@@ -574,6 +685,7 @@ bool Application::switchResourcePack(const std::filesystem::path& packPath, bool
     m_resourcePackLoaded      = packLoaded;
     m_activePackPath          = packLoaded ? packPath : std::filesystem::path{};
     m_config.resourcePackPath = pathToUtf8(m_activePackPath);
+    ++m_resourcePackEpoch;
 
     if (packLoaded) {
         log::info("Active resource pack: '%s' [%s] (%ux%u, filter=%s, tint=%s)",
@@ -693,8 +805,10 @@ bool Application::init(const EngineConfig& config) {
 
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             m_pendingBreakBlock = true;
+            m_heldSwingTimer    = 0.001f;
         } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
             m_pendingPlaceBlock = true;
+            m_heldSwingTimer    = 0.001f;
         } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
             m_pendingPickBlock = true;
         }
@@ -1354,8 +1468,12 @@ int Application::run() {
             m_landscapeEditor.appendPreviewLines(m_world, m_debugLines);
         }
 
+        HeldItemRenderParams heldItemParams{};
+        updateHeldItemViewmodel(dt, elapsed, heldItemParams);
+
         const bool ok = m_renderer.renderFrame(
             elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, m_debugLines.vertices(),
+            heldItemParams,
             [this](VkCommandBuffer cmd) {
                 m_debugUi.endFrameAndRender(cmd);
             });

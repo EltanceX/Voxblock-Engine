@@ -6,6 +6,7 @@
 #include "io/world_codec.h"
 #include "voxel/chunk_mesher.h"
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/trigonometric.hpp>
 
 #include <algorithm>
@@ -45,6 +46,12 @@ struct DebugLinePushConstants {
     glm::mat4 viewProj;
 };
 static_assert(sizeof(DebugLinePushConstants) == 64);
+
+struct HeldItemPushConstants {
+    glm::mat4 mvp;
+    glm::vec4 lightDirView;
+};
+static_assert(sizeof(HeldItemPushConstants) == 80);
 
 inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
     return (value + alignment - 1u) & ~(alignment - 1u);
@@ -132,7 +139,8 @@ bool Renderer::init(Window&            window,
         !createSkyPipeline(m_shaderDir) ||
         !createVoxelPipelines(m_shaderDir) ||
         !createCullPipeline(m_shaderDir) ||
-        !createDebugLinePipeline(m_shaderDir)) {
+        !createDebugLinePipeline(m_shaderDir) ||
+        !createHeldItemPipelines(m_shaderDir)) {
         shutdown();
         return false;
     }
@@ -148,6 +156,7 @@ void Renderer::shutdown() {
         frame.stagedVertexCopies.clear();
     }
 
+    destroyHeldItemPipelines();
     destroyDebugLinePipeline();
     destroyCullPipeline();
     destroyVoxelPipelines();
@@ -181,6 +190,13 @@ bool Renderer::uploadIconAtlas(const BlockRegistry&   blocks,
                                const ItemRegistry&    items) {
     m_context.waitIdle();
     return m_iconAtlas.init(m_context, m_uploader, blocks, packData, items);
+}
+
+void Renderer::setHeldItemMesh(const HeldItemMesh& mesh) {
+    const size_t clampedCount = (std::min<size_t>(mesh.vertices.size(), MAX_HELD_ITEM_VERTICES) / 3u) * 3u;
+    m_heldItemVertices.assign(mesh.vertices.begin(), mesh.vertices.begin() + static_cast<ptrdiff_t>(clampedCount));
+    m_heldItemIsTransparent = mesh.isTransparent;
+    ++m_heldItemMeshRevision;
 }
 
 void Renderer::deferFreeSlice(MegaBufferSlice& slice) {
@@ -475,6 +491,18 @@ bool Renderer::createFrameSyncObjects() {
             log::error("Failed to create per-frame dynamic debug line vertex buffer");
             return false;
         }
+
+        frame.heldItemBuf = createBuffer(
+            m_context.allocator(),
+            static_cast<VkDeviceSize>(MAX_HELD_ITEM_VERTICES) * sizeof(HeldItemVertex),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            VMA_MEMORY_USAGE_AUTO,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        if (!frame.heldItemBuf.buffer || !frame.heldItemBuf.mapped) {
+            log::error("Failed to create per-frame held item vertex buffer");
+            return false;
+        }
+        frame.uploadedHeldItemRev = 0;
     }
     return true;
 }
@@ -484,6 +512,7 @@ void Renderer::destroyFrameSyncObjects() {
     if (dev == VK_NULL_HANDLE) return;
 
     for (auto& frame : m_frames) {
+        destroyBuffer(m_context.allocator(), frame.heldItemBuf);
         destroyBuffer(m_context.allocator(), frame.debugLineBuf);
         destroyBuffer(m_context.allocator(), frame.stagingBuffer);
         destroyBuffer(m_context.allocator(), frame.countReadbackBuf);
@@ -1037,6 +1066,101 @@ void Renderer::destroyDebugLinePipeline() {
     }
 }
 
+bool Renderer::createHeldItemPipelines(const std::string& shaderDir) {
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule vert = loadShaderModule(m_context.device(), pathToUtf8(dir / "held_item.vert.spv"));
+    VkShaderModule frag = loadShaderModule(m_context.device(), pathToUtf8(dir / "held_item.frag.spv"));
+    if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
+        if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        if (frag != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.offset     = 0;
+    pushRange.size       = sizeof(HeldItemPushConstants);
+
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount         = 1;
+    layoutInfo.pSetLayouts            = &m_globalSetLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges    = &pushRange;
+
+    if (vkCreatePipelineLayout(m_context.device(), &layoutInfo, nullptr, &m_heldItemPipelineLayout) != VK_SUCCESS) {
+        log::error("Failed to create held item pipeline layout");
+        vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding   = 0;
+    binding.stride    = sizeof(HeldItemVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    std::vector<VkVertexInputAttributeDescription> attrs(6);
+    attrs[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,    static_cast<uint32_t>(offsetof(HeldItemVertex, pos)) };
+    attrs[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,    static_cast<uint32_t>(offsetof(HeldItemVertex, normal)) };
+    attrs[2] = { 2, 0, VK_FORMAT_R32G32_SFLOAT,       static_cast<uint32_t>(offsetof(HeldItemVertex, uv)) };
+    attrs[3] = { 3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(HeldItemVertex, color)) };
+    attrs[4] = { 4, 0, VK_FORMAT_R32_UINT,            static_cast<uint32_t>(offsetof(HeldItemVertex, texLayer)) };
+    attrs[5] = { 5, 0, VK_FORMAT_R32_UINT,            static_cast<uint32_t>(offsetof(HeldItemVertex, flags)) };
+
+    {
+        GraphicsPipelineBuilder builder;
+        m_heldItemOpaquePipeline = builder
+            .setShaders(vert, frag)
+            .setVertexInput({ binding }, attrs)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormat(m_swapchain.colorFormat())
+            .setDepthFormat(m_swapchain.depthFormat())
+            .enableDepthTest(true, VK_COMPARE_OP_LESS)
+            .disableBlending()
+            .build(m_context.device(), m_heldItemPipelineLayout);
+    }
+    {
+        GraphicsPipelineBuilder builder;
+        m_heldItemTransparentPipeline = builder
+            .setShaders(vert, frag)
+            .setVertexInput({ binding }, attrs)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormat(m_swapchain.colorFormat())
+            .setDepthFormat(m_swapchain.depthFormat())
+            .enableDepthTest(false, VK_COMPARE_OP_LESS)
+            .enableAlphaBlending()
+            .build(m_context.device(), m_heldItemPipelineLayout);
+    }
+
+    vkDestroyShaderModule(m_context.device(), vert, nullptr);
+    vkDestroyShaderModule(m_context.device(), frag, nullptr);
+    return (m_heldItemOpaquePipeline != VK_NULL_HANDLE) &&
+           (m_heldItemTransparentPipeline != VK_NULL_HANDLE);
+}
+
+void Renderer::destroyHeldItemPipelines() {
+    VkDevice dev = m_context.device();
+    if (dev == VK_NULL_HANDLE) return;
+
+    if (m_heldItemTransparentPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_heldItemTransparentPipeline, nullptr);
+        m_heldItemTransparentPipeline = VK_NULL_HANDLE;
+    }
+    if (m_heldItemOpaquePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_heldItemOpaquePipeline, nullptr);
+        m_heldItemOpaquePipeline = VK_NULL_HANDLE;
+    }
+    if (m_heldItemPipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_heldItemPipelineLayout, nullptr);
+        m_heldItemPipelineLayout = VK_NULL_HANDLE;
+    }
+}
+
 bool Renderer::handleSwapchainRecreate() {
     uint32_t width  = 0;
     uint32_t height = 0;
@@ -1065,6 +1189,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const SkySettings& sky,
                            const RenderSettings& renderSettings,
                            std::span<const DebugLineVertex> debugLines,
+                           const HeldItemRenderParams& heldItem,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
     if (!m_framePrepared) {
         if (!beginFrame()) {
@@ -1462,6 +1587,56 @@ bool Renderer::renderFrame(float elapsedSeconds,
         vkCmdPushConstants(cmd, m_debugLinePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
                            0, sizeof(DebugLinePushConstants), &linePc);
         vkCmdDraw(cmd, lineVertCount, 1, 0, 0);
+        drawCalls++;
+    }
+
+    // Pass 4.5: First-person held item viewmodel (Play mode: 3D block cube or 1px-thick extruded item)
+    if (heldItem.visible && !m_heldItemVertices.empty() &&
+        m_heldItemOpaquePipeline != VK_NULL_HANDLE &&
+        m_textureArray.imageView() != VK_NULL_HANDLE &&
+        frame.heldItemBuf.mapped) {
+        if (frame.uploadedHeldItemRev != m_heldItemMeshRevision) {
+            const VkDeviceSize itemBytes =
+                static_cast<VkDeviceSize>(m_heldItemVertices.size()) * sizeof(HeldItemVertex);
+            std::memcpy(frame.heldItemBuf.mapped, m_heldItemVertices.data(), static_cast<size_t>(itemBytes));
+            vmaFlushAllocation(m_context.allocator(), frame.heldItemBuf.allocation, 0, itemBytes);
+            frame.uploadedHeldItemRev = m_heldItemMeshRevision;
+        }
+
+        // Clear depth buffer inside active dynamic rendering so held item never clips into walls
+        // while preserving full 3D self-depth testing across cube faces & 1px extruded edges.
+        VkClearAttachment depthClear{};
+        depthClear.aspectMask              = VK_IMAGE_ASPECT_DEPTH_BIT;
+        depthClear.clearValue.depthStencil = { 1.0f, 0 };
+
+        VkClearRect clearRect{};
+        clearRect.rect.offset    = { 0, 0 };
+        clearRect.rect.extent    = m_swapchain.extent();
+        clearRect.baseArrayLayer = 0;
+        clearRect.layerCount     = 1;
+        vkCmdClearAttachments(cmd, 1, &depthClear, 1, &clearRect);
+
+        const float aspect = (m_swapchain.extent().height > 0)
+            ? (static_cast<float>(m_swapchain.extent().width) / static_cast<float>(m_swapchain.extent().height))
+            : (16.0f / 9.0f);
+        glm::mat4 viewmodelProj = glm::perspective(glm::radians(heldItem.fovYDeg), aspect, 0.05f, 10.0f);
+        viewmodelProj[1][1] *= -1.0f;
+
+        HeldItemPushConstants itemPc{};
+        itemPc.mvp          = viewmodelProj * heldItem.modelMatrix;
+        itemPc.lightDirView = glm::vec4(glm::normalize(glm::vec3(0.45f, 0.85f, 0.65f)),
+                                        std::max(0.42f, renderSettings.ambientStrength));
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          m_heldItemIsTransparent ? m_heldItemTransparentPipeline : m_heldItemOpaquePipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_heldItemPipelineLayout,
+                                0, 1, &frame.descriptorSet, 0, nullptr);
+        const VkBuffer     itemVb     = frame.heldItemBuf.buffer;
+        const VkDeviceSize itemOffset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &itemVb, &itemOffset);
+        vkCmdPushConstants(cmd, m_heldItemPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
+                           0, sizeof(HeldItemPushConstants), &itemPc);
+        vkCmdDraw(cmd, static_cast<uint32_t>(m_heldItemVertices.size()), 1, 0, 0);
         drawCalls++;
     }
 
