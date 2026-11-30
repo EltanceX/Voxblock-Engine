@@ -871,7 +871,10 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                     ImGui::TextWrapped("%s", active->description.c_str());
                 }
             } else {
-                ImGui::TextWrapped("Pack: %s", uiCtx.resourcePackPath.c_str());
+                ImGui::TextWrapped("Pack: %s",
+                                   uiCtx.resourcePackPath.empty()
+                                       ? "<None - Missing Texture Fallback>"
+                                       : uiCtx.resourcePackPath.c_str());
             }
 
             ImGui::TextColored(uiCtx.resourcePackLoaded ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),

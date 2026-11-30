@@ -572,19 +572,33 @@ bool Application::switchResourcePack(const std::filesystem::path& packPath, bool
     }
 
     m_resourcePackLoaded      = packLoaded;
-    m_activePackPath          = packPath;
-    m_config.resourcePackPath = pathToUtf8(packPath);
+    m_activePackPath          = packLoaded ? packPath : std::filesystem::path{};
+    m_config.resourcePackPath = pathToUtf8(m_activePackPath);
 
-    log::info("Active resource pack: '%s' [%s] (%ux%u, filter=%s, tint=%s)",
-              m_activePackInfo.name.empty() ? m_config.resourcePackPath.c_str() : m_activePackInfo.name.c_str(),
-              ResourcePackManager::formatBadge(m_activePackInfo.format),
-              m_activePackInfo.tileSize, m_activePackInfo.tileSize,
-              ResourcePackManager::filterName(m_activePackInfo.filter),
-              ResourcePackManager::tintModeName(m_activePackInfo.tintMode));
+    if (packLoaded) {
+        log::info("Active resource pack: '%s' [%s] (%ux%u, filter=%s, tint=%s)",
+                  m_activePackInfo.name.empty() ? m_config.resourcePackPath.c_str() : m_activePackInfo.name.c_str(),
+                  ResourcePackManager::formatBadge(m_activePackInfo.format),
+                  m_activePackInfo.tileSize, m_activePackInfo.tileSize,
+                  ResourcePackManager::filterName(m_activePackInfo.filter),
+                  ResourcePackManager::tintModeName(m_activePackInfo.tintMode));
+    } else {
+        log::warn("No valid resource pack loaded (packs dir='%s'); all textures set to missing magenta/black checkerboard",
+                  pathToUtf8(m_packsRootDir).c_str());
+    }
     return true;
 }
 
 bool Application::reloadCurrentResourcePack() {
+    if (m_activePackPath.empty()) {
+        refreshResourcePacksList();
+        for (const ResourcePackInfo& candidate : m_availablePacks) {
+            if (switchResourcePack(candidate.path, false) && m_resourcePackLoaded) {
+                return true;
+            }
+        }
+        return switchResourcePack({}, false);
+    }
     log::info("Reloading active resource pack: %s", pathToUtf8(m_activePackPath).c_str());
     return switchResourcePack(m_activePackPath, false);
 }
@@ -716,14 +730,44 @@ bool Application::init(const EngineConfig& config) {
         return false;
     }
 
-    m_packsRootDir            = pathFromUtf8(m_config.packsRootDir);
-    m_activePackPath          = pathFromUtf8(m_config.resourcePackPath);
-    m_defaultFallbackPackPath = m_activePackPath;
+    m_packsRootDir = pathFromUtf8(m_config.packsRootDir);
+    m_defaultFallbackPackPath.clear();
+    m_activePackPath.clear();
 
-    if (!switchResourcePack(m_activePackPath, true)) {
-        log::error("Failed to upload initial resource pack GPU resources");
-        shutdown();
-        return false;
+    // Startup pack resolution:
+    // 1. Explicit --pack path from CLI if specified
+    // 2. Otherwise, first valid loadable pack discovered in packsRootDir (e.g. packs/)
+    // 3. If none exists or none can load, fall back to missing magenta/black checkerboard for all textures
+    refreshResourcePacksList();
+    bool startupPackUploaded = false;
+
+    if (!m_config.resourcePackPath.empty()) {
+        const std::filesystem::path explicitPath = pathFromUtf8(m_config.resourcePackPath);
+        if (!switchResourcePack(explicitPath, true)) {
+            log::error("Failed to upload initial resource pack GPU resources");
+            shutdown();
+            return false;
+        }
+        startupPackUploaded = true;
+    } else {
+        for (const ResourcePackInfo& candidate : m_availablePacks) {
+            if (!switchResourcePack(candidate.path, true)) {
+                log::error("Failed to upload initial resource pack GPU resources");
+                shutdown();
+                return false;
+            }
+            startupPackUploaded = true;
+            if (m_resourcePackLoaded) {
+                break;
+            }
+        }
+        if (!startupPackUploaded) {
+            if (!switchResourcePack({}, true)) {
+                log::error("Failed to upload fallback missing-texture GPU resources");
+                shutdown();
+                return false;
+            }
+        }
     }
     refreshResourcePacksList();
 

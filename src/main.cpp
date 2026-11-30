@@ -63,7 +63,6 @@ std::vector<std::string> getUtf8Args(int argc, char** argv) {
 
 voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
     voxel::EngineConfig cfg;
-    bool explicitPack     = false;
     bool explicitPacksDir = false;
     bool explicitShaders  = false;
     bool explicitSavesDir = false;
@@ -72,7 +71,6 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
         std::string_view arg = args[i];
         if (arg == "--pack" && i + 1 < args.size()) {
             cfg.resourcePackPath = args[++i];
-            explicitPack = true;
         } else if (arg == "--packs-dir" && i + 1 < args.size()) {
             cfg.packsRootDir = args[++i];
             explicitPacksDir = true;
@@ -133,21 +131,6 @@ voxel::EngineConfig parseArgs(const std::vector<std::string>& args) {
         const std::filesystem::path localShaders = exeDir / "shaders";
         if (std::filesystem::is_regular_file(localShaders / "sky.vert.spv", ec)) {
             cfg.shaderDir = voxel::pathToUtf8(localShaders);
-        }
-    }
-
-    if (!explicitPack) {
-        const std::filesystem::path assetsDir = exeDir / "assets";
-        const std::filesystem::path bundledPack = assetsDir / "1.21.4-Quadral v.6.3.01.zip";
-        if (std::filesystem::is_regular_file(bundledPack, ec)) {
-            cfg.resourcePackPath = voxel::pathToUtf8(bundledPack);
-        } else if (std::filesystem::is_directory(assetsDir, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(assetsDir, ec)) {
-                if (entry.is_regular_file(ec) && entry.path().extension() == ".zip") {
-                    cfg.resourcePackPath = voxel::pathToUtf8(entry.path());
-                    break;
-                }
-            }
         }
     }
 

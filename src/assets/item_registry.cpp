@@ -121,7 +121,24 @@ bool tryLoadItemIconFromTier(const IPackArchive*   archive,
     return false;
 }
 
-// Clean procedural 16x16 fallback 2D icon when pack is unavailable or an entry is absent.
+// Magenta/black missing-texture checkerboard 16x16 icon used when no resource pack is loaded.
+std::vector<uint8_t> makeMissingItemIcon16() {
+    constexpr uint32_t N = ItemRegistry::ITEM_ICON_SRC_SIZE;
+    std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4u, 255u);
+    for (uint32_t y = 0; y < N; ++y) {
+        for (uint32_t x = 0; x < N; ++x) {
+            const bool   magenta = (((x / 4u) + (y / 4u)) & 1u) == 0u;
+            const size_t i       = (static_cast<size_t>(y) * N + x) * 4u;
+            px[i + 0] = magenta ? 245 : 22;
+            px[i + 1] = magenta ? 30  : 22;
+            px[i + 2] = magenta ? 235 : 22;
+            px[i + 3] = 255;
+        }
+    }
+    return px;
+}
+
+// Clean procedural 16x16 fallback 2D icon when a pack is active but an individual item entry is absent.
 std::vector<uint8_t> makeFallbackItemIcon16(uint8_t r, uint8_t g, uint8_t b, bool diagonalTool) {
     constexpr uint32_t N = ItemRegistry::ITEM_ICON_SRC_SIZE;
     std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4u, 0u);
@@ -299,8 +316,13 @@ void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
                 fallbackArchive, fallbackFormat, s.engineFile, s.mcFile, targetIconSize, rgba, iconSize);
         }
 
+        const bool anyPackOpen = (primaryArchive && primaryArchive->isOpen()) ||
+                                 (fallbackArchive && fallbackArchive->isOpen());
         if (loaded) {
             ++m_loaded2DIconCount;
+        } else if (!anyPackOpen) {
+            rgba     = makeMissingItemIcon16();
+            iconSize = ITEM_ICON_SRC_SIZE;
         } else {
             rgba     = makeFallbackItemIcon16(s.fbR, s.fbG, s.fbB, s.diagonalTool);
             iconSize = ITEM_ICON_SRC_SIZE;

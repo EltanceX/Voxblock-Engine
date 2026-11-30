@@ -10,7 +10,7 @@ struct EngineConfig {
     uint32_t    windowHeight     = 720;
     std::string windowTitle      = "Voxel Engine (Vulkan 1.3)";
     std::string packsRootDir     = "packs";
-    std::string resourcePackPath = R"(C:\VD\CProjects\1.21.4-Quadral v.6.3.01.zip)";
+    std::string resourcePackPath; // Empty = auto-pick first loadable pack in packsRootDir (else missing-texture fallback)
     std::string shaderDir        = VOXEL_SHADER_DIR;
 
 #ifndef NDEBUG
