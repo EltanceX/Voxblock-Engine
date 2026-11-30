@@ -921,4 +921,26 @@ bool loadQuadralTexturePack(const std::string& zipPath,
     return loadTexturePackFromArchives(desc, outRegistry, outTextures);
 }
 
+std::vector<BlockTextureExportEntry> getCanonicalBlockTextureExports() {
+    const std::vector<BlockSpec> specs = buildDefaultBlockSpecs();
+    std::vector<BlockTextureExportEntry> out;
+    std::unordered_map<std::string, bool> seen;
+    seen.reserve(128);
+
+    for (const BlockSpec& s : specs) {
+        for (size_t f = 0; f < 6; ++f) {
+            const std::string& png = s.faces[f].png;
+            if (png.empty()) continue;
+            if (seen.emplace(png, true).second) {
+                BlockTextureExportEntry entry{};
+                entry.pngFileName = png;
+                entry.blockId     = s.id;
+                entry.faceDir     = static_cast<FaceDir>(f);
+                out.push_back(std::move(entry));
+            }
+        }
+    }
+    return out;
+}
+
 } // namespace voxel

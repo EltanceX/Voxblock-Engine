@@ -74,9 +74,11 @@ struct DebugUiContext {
     float                                     deltaSeconds       = 0.0f;
     std::string                               resourcePackPath;
     bool                                      resourcePackLoaded = false;
-    const ResourcePackInfo*                   activeResourcePack = nullptr;
+    const ResourcePackInfo*                   activeResourcePack     = nullptr;
     const std::vector<ResourcePackInfo>*      availableResourcePacks = nullptr;
     std::string                               packsRootUtf8;
+    std::string                               lastPackExportStatus;
+    bool                                      lastPackExportOk       = false;
     const std::vector<std::string>*           textureLayerNames   = nullptr;
     const BlockRegistry*                      blockRegistry       = nullptr;
     const ItemRegistry*                       itemRegistry        = nullptr;
@@ -153,12 +155,16 @@ struct DebugUiActions {
     bool                  exportScPatch      = false;
     ScExportOptions       exportScOptions;
 
-    // Resource Pack hot-swap & reload actions (P2)
-    bool                  scanResourcePacks  = false;
+    // Resource Pack hot-swap, reload & template export actions (P2/P3)
+    bool                  scanResourcePacks    = false;
     std::string           packsRootUtf8;
-    bool                  switchResourcePack = false;
+    bool                  switchResourcePack   = false;
     std::filesystem::path targetResourcePackPath;
-    bool                  reloadResourcePack = false;
+    bool                  reloadResourcePack   = false;
+    bool                  exportTemplatePack   = false;
+    std::string           exportPackName;
+    uint32_t              exportPackTileSize   = 32;
+    TextureFilterMode     exportPackFilter     = TextureFilterMode::Nearest;
 };
 
 class DebugUi {
@@ -219,8 +225,11 @@ private:
     char             m_mcSavesDir[320]{};
     char             m_exportMcName[64]  = "VoxelEngine_Export";
     char             m_scSavesDir[320]{};
-    char             m_exportScName[64]  = "VoxelEngine_SC";
-    char             m_packsRootDir[320] = "packs";
+    char             m_exportScName[64]   = "VoxelEngine_SC";
+    char             m_packsRootDir[320]  = "packs";
+    char             m_exportPackName[64] = "my_stylized_pack";
+    int              m_exportPackResIdx   = 1; // 0=16, 1=32, 2=64, 3=128
+    int              m_exportPackFilter   = 1; // 0=nearest, 1=linear
     bool             m_exportScAsZip     = false;
     bool             m_exportScCreative  = true;
     bool             m_exportScShiftY64  = false;

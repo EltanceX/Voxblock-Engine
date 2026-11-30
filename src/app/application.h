@@ -92,6 +92,8 @@ private:
     bool                          m_pendingReloadPack = false;
     bool                          m_pendingSwitchPack = false;
     std::filesystem::path         m_pendingSwitchPackPath;
+    std::string                   m_lastPackExportStatus;
+    bool                          m_lastPackExportOk  = false;
     TerrainParams               m_terrainParams;
     StreamingSettings           m_streamingSettings;
     SaveSettings                m_saveSettings;

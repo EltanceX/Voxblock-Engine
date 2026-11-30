@@ -67,4 +67,14 @@ bool loadQuadralTexturePack(const std::string& zipPath,
                             BlockRegistry&     outRegistry,
                             TexturePackData&   outTextures);
 
+struct BlockTextureExportEntry {
+    std::string pngFileName; // e.g. "stone.png", "grass_block_top.png"
+    BlockId     blockId = Block::Air;
+    FaceDir     faceDir = FaceDir::PosY;
+};
+
+// Returns every unique canonical block texture PNG name mapped to its source (BlockId, FaceDir),
+// used by ResourcePackManager::exportTemplatePack() to export editable Engine Pack v1 templates.
+std::vector<BlockTextureExportEntry> getCanonicalBlockTextureExports();
+
 } // namespace voxel

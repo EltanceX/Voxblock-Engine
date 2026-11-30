@@ -944,6 +944,31 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 ImGui::EndChild();
             }
 
+            if (ImGui::TreeNode("Export Engine Pack v1 Template (P3)")) {
+                ImGui::TextDisabled("Export current 81 blocks + 16 items as editable PNGs into packs/");
+                ImGui::InputText("Template Name##PackTplName", m_exportPackName, sizeof(m_exportPackName));
+                static constexpr const char* kResLabels[] = { "16x16", "32x32", "64x64", "128x128" };
+                static constexpr uint32_t    kResValues[] = { 16u, 32u, 64u, 128u };
+                ImGui::Combo("Tile Size##PackTplRes", &m_exportPackResIdx, kResLabels, 4);
+                static constexpr const char* kFilterLabels[] = { "nearest (Pixel Art)", "linear (Stylized Smooth)" };
+                ImGui::Combo("Filter##PackTplFilter", &m_exportPackFilter, kFilterLabels, 2);
+
+                if (ImGui::Button("Export Template Pack")) {
+                    actions.exportTemplatePack = true;
+                    actions.exportPackName     = m_exportPackName;
+                    actions.exportPackTileSize = kResValues[std::clamp(m_exportPackResIdx, 0, 3)];
+                    actions.exportPackFilter   = (m_exportPackFilter == 1)
+                        ? TextureFilterMode::Linear
+                        : TextureFilterMode::Nearest;
+                }
+                if (!uiCtx.lastPackExportStatus.empty()) {
+                    ImGui::TextColored(uiCtx.lastPackExportOk ? ImVec4(0.35f, 0.92f, 0.45f, 1.0f)
+                                                              : ImVec4(1.0f, 0.42f, 0.35f, 1.0f),
+                                       "%s", uiCtx.lastPackExportStatus.c_str());
+                }
+                ImGui::TreePop();
+            }
+
             if (uiCtx.textureLayerNames && ImGui::TreeNode("Loaded Texture Layers")) {
                 for (size_t i = 0; i < uiCtx.textureLayerNames->size(); ++i) {
                     ImGui::Text("[%2zu] %s", i, (*uiCtx.textureLayerNames)[i].c_str());

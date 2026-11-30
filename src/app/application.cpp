@@ -1080,6 +1080,8 @@ int Application::run() {
         uiCtx.activeResourcePack     = &m_activePackInfo;
         uiCtx.availableResourcePacks = &m_availablePacks;
         uiCtx.packsRootUtf8          = pathToUtf8(m_packsRootDir);
+        uiCtx.lastPackExportStatus   = m_lastPackExportStatus;
+        uiCtx.lastPackExportOk       = m_lastPackExportOk;
         uiCtx.textureLayerNames      = &m_texturePack.layerNames;
         uiCtx.blockRegistry         = &m_blockRegistry;
         uiCtx.itemRegistry          = &m_itemRegistry;
@@ -1274,6 +1276,27 @@ int Application::run() {
             m_pendingSwitchPackPath = actions.targetResourcePackPath;
         } else if (actions.reloadResourcePack) {
             m_pendingReloadPack = true;
+        }
+        if (actions.exportTemplatePack && !actions.exportPackName.empty()) {
+            const std::string safeFolder = sanitizeWorldFolderName(actions.exportPackName);
+            const std::filesystem::path dstDir = m_packsRootDir / pathFromUtf8(safeFolder);
+            TemplatePackExportOptions opts{};
+            opts.packId      = safeFolder;
+            opts.displayName = actions.exportPackName;
+            opts.tileSize    = actions.exportPackTileSize;
+            opts.filter      = actions.exportPackFilter;
+            const TemplatePackExportResult res = ResourcePackManager::exportTemplatePack(
+                dstDir, m_texturePack, m_blockRegistry, m_itemRegistry, opts);
+            m_lastPackExportOk = res.success;
+            if (res.success) {
+                char msg[256];
+                std::snprintf(msg, sizeof(msg), "Exported %u blocks + %u items -> %s",
+                              res.exportedBlockPngs, res.exportedItemPngs, pathToUtf8(dstDir).c_str());
+                m_lastPackExportStatus = msg;
+                refreshResourcePacksList();
+            } else {
+                m_lastPackExportStatus = "Export failed: " + res.errorMessage;
+            }
         }
 
         m_debugLines.clear();

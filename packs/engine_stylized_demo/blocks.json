@@ -1,0 +1,9 @@
+// Example Engine Pack v1 per-block overrides
+{
+  "blocks": {
+    "engine:glowstone": {
+      "all": "glowstone.png",
+      "emission": 15
+    }
+  }
+}

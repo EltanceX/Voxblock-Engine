@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "engine_stylized_demo",
+  "name": "Engine Stylized Demo",
+  "author": "Voxel Engine",
+  "version": "1.0.0",
+  "description": "32x hand-painted stylized cel-shaded Engine Pack v1 demo (linear filter, direct colors)",
+  "tileSize": 32,
+  "filter": "linear",
+  "tintMode": "none",
+  "fallbackPack": ""
+}

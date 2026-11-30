@@ -27,6 +27,23 @@ struct ResourcePackInfo {
     bool                  isDirectory      = false;
 };
 
+struct TemplatePackExportOptions {
+    std::string       packId;
+    std::string       displayName;
+    std::string       author       = "Voxel Engine Artist";
+    std::string       description  = "Editable Engine Pack v1 template exported from Voxel Engine";
+    uint32_t          tileSize     = 32; // 16 / 32 / 64 / 128
+    TextureFilterMode filter       = TextureFilterMode::Nearest;
+};
+
+struct TemplatePackExportResult {
+    bool                  success             = false;
+    uint32_t              exportedBlockPngs   = 0;
+    uint32_t              exportedItemPngs    = 0;
+    std::filesystem::path outputDir;
+    std::string           errorMessage;
+};
+
 class ResourcePackManager {
 public:
     // Inspects a single directory or .zip/.vxpack file and extracts metadata if it is a valid
@@ -49,6 +66,14 @@ public:
                          TexturePackData&             outTextures,
                          ItemRegistry&                outItemRegistry,
                          ResourcePackInfo&            outActiveInfo);
+
+    // Exports all currently loaded canonical block textures + 2D item icons as an editable
+    // Engine Pack v1 directory (pack.json, blocks.json, pack_icon.png, textures/blocks/*.png, textures/items/*.png).
+    static TemplatePackExportResult exportTemplatePack(const std::filesystem::path&     dstDir,
+                                                       const TexturePackData&           sourceTextures,
+                                                       const BlockRegistry&             sourceRegistry,
+                                                       const ItemRegistry&              sourceItems,
+                                                       const TemplatePackExportOptions& options);
 
     static const char* formatBadge(ResourcePackFormat fmt) noexcept {
         return (fmt == ResourcePackFormat::EngineNativeV1) ? "Engine v1" : "MC";
