@@ -554,14 +554,14 @@ void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldIt
 
     const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
 
-    // 1. Equip raise progress (0 -> 1 over ~0.16s)
+    // 1. Equip raise progress (0 -> 1 over ~0.16s, matching Minecraft ItemInHandRenderer equip dip)
     if (m_heldEquipProgress < 1.0f) {
         m_heldEquipProgress = std::min(1.0f, m_heldEquipProgress + clampedDt / 0.16f);
     }
     const float smoothEquip = m_heldEquipProgress * m_heldEquipProgress * (3.0f - 2.0f * m_heldEquipProgress);
-    const float equipDipY   = (1.0f - smoothEquip) * -0.34f;
+    const float equipDipY   = (1.0f - smoothEquip) * -0.48f;
 
-    // 2. Swing arc animation (0 -> 1 over ~0.24s)
+    // 2. Swing arc animation (0 -> 1 over ~0.24s, matching Minecraft ItemInHandRenderer.applyItemArmAttackTransform)
     float swingT = 0.0f;
     if (m_heldSwingTimer > 0.0f) {
         m_heldSwingTimer += clampedDt / 0.24f;
@@ -571,16 +571,15 @@ void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldIt
             swingT = m_heldSwingTimer;
         }
     }
-    const float pi      = glm::pi<float>();
-    const float swingS  = std::sin(pi * swingT);
-    const float swingS2 = std::sin(pi * std::sqrt(swingT));
+    const float pi       = glm::pi<float>();
+    const float sqrtT    = std::sqrt(swingT);
+    const float swingS   = std::sin(pi * swingT);
+    const float swingS2  = std::sin(pi * sqrtT);
+    const float swingSq  = std::sin(pi * swingT * swingT);
     const glm::vec3 swingPos(
-        -0.26f * swingS,
-         0.08f * std::sin(pi * swingT * 2.0f) * (1.0f - swingT) - 0.12f * swingS,
-        -0.22f * swingS);
-    const float swingRotX = -56.0f * swingS2;
-    const float swingRotY =  32.0f * swingS;
-    const float swingRotZ =  18.0f * swingS;
+        -0.40f * swingS2,
+         0.20f * std::sin(pi * sqrtT * 2.0f),
+        -0.20f * swingS);
 
     // 3. Walk bobbing (synced to horizontal movement on ground) + subtle idle breathing
     const glm::vec3 vel        = m_player.velocity();
@@ -596,35 +595,29 @@ void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldIt
     const float bobY  = -std::abs(std::sin(m_heldBobPhase)) * 0.034f * m_heldBobAmp +
                          std::sin(elapsedSeconds * 2.0f) * 0.004f;
 
-    // 4. Compose camera-space viewmodel matrix matching Minecraft 1.20.1 firstperson_righthand
-    //    (ItemInHandRenderer base offset (+0.56, -0.52, -0.72) + block.json / handheld.json / generated.json, FOV=70)
+    // 4. Compose exact Minecraft 1.20.1 firstperson_righthand transform:
+    //    Base arm offset (ItemInHandRenderer.applyItemArmTransform): (+0.56, -0.52, -0.72), FOV = 70 deg
+    //    + applyItemArmAttackTransform swing rotation
+    //    + ItemTransform (block.json: rot=[0,45,0], trans=[0,0,0], scale=0.40;
+    //                     handheld.json / generated.json: rot=[0,-90,25], trans=[1.13,3.2,1.13]/16, scale=0.68)
     glm::mat4 model(1.0f);
+    model = glm::translate(model, glm::vec3(0.56f + bobX, -0.52f + bobY + equipDipY, -0.72f) + swingPos);
+    if (swingT > 0.0f) {
+        model = glm::rotate(model, glm::radians(45.0f - 20.0f * swingSq), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-20.0f * swingS2),        glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::rotate(model, glm::radians(-80.0f * swingS2),        glm::vec3(1.0f, 0.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-45.0f),                  glm::vec3(0.0f, 1.0f, 0.0f));
+    }
+
     if (m_heldItemPose == HeldItemPoseKind::CubeBlock) {
-        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.48f + bobY + equipDipY, -0.76f) + swingPos);
-        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(45.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(45.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         model = glm::scale(model, glm::vec3(0.40f));
-    } else if (m_heldItemPose == HeldItemPoseKind::Tool2D) {
-        // Minecraft handheld.json: handle anchored at bottom-right, head/blade pointing forward-left toward crosshair
-        model = glm::translate(model, glm::vec3(0.66f + bobX, -0.42f + bobY + equipDipY, -0.76f) + swingPos);
-        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(86.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(-25.0f),    glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::scale(model, glm::vec3(0.68f));
     } else {
-        // Minecraft generated.json (Torch, Flowers, Apple, Diamond, Bucket, Compass):
-        // angled forward-left with clear view of sprite face + 1px extruded edge
-        model = glm::translate(model, glm::vec3(0.62f + bobX, -0.42f + bobY + equipDipY, -0.78f) + swingPos);
-        model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(72.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(-18.0f),    glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::scale(model, glm::vec3(0.60f));
+        // Exact Minecraft 1.20.1 item/handheld.json & item/generated.json firstperson_righthand
+        model = glm::translate(model, glm::vec3(1.13f / 16.0f, 3.2f / 16.0f, 1.13f / 16.0f));
+        model = glm::rotate(model, glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians( 25.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::scale(model, glm::vec3(0.68f));
     }
 
     outParams.visible     = true;

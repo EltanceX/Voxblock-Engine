@@ -49,9 +49,10 @@ static_assert(sizeof(DebugLinePushConstants) == 64);
 
 struct HeldItemPushConstants {
     glm::mat4 mvp;
-    glm::vec4 lightDirView;
+    glm::vec4 light0Model;
+    glm::vec4 light1Model;
 };
-static_assert(sizeof(HeldItemPushConstants) == 80);
+static_assert(sizeof(HeldItemPushConstants) == 96);
 
 inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
     return (value + alignment - 1u) & ~(alignment - 1u);
@@ -1115,7 +1116,7 @@ bool Renderer::createHeldItemPipelines(const std::string& shaderDir) {
             .setVertexInput({ binding }, attrs)
             .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
             .setPolygonMode(VK_POLYGON_MODE_FILL)
-            .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
             .setColorAttachmentFormat(m_swapchain.colorFormat())
             .setDepthFormat(m_swapchain.depthFormat())
             .enableDepthTest(true, VK_COMPARE_OP_LESS)
@@ -1624,12 +1625,15 @@ bool Renderer::renderFrame(float elapsedSeconds,
 
         HeldItemPushConstants itemPc{};
         itemPc.mvp = viewmodelProj * heldItem.modelMatrix;
-        // Transform view-space key light (upper-left-front toward right hand) into model space
-        // so both cube faces and 1px extruded front/back/edge faces light accurately at any angle.
-        const glm::vec3 lightView  = glm::normalize(glm::vec3(-0.35f, 0.85f, 0.58f));
-        const glm::mat3 rotScale   = glm::mat3(heldItem.modelMatrix);
-        const glm::vec3 lightModel = glm::normalize(glm::transpose(rotScale) * lightView);
-        itemPc.lightDirView = glm::vec4(lightModel, std::max(0.46f, renderSettings.ambientStrength));
+        // Transform Minecraft-style dual view-space lights into model space so both cube faces
+        // and 1/16-block extruded item rims receive crisp directional shading at any swing angle.
+        const glm::vec3 light0View  = glm::normalize(glm::vec3(-0.32f, 0.88f,  0.45f));
+        const glm::vec3 light1View  = glm::normalize(glm::vec3( 0.25f, 0.75f, -0.60f));
+        const glm::mat3 rotScaleT   = glm::transpose(glm::mat3(heldItem.modelMatrix));
+        const glm::vec3 light0Model = glm::normalize(rotScaleT * light0View);
+        const glm::vec3 light1Model = glm::normalize(rotScaleT * light1View);
+        itemPc.light0Model = glm::vec4(light0Model, 0.46f);
+        itemPc.light1Model = glm::vec4(light1Model, 0.0f);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           m_heldItemIsTransparent ? m_heldItemTransparentPipeline : m_heldItemOpaquePipeline);

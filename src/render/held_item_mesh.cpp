@@ -149,14 +149,18 @@ void buildExtrudedSpriteMesh(const uint8_t*   srcRgba,
         return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
     };
 
-    const float    cell  = 1.0f / static_cast<float>(N);
-    const float    halfT = 0.5f * cell; // Exact 1-pixel thickness in [-halfT, +halfT]
-    const uint32_t flags = emissive ? FLAG_EMISSIVE : 0u;
+    // Match Minecraft's ItemModelGenerator: X/Y pixel grid preserves full sprite resolution (16/32/64),
+    // while Z extrusion thickness stays at canonical 1/16 block (from.z=7.5 to to.z=8.5) so 32x/64x
+    // resource packs retain Minecraft's chunky 3D held-item silhouette instead of becoming paper-thin.
+    constexpr float MC_EXTRUDE_THICKNESS = 1.0f / 16.0f;
+    const float     cell  = 1.0f / static_cast<float>(N);
+    const float     halfT = 0.5f * MC_EXTRUDE_THICKNESS;
+    const uint32_t  flags = emissive ? FLAG_EMISSIVE : 0u;
 
     outMesh.poseKind      = poseKind;
     outMesh.isTransparent = false;
     outMesh.extrudedGridN = N;
-    outMesh.extrudedThick = cell;
+    outMesh.extrudedThick = MC_EXTRUDE_THICKNESS;
     outMesh.vertices.reserve(static_cast<size_t>(N) * N * 12u);
 
     // 1. Front (+Z) & Back (-Z) faces with horizontal run-length merging for identical opaque pixels
