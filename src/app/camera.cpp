@@ -166,7 +166,8 @@ void Camera::update(GLFWwindow* window, float dt, bool uiCapturesMouse, bool uiC
     if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
         delta.y += 1.0f;
     }
-    if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS) {
+    // Reserve Shift in Edit mode for inverted sculpting (Shift+LMB); use Q or C to descend
+    if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_C) == GLFW_PRESS) {
         delta.y -= 1.0f;
     }
 

@@ -256,7 +256,7 @@ EditorUiActions EditorUi::buildWidgets(LandscapeEditor& editor, const EditorUiCo
 
         ImGui::Separator();
         ImGui::TextDisabled("LMB: Apply | Shift+LMB: Invert | RMB: Look");
-        ImGui::TextDisabled("WASD/Space/Shift: Fly | [/] or Alt+Wheel: Size");
+        ImGui::TextDisabled("WASD/Space/Q,C: Fly | [/] or Alt+Wheel: Size");
     }
     ImGui::End();
 

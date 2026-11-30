@@ -301,7 +301,7 @@ void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
         } else if (ctx.mode == EngineMode::Edit) {
             const char* toolStr = (ctx.editToolName && ctx.editToolName[0] != '\0') ? ctx.editToolName : "Brush";
             std::snprintf(caption, sizeof(caption),
-                          "[Edit: %s | %s]  LMB: Apply | Shift+LMB: Invert | RMB+WASD: Fly | [ / ]: Size | Ctrl+Z: Undo | F2: Play",
+                          "[Edit: %s | %s]  LMB: Apply | Shift+LMB: Invert | WASD/Space/Q,C: Fly | [ / ]: Size | Ctrl+Z: Undo | F2: Play",
                           toolStr, activeDef.name.c_str());
         } else if (ctx.cursorLocked) {
             const char* flyHint = ctx.playerFlying ? "2xSpace: Land | Space/Shift: Up/Down" : "2xSpace: Fly";

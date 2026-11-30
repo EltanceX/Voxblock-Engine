@@ -800,7 +800,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
                 actions.resetCameraSpawn = true;
             }
             ImGui::TextDisabled("Play: WASD + Space(Jump/2xFly) + Shift(Sneak/Down) + Ctrl(Sprint)");
-            ImGui::TextDisabled("Edit: WASD + Space/Shift(Up/Down) + Ctrl(Boost) + RMB Look");
+            ImGui::TextDisabled("Edit: WASD + Space/Q,C(Up/Down) + Ctrl(Boost) + RMB Look");
         }
 
         if (ImGui::CollapsingHeader("Terrain Params")) {
