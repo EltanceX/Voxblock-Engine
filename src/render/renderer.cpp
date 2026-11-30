@@ -1623,9 +1623,13 @@ bool Renderer::renderFrame(float elapsedSeconds,
         viewmodelProj[1][1] *= -1.0f;
 
         HeldItemPushConstants itemPc{};
-        itemPc.mvp          = viewmodelProj * heldItem.modelMatrix;
-        itemPc.lightDirView = glm::vec4(glm::normalize(glm::vec3(0.45f, 0.85f, 0.65f)),
-                                        std::max(0.42f, renderSettings.ambientStrength));
+        itemPc.mvp = viewmodelProj * heldItem.modelMatrix;
+        // Transform view-space key light (upper-left-front toward right hand) into model space
+        // so both cube faces and 1px extruded front/back/edge faces light accurately at any angle.
+        const glm::vec3 lightView  = glm::normalize(glm::vec3(-0.35f, 0.85f, 0.58f));
+        const glm::mat3 rotScale   = glm::mat3(heldItem.modelMatrix);
+        const glm::vec3 lightModel = glm::normalize(glm::transpose(rotScale) * lightView);
+        itemPc.lightDirView = glm::vec4(lightModel, std::max(0.46f, renderSettings.ambientStrength));
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           m_heldItemIsTransparent ? m_heldItemTransparentPipeline : m_heldItemOpaquePipeline);

@@ -275,7 +275,15 @@ HeldItemMesh buildHeldItemMesh(ItemId                 itemId,
         if (px && !px->empty()) {
             const uint32_t sz = items.iconSize2D(itemId);
             if (px->size() >= static_cast<size_t>(sz) * sz * 4u) {
-                const HeldItemPoseKind pose = (idef.kind == ItemKind::Tool)
+                // Match Minecraft's item/handheld vs item/generated first-person classification
+                const bool isHandheld =
+                    idef.namespacedId == "engine:diamond_pickaxe" ||
+                    idef.namespacedId == "engine:diamond_shovel"  ||
+                    idef.namespacedId == "engine:diamond_axe"     ||
+                    idef.namespacedId == "engine:diamond_sword"   ||
+                    idef.namespacedId == "engine:brush"           ||
+                    idef.namespacedId == "engine:stick";
+                const HeldItemPoseKind pose = isHandheld
                     ? HeldItemPoseKind::Tool2D
                     : HeldItemPoseKind::FlatItem2D;
                 buildExtrudedSpriteMesh(px->data(), sz, pose, false, mesh);

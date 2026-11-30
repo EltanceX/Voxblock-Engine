@@ -575,12 +575,12 @@ void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldIt
     const float swingS  = std::sin(pi * swingT);
     const float swingS2 = std::sin(pi * std::sqrt(swingT));
     const glm::vec3 swingPos(
-        -0.22f * swingS,
-         0.09f * std::sin(pi * swingT * 2.0f) * (1.0f - swingT),
-        -0.18f * swingS);
-    const float swingRotX = -52.0f * swingS2;
-    const float swingRotY =  28.0f * swingS;
-    const float swingRotZ = -18.0f * swingS;
+        -0.26f * swingS,
+         0.08f * std::sin(pi * swingT * 2.0f) * (1.0f - swingT) - 0.12f * swingS,
+        -0.22f * swingS);
+    const float swingRotX = -56.0f * swingS2;
+    const float swingRotY =  32.0f * swingS;
+    const float swingRotZ =  18.0f * swingS;
 
     // 3. Walk bobbing (synced to horizontal movement on ground) + subtle idle breathing
     const glm::vec3 vel        = m_player.velocity();
@@ -594,43 +594,42 @@ void Application::updateHeldItemViewmodel(float dt, float elapsedSeconds, HeldIt
 
     const float bobX  =  std::cos(m_heldBobPhase) * 0.030f * m_heldBobAmp;
     const float bobY  = -std::abs(std::sin(m_heldBobPhase)) * 0.034f * m_heldBobAmp +
-                         std::sin(elapsedSeconds * 2.0f) * 0.005f;
+                         std::sin(elapsedSeconds * 2.0f) * 0.004f;
 
-    // 4. Compose camera-space viewmodel matrix per item pose class
+    // 4. Compose camera-space viewmodel matrix matching Minecraft 1.20.1 firstperson_righthand
+    //    (ItemInHandRenderer base offset (+0.56, -0.52, -0.72) + block.json / handheld.json / generated.json, FOV=70)
     glm::mat4 model(1.0f);
     if (m_heldItemPose == HeldItemPoseKind::CubeBlock) {
-        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.52f + bobY + equipDipY, -1.04f) + swingPos);
+        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.48f + bobY + equipDipY, -0.76f) + swingPos);
         model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(42.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(10.0f),     glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(-5.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::scale(model, glm::vec3(0.42f));
+        model = glm::rotate(model, glm::radians(45.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::scale(model, glm::vec3(0.40f));
     } else if (m_heldItemPose == HeldItemPoseKind::Tool2D) {
-        model = glm::translate(model, glm::vec3(0.56f + bobX, -0.43f + bobY + equipDipY, -0.90f) + swingPos);
+        // Minecraft handheld.json: handle anchored at bottom-right, head/blade pointing forward-left toward crosshair
+        model = glm::translate(model, glm::vec3(0.66f + bobX, -0.42f + bobY + equipDipY, -0.76f) + swingPos);
         model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(-62.0f),    glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(-12.0f),    glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(16.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::rotate(model, glm::radians(86.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-25.0f),    glm::vec3(0.0f, 0.0f, 1.0f));
         model = glm::scale(model, glm::vec3(0.68f));
     } else {
-        // FlatItem2D (Materials & CrossQuad flora/torch) angled obliquely so 1px depth reads clearly
-        model = glm::translate(model, glm::vec3(0.52f + bobX, -0.45f + bobY + equipDipY, -0.94f) + swingPos);
+        // Minecraft generated.json (Torch, Flowers, Apple, Diamond, Bucket, Compass):
+        // angled forward-left with clear view of sprite face + 1px extruded edge
+        model = glm::translate(model, glm::vec3(0.62f + bobX, -0.42f + bobY + equipDipY, -0.78f) + swingPos);
         model = glm::rotate(model, glm::radians(swingRotY), glm::vec3(0.0f, 1.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotX), glm::vec3(1.0f, 0.0f, 0.0f));
         model = glm::rotate(model, glm::radians(swingRotZ), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::rotate(model, glm::radians(-34.0f),    glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(-8.0f),     glm::vec3(1.0f, 0.0f, 0.0f));
-        model = glm::rotate(model, glm::radians(10.0f),     glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::scale(model, glm::vec3(0.58f));
+        model = glm::rotate(model, glm::radians(72.0f),     glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, glm::radians(-18.0f),    glm::vec3(0.0f, 0.0f, 1.0f));
+        model = glm::scale(model, glm::vec3(0.60f));
     }
 
     outParams.visible     = true;
     outParams.modelMatrix = model;
-    outParams.fovYDeg     = 56.0f;
+    outParams.fovYDeg     = 70.0f;
 }
 
 void Application::refreshResourcePacksList() {
