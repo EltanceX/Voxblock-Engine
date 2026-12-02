@@ -4,6 +4,8 @@
 #include "core/debug_lines.h"
 #include "core/types.h"
 #include "voxel/edit_history.h"
+#include "voxel/editor/block_mask.h"
+#include "voxel/editor/block_palette.h"
 #include "voxel/raycast.h"
 #include "voxel/world.h"
 
@@ -79,7 +81,9 @@ public:
                 BlockId              activeHotbarBlock,
                 const BlockRegistry& registry,
                 World&               world,
-                EditHistory&         history);
+                EditHistory&         history,
+                const BlockMask*     mask    = nullptr,
+                const BlockPalette*  palette = nullptr);
 
     // Ends any in-progress stroke and commits pending edits to EditHistory.
     void finishStroke(EditHistory& history);
@@ -94,6 +98,7 @@ public:
     bool              hasHoverHit() const noexcept { return m_lastHit.hit; }
     const RaycastHit& lastHit() const noexcept { return m_lastHit; }
     glm::vec3         surfaceNormal() const noexcept { return m_hoverNormal; }
+    float             hoverSlopeDeg() const noexcept { return BlockMask::slopeDegFromNormal(m_hoverNormal); }
     glm::vec3         flattenPlaneNormal() const noexcept { return m_flattenPlaneNormal; }
     uint32_t          lastStrokeVoxelCount() const noexcept { return m_lastStrokeVoxelCount; }
     uint32_t          activeStrokeVoxelCount() const noexcept { return m_activeStrokeVoxelCount; }
@@ -131,6 +136,12 @@ private:
                                  int                          targetIntY,
                                  int                          minWorldY,
                                  int                          maxWorldY,
+                                 float                        columnSlopeDeg,
+                                 BlockId                      activeBlock,
+                                 const BlockRegistry&         registry,
+                                 const World&                 world,
+                                 const BlockMask*             mask,
+                                 const BlockPalette*          palette,
                                  std::vector<VoxelBlockEdit>& outEdits);
 
     // 2.5D Heightmap tools (Unreal Landscape style)
@@ -140,26 +151,32 @@ private:
                        BlockId              activeBlock,
                        const BlockRegistry& registry,
                        World&               world,
-                       EditHistory&         history);
+                       EditHistory&         history,
+                       const BlockMask*     mask,
+                       const BlockPalette*  palette);
 
     void applySmooth2D(float                dt,
                        const glm::ivec3&    center,
                        const BlockRegistry& registry,
                        World&               world,
-                       EditHistory&         history);
+                       EditHistory&         history,
+                       const BlockMask*     mask);
 
     void applyFlatten2D(float                dt,
                         const glm::ivec3&    center,
                         bool                 shaveOnly,
                         const BlockRegistry& registry,
                         World&               world,
-                        EditHistory&         history);
+                        EditHistory&         history,
+                        const BlockMask*     mask);
 
     void applyPaint2D(const glm::ivec3&    center,
                       BlockId              paintBlock,
                       const BlockRegistry& registry,
                       World&               world,
-                      EditHistory&         history);
+                      EditHistory&         history,
+                      const BlockMask*     mask,
+                      const BlockPalette*  palette);
 
     // 3D Surface-Normal tools (Blender Sculpt style — arbitrary orientation!)
     void applySculpt3D(float                dt,
@@ -169,13 +186,16 @@ private:
                        BlockId              activeBlock,
                        const BlockRegistry& registry,
                        World&               world,
-                       EditHistory&         history);
+                       EditHistory&         history,
+                       const BlockMask*     mask,
+                       const BlockPalette*  palette);
 
     void applySmooth3D(float                dt,
                        const glm::ivec3&    center,
                        const BlockRegistry& registry,
                        World&               world,
-                       EditHistory&         history);
+                       EditHistory&         history,
+                       const BlockMask*     mask);
 
     void applyFlatten3D(float                dt,
                         const glm::ivec3&    center,
@@ -183,13 +203,17 @@ private:
                         BlockId              activeBlock,
                         const BlockRegistry& registry,
                         World&               world,
-                        EditHistory&         history);
+                        EditHistory&         history,
+                        const BlockMask*     mask,
+                        const BlockPalette*  palette);
 
     void applyPaint3D(const glm::ivec3&    center,
                       BlockId              paintBlock,
                       const BlockRegistry& registry,
                       World&               world,
-                      EditHistory&         history);
+                      EditHistory&         history,
+                      const BlockMask*     mask,
+                      const BlockPalette*  palette);
 
     void applySphere(float                dt,
                      const glm::ivec3&    center,
@@ -197,7 +221,9 @@ private:
                      BlockId              fillBlock,
                      const BlockRegistry& registry,
                      World&               world,
-                     EditHistory&         history);
+                     EditHistory&         history,
+                     const BlockMask*     mask,
+                     const BlockPalette*  palette);
 
     void commitBatch(World& world, EditHistory& history);
 

@@ -1,8 +1,9 @@
 #pragma once
 
 #include "assets/item_registry.h"
-#include "voxel/landscape_editor.h"
+#include "voxel/editor/editor_session.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -15,6 +16,7 @@ struct EditorUiContext {
     ItemId               activeHotbarItem   = Item::None;
     uint32_t             undoCount          = 0;
     uint32_t             redoCount          = 0;
+    size_t               historyMemoryBytes = 0;
     std::string          nextUndoLabel;
     std::string          nextRedoLabel;
 };
@@ -25,12 +27,14 @@ struct EditorUiActions {
     bool openCreativeInventory = false;
 };
 
-// Right-side Unreal Landscape-style tool panel (visible only in EngineMode::Edit).
+// Axiom-style Edit Mode UI (visible only in EngineMode::Edit):
+// - Left compact vertical tool strip
+// - Right inspector panel with Tool Settings, Global Block Palette, Global Mask, History, and Telemetry
 class EditorUi {
 public:
     EditorUi() = default;
 
-    EditorUiActions buildWidgets(LandscapeEditor& editor, const EditorUiContext& ctx);
+    EditorUiActions buildWidgets(EditorSession& session, const EditorUiContext& ctx);
 };
 
 } // namespace voxel

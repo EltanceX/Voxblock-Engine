@@ -26,6 +26,8 @@ struct HudUiContext {
     const char*          editToolName       = nullptr;
     const char*          editSpaceModeName  = nullptr;
     float                editBrushRadius    = 0.0f;
+    bool                 editMaskActive     = false;
+    bool                 editPaletteActive  = false;
 };
 
 struct HudUiActions {

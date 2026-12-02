@@ -60,8 +60,9 @@ void Application::setEngineMode(EngineMode nextMode) {
     if (nextMode == m_mode) {
         return;
     }
-    m_landscapeEditor.finishStroke(m_editHistory);
-    m_landscapeEditor.reset();
+    m_editorSession.finishActiveAction(m_editHistory);
+    m_editorSession.reset();
+    m_editLmbWasDown = false;
 
     m_mode = nextMode;
     m_spacePressedThisFrame = false;
@@ -417,7 +418,7 @@ bool Application::openOrCreateWorld(const std::filesystem::path& worldDir,
 
     m_activeWorldMeta = meta;
     m_terrainParams   = meta.terrainParams;
-    m_landscapeEditor.reset();
+    m_editorSession.reset();
     m_editHistory.clear();
     m_world.setAllowProceduralFallback(meta.allowProceduralFallback);
     m_world.resetTerrain(m_terrainParams);
@@ -465,7 +466,7 @@ void Application::regenerateCurrentWorld() {
         return;
     }
 
-    m_landscapeEditor.reset();
+    m_editorSession.reset();
     m_editHistory.clear();
     m_world.resetTerrain(m_terrainParams);
     m_renderSettings.enableFog = true;
@@ -636,7 +637,7 @@ void Application::refreshResourcePacksList() {
 
 bool Application::switchResourcePack(const std::filesystem::path& packPath, bool initialStartup) {
     if (!initialStartup) {
-        m_landscapeEditor.finishStroke(m_editHistory);
+        m_editorSession.finishActiveAction(m_editHistory);
         // Stop background chunk meshers before mutating m_blockRegistry
         m_world.waitForWorkersIdle();
         // Wait for all GPU frames in flight and unregister old ImGui IconAtlas descriptor BEFORE destroying old GPU images
@@ -742,18 +743,18 @@ bool Application::init(const EngineConfig& config) {
                 m_pendingReloadPack = true;
             } else if (key == GLFW_KEY_E) {
                 if (!m_debugUi.wantsTextInput()) {
-                    m_landscapeEditor.finishStroke(m_editHistory);
+                    m_editorSession.finishActiveAction(m_editHistory);
                     if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
                         m_camera.setCursorLocked(m_window.handle(), *targetLock);
                     }
                 }
             } else if (key == GLFW_KEY_LEFT_BRACKET) {
                 if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
-                    m_landscapeEditor.adjustRadius(-1.0f);
+                    m_editorSession.adjustActiveToolSize(-1.0f);
                 }
             } else if (key == GLFW_KEY_RIGHT_BRACKET) {
                 if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
-                    m_landscapeEditor.adjustRadius(1.0f);
+                    m_editorSession.adjustActiveToolSize(1.0f);
                 }
             } else if (key == GLFW_KEY_TAB) {
                 if (!m_hudUi.isInventoryOpen()) {
@@ -818,7 +819,7 @@ bool Application::init(const EngineConfig& config) {
             const bool altHeld = (glfwGetKey(win, GLFW_KEY_LEFT_ALT) == GLFW_PRESS) ||
                                  (glfwGetKey(win, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS);
             if (altHeld) {
-                m_landscapeEditor.adjustRadius(yoffset > 0.0 ? 1.0f : -1.0f);
+                m_editorSession.adjustActiveToolSize(yoffset > 0.0 ? 1.0f : -1.0f);
                 return;
             }
         }
@@ -1110,12 +1111,12 @@ int Application::run() {
 
             RaycastHit editHit{};
             const bool suppressHover = m_hudUi.isInventoryOpen() ||
-                                       (!m_landscapeEditor.isStrokeActive() && uiCapturesMouse);
+                                       (!m_editorSession.sculptEditor().isStrokeActive() && uiCapturesMouse);
             if (!suppressHover) {
                 editHit = raycastVoxelDDA(
                     rayOrigin,
                     rayDir,
-                    m_landscapeEditor.settings().reachDistance,
+                    m_editorSession.activeReachDistance(),
                     [this](const glm::ivec3& p) { return m_world.getBlock(p); },
                     m_blockRegistry,
                     false);
@@ -1124,25 +1125,36 @@ int Application::run() {
 
             const bool lmbDown = win && !m_hudUi.isInventoryOpen() &&
                                  (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+            const bool rmbDown = win && !m_hudUi.isInventoryOpen() &&
+                                 (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
             const bool shiftDown = win &&
                                    ((glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) ||
                                     (glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS));
+            const bool ctrlDown = win &&
+                                  ((glfwGetKey(win, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) ||
+                                   (glfwGetKey(win, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS));
             const bool altDown = win &&
                                  ((glfwGetKey(win, GLFW_KEY_LEFT_ALT) == GLFW_PRESS) ||
                                   (glfwGetKey(win, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS));
-            const bool allowStartStroke = !m_hudUi.isInventoryOpen() && !uiCapturesMouse && !m_camera.isRmbDragging();
+            const bool allowStartAction = !m_hudUi.isInventoryOpen() && !uiCapturesMouse && !m_camera.isRmbDragging();
 
-            m_landscapeEditor.update(
-                dt,
-                editHit,
-                lmbDown,
-                shiftDown,
-                altDown,
-                allowStartStroke,
-                m_interaction.activeBlock(m_itemRegistry),
-                m_blockRegistry,
-                m_world,
-                m_editHistory);
+            EditorFrameInput editInput{};
+            editInput.dt                = dt;
+            editInput.hoverHit          = editHit;
+            editInput.rayOrigin         = rayOrigin;
+            editInput.rayDir            = rayDir;
+            editInput.lmbDown           = lmbDown;
+            editInput.lmbPressed        = lmbDown && !m_editLmbWasDown;
+            editInput.lmbReleased       = !lmbDown && m_editLmbWasDown;
+            editInput.rmbDown           = rmbDown;
+            editInput.shiftDown         = shiftDown;
+            editInput.ctrlDown          = ctrlDown;
+            editInput.altDown           = altDown;
+            editInput.allowStartAction  = allowStartAction;
+            editInput.activeHotbarBlock = m_interaction.activeBlock(m_itemRegistry);
+            m_editLmbWasDown            = lmbDown;
+
+            m_editorSession.update(editInput, m_world, m_blockRegistry, m_editHistory);
         }
 
         if (m_pendingUndo) {
@@ -1309,9 +1321,11 @@ int Application::run() {
         hudCtx.playerOnGround     = m_player.isOnGround();
         hudCtx.playerInWater      = m_player.isInWater();
         hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
-        hudCtx.editToolName       = LandscapeEditor::toolName(m_landscapeEditor.settings().tool);
-        hudCtx.editSpaceModeName  = LandscapeEditor::spaceModeName(m_landscapeEditor.settings().spaceMode);
-        hudCtx.editBrushRadius    = m_landscapeEditor.settings().radius;
+        hudCtx.editToolName       = m_editorSession.activeToolName();
+        hudCtx.editSpaceModeName  = LandscapeEditor::spaceModeName(m_editorSession.sculptEditor().settings().spaceMode);
+        hudCtx.editBrushRadius    = m_editorSession.sculptEditor().settings().radius;
+        hudCtx.editMaskActive     = m_editorSession.mask().isActive();
+        hudCtx.editPaletteActive  = m_editorSession.palette().isMultiBlockActive();
 
         const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
         if (hudActions.requestCursorLockChange) {
@@ -1329,10 +1343,11 @@ int Application::run() {
             editorCtx.activeHotbarItem   = m_interaction.activeItem();
             editorCtx.undoCount          = static_cast<uint32_t>(m_editHistory.undoCount());
             editorCtx.redoCount          = static_cast<uint32_t>(m_editHistory.redoCount());
+            editorCtx.historyMemoryBytes = m_editHistory.estimatedMemoryBytes();
             editorCtx.nextUndoLabel      = m_editHistory.nextUndoLabel();
             editorCtx.nextRedoLabel      = m_editHistory.nextRedoLabel();
 
-            const EditorUiActions editorActions = m_editorUi.buildWidgets(m_landscapeEditor, editorCtx);
+            const EditorUiActions editorActions = m_editorUi.buildWidgets(m_editorSession, editorCtx);
             if (editorActions.undoEdit) {
                 const uint32_t restored = m_editHistory.undo(m_world);
                 if (restored > 0) {
@@ -1346,7 +1361,7 @@ int Application::run() {
                 }
             }
             if (editorActions.openCreativeInventory && !m_hudUi.isInventoryOpen()) {
-                m_landscapeEditor.finishStroke(m_editHistory);
+                m_editorSession.finishActiveAction(m_editHistory);
                 if (auto targetLock = m_hudUi.toggleInventory(m_camera.isCursorLocked())) {
                     m_camera.setCursorLocked(m_window.handle(), *targetLock);
                 }
@@ -1407,7 +1422,7 @@ int Application::run() {
             if (!m_config.disablePersistence && m_persistence.isOpen() && !m_world.isDemoMode()) {
                 saveCurrentWorld(true);
             }
-            m_landscapeEditor.reset();
+            m_editorSession.reset();
             m_editHistory.clear();
             m_world.loadDemoChunk();
             m_renderSettings.enableFog = false;
@@ -1457,7 +1472,7 @@ int Application::run() {
                 glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps),
                 { 0.04f, 0.04f, 0.04f, 0.92f });
         } else if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
-            m_landscapeEditor.appendPreviewLines(m_world, m_debugLines);
+            m_editorSession.appendPreviewLines(m_world, m_debugLines);
         }
 
         HeldItemRenderParams heldItemParams{};

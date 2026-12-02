@@ -2,6 +2,7 @@
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/constants.hpp>
+#include <glm/trigonometric.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -98,6 +99,67 @@ BlockId findLocalMaterial(const std::vector<BlockId>& blockGrid,
         if (counts[k] > counts[best]) best = k;
     }
     return cands[best];
+}
+
+// Fast 3x3x3 local surface slope estimation directly on the cached solid grid (0=flat, 90=cliff, 180=ceiling)
+float computeGridSlopeDeg(const std::vector<uint8_t>& solidGrid,
+                          int                         dim,
+                          int                         gx,
+                          int                         gy,
+                          int                         gz) noexcept {
+    glm::vec3 accum(0.0f);
+    for (int dy = -1; dy <= 1; ++dy) {
+        const int ny = gy + dy;
+        if (ny < 0 || ny >= dim) continue;
+        for (int dz = -1; dz <= 1; ++dz) {
+            const int nz = gz + dz;
+            if (nz < 0 || nz >= dim) continue;
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                const int nx = gx + dx;
+                if (nx < 0 || nx >= dim) continue;
+                const bool  solid = (solidGrid[static_cast<size_t>((ny * dim + nz) * dim + nx)] != 0u);
+                const float sign  = solid ? -1.0f : 1.0f;
+                const float d2    = static_cast<float>(dx * dx + dy * dy + dz * dz);
+                accum += glm::vec3(static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz)) * (sign / d2);
+            }
+        }
+    }
+    return BlockMask::slopeDegFromNormal(accum);
+}
+
+// 2.5D terrain column slope estimation via central finite difference
+float computeColumnSlopeDeg(int wx, int wz, int surfY, const World& world) {
+    const auto hPx = world.findSurfaceY(wx + 1, wz, surfY, 12, true);
+    const auto hNx = world.findSurfaceY(wx - 1, wz, surfY, 12, true);
+    const auto hPz = world.findSurfaceY(wx, wz + 1, surfY, 12, true);
+    const auto hNz = world.findSurfaceY(wx, wz - 1, surfY, 12, true);
+    const float dhdx = 0.5f * static_cast<float>((hPx ? *hPx : surfY) - (hNx ? *hNx : surfY));
+    const float dhdz = 0.5f * static_cast<float>((hPz ? *hPz : surfY) - (hNz ? *hNz : surfY));
+    return glm::degrees(std::atan(std::hypot(dhdx, dhdz)));
+}
+
+inline bool passesMask(const BlockMask*     mask,
+                       const glm::ivec3&    pos,
+                       BlockId              curId,
+                       float                slopeDeg,
+                       int                  exposedFlag,
+                       const BlockRegistry& registry,
+                       const World&         world) {
+    if (!mask || !mask->enabled) return true;
+    return mask->matches(pos, curId, slopeDeg, exposedFlag, registry, world);
+}
+
+inline BlockId sampleBrushMaterial(const BlockPalette*  palette,
+                                   const glm::ivec3&    pos,
+                                   float                slopeDeg,
+                                   BlockId              activeBlock,
+                                   BlockId              fallbackBlock,
+                                   const BlockRegistry& registry) {
+    if (palette) {
+        return palette->sample(pos, slopeDeg, activeBlock, fallbackBlock, registry);
+    }
+    return (activeBlock != Block::Air && registry.get(activeBlock).isSolid) ? activeBlock : fallbackBlock;
 }
 
 } // namespace
@@ -273,24 +335,48 @@ void LandscapeEditor::appendColumnHeightDelta(int                          wx,
                                               int                          targetIntY,
                                               int                          minWorldY,
                                               int                          maxWorldY,
+                                              float                        columnSlopeDeg,
+                                              BlockId                      activeBlock,
+                                              const BlockRegistry&         registry,
+                                              const World&                 world,
+                                              const BlockMask*             mask,
+                                              const BlockPalette*          palette,
                                               std::vector<VoxelBlockEdit>& outEdits) {
     if (!col.valid) return;
     targetIntY = std::clamp(targetIntY, minWorldY + 1, maxWorldY);
     if (targetIntY == col.currentIntY) return;
 
-    if (targetIntY > col.currentIntY) {
-        outEdits.push_back(VoxelBlockEdit{ { wx, col.currentIntY, wz }, col.subBlock });
-        for (int y = col.currentIntY + 1; y < targetIntY; ++y) {
-            const int depthFromTop = targetIntY - y;
-            const BlockId fill = (depthFromTop >= 4 && col.subBlock == Block::Dirt) ? Block::Stone : col.subBlock;
-            outEdits.push_back(VoxelBlockEdit{ { wx, y, wz }, fill });
+    const bool usePaletteCap = (palette && palette->isMultiBlockActive()) || m_settings.sculptUseHotbarBlock;
+    auto pushIfMasked = [&](int wy, BlockId newId, int exposedFlag) {
+        const glm::ivec3 wp{ wx, wy, wz };
+        if (mask && mask->enabled) {
+            const BlockId cur = world.getBlock(wp);
+            if (!mask->matches(wp, cur, columnSlopeDeg, exposedFlag, registry, world)) {
+                return;
+            }
         }
-        outEdits.push_back(VoxelBlockEdit{ { wx, targetIntY, wz }, col.surfaceBlock });
+        outEdits.push_back(VoxelBlockEdit{ wp, newId });
+    };
+
+    if (targetIntY > col.currentIntY) {
+        pushIfMasked(col.currentIntY, col.subBlock, 1);
+        for (int y = col.currentIntY + 1; y < targetIntY; ++y) {
+            const int     depthFromTop = targetIntY - y;
+            const BlockId fill         = (depthFromTop >= 4 && col.subBlock == Block::Dirt) ? Block::Stone : col.subBlock;
+            pushIfMasked(y, fill, 1);
+        }
+        const BlockId capBlock = usePaletteCap
+            ? sampleBrushMaterial(palette, { wx, targetIntY, wz }, columnSlopeDeg, activeBlock, col.surfaceBlock, registry)
+            : col.surfaceBlock;
+        pushIfMasked(targetIntY, capBlock, 1);
     } else {
         for (int y = targetIntY + 1; y <= col.currentIntY; ++y) {
-            outEdits.push_back(VoxelBlockEdit{ { wx, y, wz }, Block::Air });
+            pushIfMasked(y, Block::Air, 1);
         }
-        outEdits.push_back(VoxelBlockEdit{ { wx, targetIntY, wz }, col.surfaceBlock });
+        const BlockId capBlock = usePaletteCap
+            ? sampleBrushMaterial(palette, { wx, targetIntY, wz }, columnSlopeDeg, activeBlock, col.surfaceBlock, registry)
+            : col.surfaceBlock;
+        pushIfMasked(targetIntY, capBlock, 1);
     }
 
     col.currentIntY = targetIntY;
@@ -318,15 +404,19 @@ void LandscapeEditor::applySculpt2D(float                dt,
                                     BlockId              activeBlock,
                                     const BlockRegistry& registry,
                                     World&               world,
-                                    EditHistory&         history) {
+                                    EditHistory&         history,
+                                    const BlockMask*     mask,
+                                    const BlockPalette*  palette) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
-    const float radius   = std::clamp(m_settings.radius, 1.0f, 28.0f);
-    const int   iRadius  = static_cast<int>(std::ceil(radius));
-    const float dir      = invert ? -1.0f : 1.0f;
-    const float rate     = 18.0f * m_settings.strength * dt;
-    const BlockId capOvr = m_settings.sculptUseHotbarBlock ? activeBlock : Block::Air;
+    const float   radius    = std::clamp(m_settings.radius, 1.0f, 28.0f);
+    const int     iRadius   = static_cast<int>(std::ceil(radius));
+    const float   dir       = invert ? -1.0f : 1.0f;
+    const float   rate      = 18.0f * m_settings.strength * dt;
+    const BlockId capOvr    = m_settings.sculptUseHotbarBlock ? activeBlock : Block::Air;
+    const bool    needSlope = (mask && mask->enabled && mask->enableSlopeRange) ||
+                              (palette && palette->mode == PaletteSampleMode::SlopeGradient);
 
     m_editScratch.clear();
     for (int dz = -iRadius; dz <= iRadius; ++dz) {
@@ -342,11 +432,13 @@ void LandscapeEditor::applySculpt2D(float                dt,
             ColumnHeightState& col = ensureColumnState(wx, wz, center.y, capOvr, registry, world);
             if (!col.valid) continue;
 
+            const float colSlope = needSlope ? computeColumnSlopeDeg(wx, wz, col.currentIntY, world) : 0.0f;
             col.floatHeight = std::clamp(col.floatHeight + dir * rate * w,
                                          static_cast<float>(minWorldY + 1),
                                          static_cast<float>(maxWorldY));
             const int targetIntY = static_cast<int>(std::lround(col.floatHeight));
-            appendColumnHeightDelta(wx, wz, col, targetIntY, minWorldY, maxWorldY, m_editScratch);
+            appendColumnHeightDelta(wx, wz, col, targetIntY, minWorldY, maxWorldY,
+                                    colSlope, activeBlock, registry, world, mask, palette, m_editScratch);
         }
     }
 
@@ -357,14 +449,16 @@ void LandscapeEditor::applySmooth2D(float                dt,
                                     const glm::ivec3&    center,
                                     const BlockRegistry& registry,
                                     World&               world,
-                                    EditHistory&         history) {
+                                    EditHistory&         history,
+                                    const BlockMask*     mask) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
-    const float radius   = std::clamp(m_settings.radius, 1.0f, 28.0f);
-    const int   iRadius  = static_cast<int>(std::ceil(radius));
-    const int   kernelR  = (radius >= 8.0f) ? 2 : 1;
-    const float blendMax = std::clamp(m_settings.strength * 7.0f * dt, 0.0f, 0.85f);
+    const float radius    = std::clamp(m_settings.radius, 1.0f, 28.0f);
+    const int   iRadius   = static_cast<int>(std::ceil(radius));
+    const int   kernelR   = (radius >= 8.0f) ? 2 : 1;
+    const float blendMax  = std::clamp(m_settings.strength * 7.0f * dt, 0.0f, 0.85f);
+    const bool  needSlope = (mask && mask->enabled && mask->enableSlopeRange);
 
     for (int dz = -iRadius - kernelR; dz <= iRadius + kernelR; ++dz) {
         for (int dx = -iRadius - kernelR; dx <= iRadius + kernelR; ++dx) {
@@ -418,9 +512,11 @@ void LandscapeEditor::applySmooth2D(float                dt,
     for (const auto& p : nextHeights) {
         auto it = m_strokeColumns.find(packColumnKey(p.wx, p.wz));
         if (it == m_strokeColumns.end() || !it->second.valid) continue;
+        const float colSlope = needSlope ? computeColumnSlopeDeg(p.wx, p.wz, it->second.currentIntY, world) : 0.0f;
         it->second.floatHeight = p.nextHeight;
         const int targetIntY   = static_cast<int>(std::lround(p.nextHeight));
-        appendColumnHeightDelta(p.wx, p.wz, it->second, targetIntY, minWorldY, maxWorldY, m_editScratch);
+        appendColumnHeightDelta(p.wx, p.wz, it->second, targetIntY, minWorldY, maxWorldY,
+                                colSlope, Block::Air, registry, world, mask, nullptr, m_editScratch);
     }
 
     commitBatch(world, history);
@@ -431,14 +527,16 @@ void LandscapeEditor::applyFlatten2D(float                dt,
                                      bool                 shaveOnly,
                                      const BlockRegistry& registry,
                                      World&               world,
-                                     EditHistory&         history) {
+                                     EditHistory&         history,
+                                     const BlockMask*     mask) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
-    const float radius   = std::clamp(m_settings.radius, 1.0f, 28.0f);
-    const int   iRadius  = static_cast<int>(std::ceil(radius));
-    const float targetYf = static_cast<float>(std::clamp(m_settings.flattenTargetY, minWorldY + 1, maxWorldY));
-    const float maxStep  = 22.0f * m_settings.strength * dt;
+    const float radius    = std::clamp(m_settings.radius, 1.0f, 28.0f);
+    const int   iRadius   = static_cast<int>(std::ceil(radius));
+    const float targetYf  = static_cast<float>(std::clamp(m_settings.flattenTargetY, minWorldY + 1, maxWorldY));
+    const float maxStep   = 22.0f * m_settings.strength * dt;
+    const bool  needSlope = (mask && mask->enabled && mask->enableSlopeRange);
 
     m_editScratch.clear();
     for (int dz = -iRadius; dz <= iRadius; ++dz) {
@@ -459,6 +557,7 @@ void LandscapeEditor::applyFlatten2D(float                dt,
                 continue;
             }
 
+            const float colSlope = needSlope ? computeColumnSlopeDeg(wx, wz, col.currentIntY, world) : 0.0f;
             const float step = maxStep * w;
             if (std::abs(diff) <= step) {
                 col.floatHeight = targetYf;
@@ -467,7 +566,8 @@ void LandscapeEditor::applyFlatten2D(float                dt,
             }
 
             const int targetIntY = static_cast<int>(std::lround(col.floatHeight));
-            appendColumnHeightDelta(wx, wz, col, targetIntY, minWorldY, maxWorldY, m_editScratch);
+            appendColumnHeightDelta(wx, wz, col, targetIntY, minWorldY, maxWorldY,
+                                    colSlope, Block::Air, registry, world, mask, nullptr, m_editScratch);
         }
     }
 
@@ -478,7 +578,9 @@ void LandscapeEditor::applyPaint2D(const glm::ivec3&    center,
                                    BlockId              paintBlock,
                                    const BlockRegistry& registry,
                                    World&               world,
-                                   EditHistory&         history) {
+                                   EditHistory&         history,
+                                   const BlockMask*     mask,
+                                   const BlockPalette*  palette) {
     if (paintBlock == Block::Air || !registry.get(paintBlock).isSolid) {
         paintBlock = Block::Grass;
     }
@@ -486,9 +588,11 @@ void LandscapeEditor::applyPaint2D(const glm::ivec3&    center,
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
-    const float radius  = std::clamp(m_settings.radius, 1.0f, 28.0f);
-    const int   iRadius = static_cast<int>(std::ceil(radius));
-    const int   depth   = std::clamp(m_settings.paintDepth, 1, 5);
+    const float radius    = std::clamp(m_settings.radius, 1.0f, 28.0f);
+    const int   iRadius   = static_cast<int>(std::ceil(radius));
+    const int   depth     = std::clamp(m_settings.paintDepth, 1, 5);
+    const bool  needSlope = (mask && mask->enabled && mask->enableSlopeRange) ||
+                            (palette && palette->mode == PaletteSampleMode::SlopeGradient);
 
     m_editScratch.clear();
     for (int dz = -iRadius; dz <= iRadius; ++dz) {
@@ -508,13 +612,19 @@ void LandscapeEditor::applyPaint2D(const glm::ivec3&    center,
             const auto surf = world.findSurfaceY(wx, wz, center.y, 48, true);
             if (!surf.has_value()) continue;
 
+            const float colSlope = needSlope ? computeColumnSlopeDeg(wx, wz, *surf, world) : 0.0f;
             for (int d = 0; d < depth; ++d) {
                 const int wy = *surf - d;
                 if (wy < minWorldY) break;
                 const glm::ivec3 p{ wx, wy, wz };
                 const BlockId cur = world.getBlock(p);
-                if (cur != Block::Air && cur != paintBlock && registry.get(cur).isSolid) {
-                    m_editScratch.push_back(VoxelBlockEdit{ p, paintBlock });
+                if (cur == Block::Air || !registry.get(cur).isSolid) continue;
+                if (!passesMask(mask, p, cur, colSlope, (d == 0) ? 1 : -1, registry, world)) {
+                    continue;
+                }
+                const BlockId mat = sampleBrushMaterial(palette, p, colSlope, paintBlock, Block::Grass, registry);
+                if (cur != mat) {
+                    m_editScratch.push_back(VoxelBlockEdit{ p, mat });
                 }
             }
         }
@@ -534,7 +644,9 @@ void LandscapeEditor::applySculpt3D(float                dt,
                                     BlockId              activeBlock,
                                     const BlockRegistry& registry,
                                     World&               world,
-                                    EditHistory&         history) {
+                                    EditHistory&         history,
+                                    const BlockMask*     mask,
+                                    const BlockPalette*  palette) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
@@ -567,6 +679,9 @@ void LandscapeEditor::applySculpt3D(float                dt,
                                   registry.get(activeBlock).isSolid)
         ? activeBlock
         : m_strokeSampledBlock;
+    const bool  usePalette = (palette && palette->isMultiBlockActive()) || m_settings.sculptUseHotbarBlock;
+    const bool  needSlope  = (mask && mask->enabled && mask->enableSlopeRange) ||
+                             (palette && palette->mode == PaletteSampleMode::SlopeGradient);
     const float rate = 9.0f * m_settings.strength * dt;
 
     auto gridIdx = [&](int gx, int gy, int gz) -> size_t {
@@ -588,7 +703,8 @@ void LandscapeEditor::applySculpt3D(float                dt,
                 if (w <= 1e-4f) continue;
 
                 const int gx = dx + pad;
-                const bool isSolid = (m_solidGridScratch[gridIdx(gx, gy, gz)] != 0u);
+                const size_t idx = gridIdx(gx, gy, gz);
+                const bool isSolid = (m_solidGridScratch[idx] != 0u);
 
                 // Restrict 3D Sculpt to the active surface frontier (6-connected boundary)
                 // biased toward the brush surface normal hemisphere so thin walls don't erupt on their back face.
@@ -608,14 +724,19 @@ void LandscapeEditor::applySculpt3D(float                dt,
                     if (nProj < -radius * 0.45f) continue;
 
                     const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
+                    const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                        continue;
+                    }
+
                     auto [it, inserted] = m_strokeDensity.emplace(wp, -0.5f);
                     it->second += rate * w;
                     if (it->second >= 0.0f) {
-                        BlockId mat = m_settings.sculptUseHotbarBlock
-                            ? fillFallback
+                        BlockId mat = usePalette
+                            ? sampleBrushMaterial(palette, wp, localSlope, activeBlock, fillFallback, registry)
                             : findLocalMaterial(m_blockGridScratch, m_solidGridScratch, dim, gx, gy, gz, fillFallback);
                         // Keep grass only when top is open air; side/overhang faces use dirt if grass was inherited
-                        if (mat == Block::Grass && m_solidGridScratch[gridIdx(gx, gy + 1, gz)]) {
+                        if (!usePalette && mat == Block::Grass && m_solidGridScratch[gridIdx(gx, gy + 1, gz)]) {
                             mat = Block::Dirt;
                         }
                         m_editScratch.push_back(VoxelBlockEdit{ wp, mat });
@@ -633,6 +754,11 @@ void LandscapeEditor::applySculpt3D(float                dt,
                     if (!hasAirNb) continue;
 
                     const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
+                    const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                        continue;
+                    }
+
                     auto [it, inserted] = m_strokeDensity.emplace(wp, 0.5f);
                     it->second -= rate * w;
                     if (it->second <= 0.0f) {
@@ -651,7 +777,8 @@ void LandscapeEditor::applySmooth3D(float                dt,
                                     const glm::ivec3&    center,
                                     const BlockRegistry& registry,
                                     World&               world,
-                                    EditHistory&         history) {
+                                    EditHistory&         history,
+                                    const BlockMask*     mask) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
@@ -687,6 +814,7 @@ void LandscapeEditor::applySmooth3D(float                dt,
     // Center=4, 6 face neighbors=4, 12 edge neighbors=2, 8 corner neighbors=1 => total weight = 60.
     constexpr float kInvTotalWeight = 1.0f / 60.0f;
     const float     blendScale      = std::clamp(m_settings.strength * 8.0f * dt, 0.0f, 0.85f);
+    const bool      needSlope       = (mask && mask->enabled && mask->enableSlopeRange);
 
     m_editScratch.clear();
     for (int dy = -iRadius; dy <= iRadius; ++dy) {
@@ -720,9 +848,15 @@ void LandscapeEditor::applySmooth3D(float                dt,
 
                 const float avgOcc      = weightedSolid * kInvTotalWeight; // [0, 1]
                 const float targetField = avgOcc * 2.0f - 1.0f;            // [-1, +1]
-                const bool  curSolid    = (m_solidGridScratch[gridIdx(gx, gy, gz)] != 0u);
+                const size_t idx        = gridIdx(gx, gy, gz);
+                const bool  curSolid    = (m_solidGridScratch[idx] != 0u);
 
                 const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
+                const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
+                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                    continue;
+                }
+
                 auto [it, inserted] = m_strokeDensity.emplace(wp, curSolid ? 0.35f : -0.35f);
                 const float alpha   = std::clamp(blendScale * w, 0.0f, 0.85f);
                 it->second += (targetField - it->second) * alpha;
@@ -748,7 +882,9 @@ void LandscapeEditor::applyFlatten3D(float                dt,
                                      BlockId              activeBlock,
                                      const BlockRegistry& registry,
                                      World&               world,
-                                     EditHistory&         history) {
+                                     EditHistory&         history,
+                                     const BlockMask*     mask,
+                                     const BlockPalette*  palette) {
     int minWorldY = 0, maxWorldY = 0;
     getWorldYBounds(world, minWorldY, maxWorldY);
 
@@ -784,6 +920,9 @@ void LandscapeEditor::applyFlatten3D(float                dt,
                                   registry.get(activeBlock).isSolid)
         ? activeBlock
         : m_strokeSampledBlock;
+    const bool  usePalette = (palette && palette->isMultiBlockActive()) || m_settings.sculptUseHotbarBlock;
+    const bool  needSlope  = (mask && mask->enabled && mask->enableSlopeRange) ||
+                             (palette && palette->mode == PaletteSampleMode::SlopeGradient);
     const float rate = 11.0f * m_settings.strength * dt;
 
     m_editScratch.clear();
@@ -800,13 +939,18 @@ void LandscapeEditor::applyFlatten3D(float                dt,
                 const float w = evalFalloff(dist / radius, m_settings.falloff, m_settings.falloffShape);
                 if (w <= 1e-4f) continue;
 
-                const int        gx = dx + pad;
+                const int        gx          = dx + pad;
+                const size_t     idx         = gridIdx(gx, gy, gz);
                 const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
                 const glm::vec3  voxelCenter = glm::vec3(wp) + glm::vec3(0.5f);
                 const float      sd          = glm::dot(voxelCenter - m_flattenPlanePoint, m_flattenPlaneNormal);
-                const bool       curSolid    = (m_solidGridScratch[gridIdx(gx, gy, gz)] != 0u);
+                const bool       curSolid    = (m_solidGridScratch[idx] != 0u);
 
                 if (curSolid && sd > 0.35f) {
+                    const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, -1, registry, world)) {
+                        continue;
+                    }
                     // Above the flatten plane -> shave away smoothly
                     auto [it, inserted] = m_strokeDensity.emplace(wp, 0.45f);
                     it->second -= rate * w;
@@ -825,11 +969,17 @@ void LandscapeEditor::applyFlatten3D(float                dt,
                         m_solidGridScratch[gridIdx(gx, gy, gz - 1)];
                     if (!hasSolidNb) continue;
 
+                    const float localSlope = needSlope ? BlockMask::slopeDegFromNormal(m_flattenPlaneNormal) : 0.0f;
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                        continue;
+                    }
+
                     auto [it, inserted] = m_strokeDensity.emplace(wp, -0.45f);
                     it->second += rate * w;
                     if (it->second >= 0.0f) {
-                        const BlockId mat = findLocalMaterial(
-                            m_blockGridScratch, m_solidGridScratch, dim, gx, gy, gz, fillFallback);
+                        const BlockId mat = usePalette
+                            ? sampleBrushMaterial(palette, wp, localSlope, activeBlock, fillFallback, registry)
+                            : findLocalMaterial(m_blockGridScratch, m_solidGridScratch, dim, gx, gy, gz, fillFallback);
                         m_editScratch.push_back(VoxelBlockEdit{ wp, mat });
                         it->second = 0.45f;
                     }
@@ -845,7 +995,9 @@ void LandscapeEditor::applyPaint3D(const glm::ivec3&    center,
                                    BlockId              paintBlock,
                                    const BlockRegistry& registry,
                                    World&               world,
-                                   EditHistory&         history) {
+                                   EditHistory&         history,
+                                   const BlockMask*     mask,
+                                   const BlockPalette*  palette) {
     if (paintBlock == Block::Air || !registry.get(paintBlock).isSolid) {
         paintBlock = Block::Grass;
     }
@@ -882,6 +1034,8 @@ void LandscapeEditor::applyPaint3D(const glm::ivec3&    center,
     };
 
     const bool fullVolume = m_settings.paintSphere3D;
+    const bool needSlope  = (mask && mask->enabled && mask->enableSlopeRange) ||
+                            (palette && palette->mode == PaletteSampleMode::SlopeGradient);
 
     m_editScratch.clear();
     for (int dy = -iRadius; dy <= iRadius; ++dy) {
@@ -900,28 +1054,34 @@ void LandscapeEditor::applyPaint3D(const glm::ivec3&    center,
                 const int gx = dx + pad;
                 const size_t idx = gridIdx(gx, gy, gz);
                 if (!m_solidGridScratch[idx]) continue;
-                if (m_blockGridScratch[idx] == paintBlock) continue;
+
+                const bool exposed =
+                    !m_solidGridScratch[gridIdx(gx + 1, gy, gz)] ||
+                    !m_solidGridScratch[gridIdx(gx - 1, gy, gz)] ||
+                    !m_solidGridScratch[gridIdx(gx, gy + 1, gz)] ||
+                    !m_solidGridScratch[gridIdx(gx, gy - 1, gz)] ||
+                    !m_solidGridScratch[gridIdx(gx, gy, gz + 1)] ||
+                    !m_solidGridScratch[gridIdx(gx, gy, gz - 1)];
 
                 // Unless full-volume 3D paint is toggled, paint only exposed surface shells (cliffs/ceilings/floors)
-                if (!fullVolume) {
-                    const bool exposed =
-                        !m_solidGridScratch[gridIdx(gx + 1, gy, gz)] ||
-                        !m_solidGridScratch[gridIdx(gx - 1, gy, gz)] ||
-                        !m_solidGridScratch[gridIdx(gx, gy + 1, gz)] ||
-                        !m_solidGridScratch[gridIdx(gx, gy - 1, gz)] ||
-                        !m_solidGridScratch[gridIdx(gx, gy, gz + 1)] ||
-                        !m_solidGridScratch[gridIdx(gx, gy, gz - 1)];
-                    if (!exposed) continue;
-                }
+                if (!fullVolume && !exposed) continue;
 
                 const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
+                const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
+                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, exposed ? 1 : 0, registry, world)) {
+                    continue;
+                }
+
+                const BlockId mat = sampleBrushMaterial(palette, wp, localSlope, paintBlock, Block::Grass, registry);
+                if (m_blockGridScratch[idx] == mat) continue;
+
                 const uint32_t h = static_cast<uint32_t>(wp.x * 73856093 ^ wp.y * 19349663 ^ wp.z * 83492791);
                 const float dither = static_cast<float>(h & 0xFFu) / 255.0f;
                 if (w < 0.99f && dither > w * std::clamp(m_settings.strength * 1.6f, 0.25f, 1.0f)) {
                     continue;
                 }
 
-                m_editScratch.push_back(VoxelBlockEdit{ wp, paintBlock });
+                m_editScratch.push_back(VoxelBlockEdit{ wp, mat });
             }
         }
     }
@@ -935,10 +1095,10 @@ void LandscapeEditor::applySphere(float                dt,
                                   BlockId              fillBlock,
                                   const BlockRegistry& registry,
                                   World&               world,
-                                  EditHistory&         history) {
-    const BlockId targetBlock = carve
-        ? Block::Air
-        : ((fillBlock != Block::Air && registry.get(fillBlock).isSolid) ? fillBlock : Block::Stone);
+                                  EditHistory&         history,
+                                  const BlockMask*     mask,
+                                  const BlockPalette*  palette) {
+    const BlockId fallbackFill = (fillBlock != Block::Air && registry.get(fillBlock).isSolid) ? fillBlock : Block::Stone;
 
     m_stampCooldownSec = std::max(0.0f, m_stampCooldownSec - dt);
     const glm::vec3 curPos      = glm::vec3(center);
@@ -969,11 +1129,25 @@ void LandscapeEditor::applySphere(float                dt,
 
                 const glm::ivec3 p{ center.x + dx, wy, center.z + dz };
                 const BlockId cur = world.getBlock(p);
-                if (cur == targetBlock) continue;
-                if (!carve && cur != Block::Air && registry.get(cur).isSolid) {
+                const float sphereSlope = (dSq > 1e-4f)
+                    ? BlockMask::slopeDegFromNormal(glm::vec3(static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz)))
+                    : 0.0f;
+
+                if (!passesMask(mask, p, cur, sphereSlope, -1, registry, world)) {
                     continue;
                 }
-                m_editScratch.push_back(VoxelBlockEdit{ p, targetBlock });
+
+                if (carve) {
+                    if (cur == Block::Air) continue;
+                    m_editScratch.push_back(VoxelBlockEdit{ p, Block::Air });
+                } else {
+                    if (cur != Block::Air && registry.get(cur).isSolid && (!mask || !mask->enabled)) {
+                        continue;
+                    }
+                    const BlockId targetBlock = sampleBrushMaterial(palette, p, sphereSlope, fillBlock, fallbackFill, registry);
+                    if (cur == targetBlock) continue;
+                    m_editScratch.push_back(VoxelBlockEdit{ p, targetBlock });
+                }
             }
         }
     }
@@ -993,7 +1167,9 @@ void LandscapeEditor::update(float                dt,
                              BlockId              activeHotbarBlock,
                              const BlockRegistry& registry,
                              World&               world,
-                             EditHistory&         history) {
+                             EditHistory&         history,
+                             const BlockMask*     mask,
+                             const BlockPalette*  palette) {
     m_lastHit       = hoverHit;
     m_lastShiftDown = shiftDown;
 
@@ -1066,7 +1242,10 @@ void LandscapeEditor::update(float                dt,
         std::string txLabel = std::string(m_settings.spaceMode == BrushSpaceMode::Surface3D ? "Sculpt3D " : "Landscape ")
                             + toolName(m_settings.tool);
         if (shiftDown && (m_settings.tool == LandscapeTool::Sculpt || m_settings.tool == LandscapeTool::Sphere)) {
-            txLabel += (m_settings.tool == LandscapeTool::Sculpt) ? " (Carve)" : " (Carve)";
+            txLabel += " (Carve)";
+        }
+        if (mask && mask->isActive()) {
+            txLabel += " [Mask]";
         }
         history.beginTransaction(std::move(txLabel));
     }
@@ -1077,34 +1256,34 @@ void LandscapeEditor::update(float                dt,
     switch (m_settings.tool) {
         case LandscapeTool::Sculpt:
             if (is3D) {
-                applySculpt3D(safeDt, hoverHit.blockPos, m_hoverNormal, shiftDown, activeHotbarBlock, registry, world, history);
+                applySculpt3D(safeDt, hoverHit.blockPos, m_hoverNormal, shiftDown, activeHotbarBlock, registry, world, history, mask, palette);
             } else {
-                applySculpt2D(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history);
+                applySculpt2D(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history, mask, palette);
             }
             break;
         case LandscapeTool::Smooth:
             if (is3D) {
-                applySmooth3D(safeDt, hoverHit.blockPos, registry, world, history);
+                applySmooth3D(safeDt, hoverHit.blockPos, registry, world, history, mask);
             } else {
-                applySmooth2D(safeDt, hoverHit.blockPos, registry, world, history);
+                applySmooth2D(safeDt, hoverHit.blockPos, registry, world, history, mask);
             }
             break;
         case LandscapeTool::Flatten:
             if (is3D) {
-                applyFlatten3D(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history);
+                applyFlatten3D(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history, mask, palette);
             } else {
-                applyFlatten2D(safeDt, hoverHit.blockPos, shiftDown, registry, world, history);
+                applyFlatten2D(safeDt, hoverHit.blockPos, shiftDown, registry, world, history, mask);
             }
             break;
         case LandscapeTool::Paint:
             if (is3D || m_settings.paintSphere3D) {
-                applyPaint3D(hoverHit.blockPos, activeHotbarBlock, registry, world, history);
+                applyPaint3D(hoverHit.blockPos, activeHotbarBlock, registry, world, history, mask, palette);
             } else {
-                applyPaint2D(hoverHit.blockPos, activeHotbarBlock, registry, world, history);
+                applyPaint2D(hoverHit.blockPos, activeHotbarBlock, registry, world, history, mask, palette);
             }
             break;
         case LandscapeTool::Sphere:
-            applySphere(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history);
+            applySphere(safeDt, hoverHit.blockPos, shiftDown, activeHotbarBlock, registry, world, history, mask, palette);
             break;
     }
 }

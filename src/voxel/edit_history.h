@@ -22,8 +22,8 @@ struct VoxelEditTransaction {
 // the original pre-stroke oldId and final post-stroke newId are preserved cleanly with minimal memory.
 class EditHistory {
 public:
-    static constexpr size_t MAX_TRANSACTIONS  = 50u;
-    static constexpr size_t MAX_TOTAL_ENTRIES = 500'000u;
+    static constexpr size_t MAX_TRANSACTIONS  = 80u;
+    static constexpr size_t MAX_TOTAL_ENTRIES = 2'000'000u;
 
     EditHistory() = default;
 
@@ -49,6 +49,9 @@ public:
     size_t undoCount() const noexcept { return m_undoStack.size(); }
     size_t redoCount() const noexcept { return m_redoStack.size(); }
     size_t totalStoredEntries() const noexcept { return m_totalEntries; }
+    size_t estimatedMemoryBytes() const noexcept {
+        return m_totalEntries * sizeof(VoxelBlockUndoEntry);
+    }
 
     const std::string& nextUndoLabel() const noexcept;
     const std::string& nextRedoLabel() const noexcept;

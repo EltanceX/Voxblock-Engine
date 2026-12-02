@@ -92,7 +92,7 @@ class Renderer {
 public:
     static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT    = 2;
     static constexpr VkDeviceSize FRAME_STAGING_BYTES     = 16u * 1024u * 1024u; // 16 MB per frame slot
-    static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES = 4096u;               // Up to 2048 3D line segments/frame
+    static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES = 65536u;              // Up to 32768 3D line segments/frame (Axiom selections, gizmos, splines)
     static constexpr uint32_t     MAX_HELD_ITEM_VERTICES  = 32768u;              // Up to 5461 quads (cubes & 1px sprites)
 
     Renderer() = default;

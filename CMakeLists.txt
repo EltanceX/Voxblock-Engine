@@ -79,6 +79,10 @@ add_executable(voxel_engine
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
     src/voxel/edit_history.cpp
+    src/voxel/editor/block_mask.cpp
+    src/voxel/editor/block_palette.cpp
+    src/voxel/editor/sculpt_brush_tool.cpp
+    src/voxel/editor/editor_session.cpp
     src/voxel/landscape_editor.cpp
     src/voxel/player_controller.cpp
     src/voxel/raycast.cpp

@@ -16,7 +16,7 @@
 #include "ui/editor_ui.h"
 #include "ui/hud_ui.h"
 #include "voxel/edit_history.h"
-#include "voxel/landscape_editor.h"
+#include "voxel/editor/editor_session.h"
 #include "voxel/player_controller.h"
 #include "voxel/terrain_gen.h"
 #include "voxel/world.h"
@@ -125,8 +125,9 @@ private:
     ImportExportStats                  m_lastScExportStats{};
     World                        m_world;
     EditHistory                  m_editHistory;
-    LandscapeEditor              m_landscapeEditor;
+    EditorSession                m_editorSession;
     DebugLineBatch               m_debugLines;
+    bool                         m_editLmbWasDown = false;
 
     float             m_autoSaveAccumSec      = 0.0f;
     bool              m_pendingBreakBlock     = false;

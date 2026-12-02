@@ -149,7 +149,7 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
 
     const bool interactive = (!ctx.cursorLocked || m_inventoryOpen);
 
-    char statusBuf[48] = "FREE CAM";
+    char statusBuf[80] = "FREE CAM";
     ImVec4 statusCol(0.98f, 0.78f, 0.36f, 1.0f);
     if (ctx.mode == EngineMode::Play) {
         if (ctx.playerWaitingChunk) {
@@ -169,11 +169,14 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
             statusCol = ImVec4(0.82f, 0.88f, 0.96f, 1.0f);
         }
     } else if (ctx.editToolName && ctx.editToolName[0] != '\0') {
+        const char* maskTag = ctx.editMaskActive ? " [MASK]" : "";
+        const char* mixTag  = ctx.editPaletteActive ? " [MIX]" : "";
         if (ctx.editSpaceModeName && ctx.editSpaceModeName[0] != '\0') {
-            std::snprintf(statusBuf, sizeof(statusBuf), "%s [%s] R=%.1f",
-                          ctx.editToolName, ctx.editSpaceModeName, ctx.editBrushRadius);
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s [%s] R=%.1f%s%s",
+                          ctx.editToolName, ctx.editSpaceModeName, ctx.editBrushRadius, maskTag, mixTag);
         } else {
-            std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f", ctx.editToolName, ctx.editBrushRadius);
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f%s%s",
+                          ctx.editToolName, ctx.editBrushRadius, maskTag, mixTag);
         }
     }
     const char* statusText = statusBuf;
@@ -300,9 +303,11 @@ void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
                           itemKindLabel(activeDef, ctx.blockRegistry));
         } else if (ctx.mode == EngineMode::Edit) {
             const char* toolStr = (ctx.editToolName && ctx.editToolName[0] != '\0') ? ctx.editToolName : "Brush";
+            const char* matStr  = ctx.editPaletteActive ? "Palette Mix" : activeDef.name.c_str();
+            const char* maskStr = ctx.editMaskActive ? " | MASK ON" : "";
             std::snprintf(caption, sizeof(caption),
-                          "[Edit: %s | %s]  LMB: Apply | Shift+LMB: Invert | WASD/Space/Q,C: Fly | [ / ]: Size | Ctrl+Z: Undo | F2: Play",
-                          toolStr, activeDef.name.c_str());
+                          "[Edit: %s | %s%s]  LMB: Apply | Shift+LMB: Invert | WASD/Space/Q,C: Fly | [/]: Size | Ctrl+Z: Undo | F2: Play",
+                          toolStr, matStr, maskStr);
         } else if (ctx.cursorLocked) {
             const char* flyHint = ctx.playerFlying ? "2xSpace: Land | Space/Shift: Up/Down" : "2xSpace: Fly";
             if (activeDef.kind == ItemKind::Block) {
