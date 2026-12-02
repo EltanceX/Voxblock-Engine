@@ -798,15 +798,21 @@ bool Application::init(const EngineConfig& config) {
                     m_spacePressedThisFrame = true;
                 }
             } else if (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) {
-                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() &&
-                    !m_debugUi.wantsTextInput() && !m_editorSession.selection().empty() &&
-                    m_editorSession.activeToolId() != EditorToolId::PasteMove) {
-                    m_pendingDeleteSelection = true;
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
+                    if (m_editorSession.activeToolId() == EditorToolId::Spline &&
+                        m_editorSession.splineTool().hasNodes()) {
+                        m_pendingRemoveSplineNode = true;
+                    } else if (!m_editorSession.selection().empty() &&
+                               m_editorSession.activeToolId() != EditorToolId::PasteMove) {
+                        m_pendingDeleteSelection = true;
+                    }
                 }
             } else if (key == GLFW_KEY_R) {
-                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
-                    m_editorSession.activeToolId() == EditorToolId::PasteMove) {
-                    m_pendingRotatePaste = true;
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
+                    const EditorToolId tid = m_editorSession.activeToolId();
+                    if (tid == EditorToolId::PasteMove || tid == EditorToolId::Shape) {
+                        m_pendingRotatePaste = true;
+                    }
                 }
             } else if (key == GLFW_KEY_F) {
                 if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
@@ -814,9 +820,11 @@ bool Application::init(const EngineConfig& config) {
                     m_pendingFlipPasteX = true;
                 }
             } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
-                    m_editorSession.activeToolId() == EditorToolId::PasteMove) {
-                    m_pendingConfirmPaste = true;
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput()) {
+                    const EditorToolId tid = m_editorSession.activeToolId();
+                    if (tid == EditorToolId::PasteMove || tid == EditorToolId::Shape || tid == EditorToolId::Spline) {
+                        m_pendingConfirmPaste = true;
+                    }
                 }
             } else if (key == GLFW_KEY_ESCAPE) {
                 if (m_hudUi.isInventoryOpen()) {
@@ -825,8 +833,8 @@ bool Application::init(const EngineConfig& config) {
                     }
                 } else if (m_camera.isCursorLocked()) {
                     m_camera.setCursorLocked(m_window.handle(), false);
-                } else if (m_mode == EngineMode::Edit && m_editorSession.activeToolId() == EditorToolId::PasteMove) {
-                    m_editorSession.cancelPastePreview(m_editHistory);
+                } else if (m_mode == EngineMode::Edit && m_editorSession.cancelActivePreview(m_editHistory)) {
+                    // Cancelled Paste / Shape / Spline active preview
                 } else if (m_mode == EngineMode::Edit && !m_editorSession.selection().empty()) {
                     m_editorSession.clearSelection();
                 } else {
@@ -1240,9 +1248,17 @@ int Application::run() {
                 m_pendingBeginPaste = false;
                 m_editorSession.beginPastePreview(suggestedPasteOrigin(), m_editHistory);
             }
+            if (m_pendingRemoveSplineNode) {
+                m_pendingRemoveSplineNode = false;
+                m_editorSession.splineTool().removeSelectedOrLastNode();
+            }
             if (m_pendingRotatePaste) {
                 m_pendingRotatePaste = false;
-                m_editorSession.rotateClipboardY90(1);
+                if (m_editorSession.activeToolId() == EditorToolId::Shape) {
+                    m_editorSession.shapeTool().rotateYaw(15.0f);
+                } else {
+                    m_editorSession.rotateClipboardY90(1);
+                }
             }
             if (m_pendingFlipPasteX) {
                 m_pendingFlipPasteX = false;
@@ -1250,9 +1266,10 @@ int Application::run() {
             }
             if (m_pendingConfirmPaste) {
                 m_pendingConfirmPaste = false;
-                const uint32_t stamped = m_editorSession.confirmPaste(m_world, m_blockRegistry, m_editHistory);
+                const uint32_t stamped = m_editorSession.confirmActiveGhost(
+                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
                 if (stamped > 0) {
-                    log::info("Paste stamped %u voxel(s)", stamped);
+                    log::info("Ghost confirm stamped %u voxel(s)", stamped);
                 }
             }
         }
@@ -1422,10 +1439,15 @@ int Application::run() {
         hudCtx.playerInWater      = m_player.isInWater();
         hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
         hudCtx.editToolName        = m_editorSession.activeToolName();
-        hudCtx.editSpaceModeName   = LandscapeEditor::spaceModeName(m_editorSession.sculptEditor().settings().spaceMode);
+        hudCtx.editSpaceModeName   = (m_editorSession.activeToolId() == EditorToolId::AdvancedBrush)
+                                         ? "FX"
+                                         : LandscapeEditor::spaceModeName(m_editorSession.sculptEditor().settings().spaceMode);
         hudCtx.editToolHint        = m_editorSession.activeToolShortHint();
-        hudCtx.editBrushRadius     = m_editorSession.sculptEditor().settings().radius;
-        hudCtx.editIsBrushTool     = (m_editorSession.activeToolId() == EditorToolId::SculptBrush);
+        hudCtx.editBrushRadius     = (m_editorSession.activeToolId() == EditorToolId::AdvancedBrush)
+                                         ? m_editorSession.advancedBrushTool().settings().radius
+                                         : m_editorSession.sculptEditor().settings().radius;
+        hudCtx.editIsBrushTool     = (m_editorSession.activeToolId() == EditorToolId::SculptBrush ||
+                                      m_editorSession.activeToolId() == EditorToolId::AdvancedBrush);
         hudCtx.editMaskActive      = m_editorSession.mask().isActive();
         hudCtx.editPaletteActive   = m_editorSession.palette().isMultiBlockActive();
         hudCtx.editSelectionVoxels = m_editorSession.selection().voxelCount();
@@ -1559,6 +1581,40 @@ int Application::run() {
                 } else {
                     m_lastBlueprintOk     = false;
                     m_lastBlueprintStatus = "Load failed: " + errMsg;
+                }
+            }
+            if (editorActions.confirmShape) {
+                const uint32_t stamped = m_editorSession.confirmActiveGhost(
+                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
+                if (stamped > 0) log::info("Shape stamped %u voxel(s)", stamped);
+            }
+            if (editorActions.clearShape) {
+                m_editorSession.shapeTool().clearPlacement();
+            }
+            if (editorActions.confirmSpline) {
+                const uint32_t stamped = m_editorSession.confirmActiveGhost(
+                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
+                if (stamped > 0) log::info("Spline stamped %u voxel(s)", stamped);
+            }
+            if (editorActions.clearSpline) {
+                m_editorSession.splineTool().clearNodes();
+            }
+            if (editorActions.removeSplineNode) {
+                m_editorSession.splineTool().removeSelectedOrLastNode();
+            }
+            if (editorActions.loadClutterBlueprint && !editorActions.targetClutterBlueprintPath.empty()) {
+                VoxelBuffer   clutterBuf;
+                BlueprintInfo bpInfo{};
+                std::string   errMsg;
+                if (BlueprintCodec::loadFile(editorActions.targetClutterBlueprintPath, m_blockRegistry,
+                                             clutterBuf, &bpInfo, &errMsg)) {
+                    clutterBuf.cropToNonAir();
+                    m_editorSession.advancedBrushTool().setClutterBlueprint(std::move(clutterBuf), bpInfo.name);
+                    m_lastBlueprintOk     = true;
+                    m_lastBlueprintStatus = "Clutter stamp bound: " + bpInfo.name;
+                } else {
+                    m_lastBlueprintOk     = false;
+                    m_lastBlueprintStatus = "Clutter load failed: " + errMsg;
                 }
             }
             if (editorActions.undoEdit) {
@@ -1695,10 +1751,13 @@ int Application::run() {
         if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
             const GhostPreviewInfo gp = m_editorSession.queryGhostPreview();
             if (gp.visible && gp.buffer && !gp.buffer->empty()) {
-                if (gp.revision != m_cachedGhostRev || m_resourcePackEpoch != m_cachedGhostPackEpoch) {
+                if (gp.buffer != m_cachedGhostBuffer ||
+                    gp.revision != m_cachedGhostRev ||
+                    m_resourcePackEpoch != m_cachedGhostPackEpoch) {
                     const GhostVoxelMesh ghostMesh = gp.buffer->buildGhostMesh(
                         m_blockRegistry, Renderer::MAX_GHOST_VOXEL_VERTICES / 6u);
                     m_renderer.setGhostVoxelMesh(ghostMesh);
+                    m_cachedGhostBuffer    = gp.buffer;
                     m_cachedGhostRev       = gp.revision;
                     m_cachedGhostPackEpoch = m_resourcePackEpoch;
                 }
@@ -1707,6 +1766,7 @@ int Application::run() {
                 ghostParams.stackCount = gp.stackCount;
                 ghostParams.stackStep  = gp.stackStep;
                 ghostParams.opacity    = gp.opacity;
+                ghostParams.tintColor  = gp.tintColor;
             }
         }
 

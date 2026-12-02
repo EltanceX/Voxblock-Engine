@@ -17,11 +17,14 @@
 namespace voxel {
 
 enum class EditorToolId : uint8_t {
-    SculptBrush = 0, // Phase A0: 3D/2.5D Sculpt, Smooth, Flatten, Paint, Sphere
-    BoxSelect   = 1, // Phase A1: 3D Box Selection + Interactive 3D Gizmo
-    MagicSelect = 2, // Phase A1: 3D Flood-Fill Magic Wand Selection
-    PasteMove   = 3  // Phase A2: Clipboard Paste / Move / Rotate / Mirror / Stack + Ghost Preview
-    // Phase A3+: Shape, Spline, Extrude, ErodeRock, Clutter
+    SculptBrush   = 0, // Phase A0: 3D/2.5D Sculpt, Smooth, Flatten, Paint, Sphere
+    BoxSelect     = 1, // Phase A1: 3D Box Selection + Interactive 3D Gizmo
+    MagicSelect   = 2, // Phase A1: 3D Flood-Fill Magic Wand Selection
+    PasteMove     = 3, // Phase A2: Clipboard Paste / Move / Rotate / Mirror / Stack + Ghost Preview
+    Shape         = 4, // Phase A3: Procedural 3D Shape Generator + Ghost Preview + Gizmo
+    Spline        = 5, // Phase A3: 3D Catmull-Rom Path / Road / Bridge / Wall Lofting + Ghost Preview
+    Extrude       = 6, // Phase A3: Coplanar Connected-Face Normal Push / Pull Extrusion
+    AdvancedBrush = 7  // Phase A3: Rock (Noise), Erode (Thermal Melt), Weld (Bridge), Clutter (Scatter)
 };
 
 struct EditorFrameInput {

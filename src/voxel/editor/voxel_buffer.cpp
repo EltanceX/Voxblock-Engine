@@ -255,15 +255,16 @@ void VoxelBuffer::flipAxis(int axis) {
     m_revision++;
 }
 
-uint32_t VoxelBuffer::commitToWorld(World&               world,
-                                    const glm::ivec3&    origin,
-                                    bool                 ignoreAir,
-                                    const BlockMask*     mask,
-                                    const BlockRegistry& registry,
-                                    EditHistory&         history,
-                                    const std::string&   txLabel,
-                                    int                  stackCount,
-                                    const glm::ivec3&    stackStep) const {
+uint32_t VoxelBuffer::commitToWorld(World&                world,
+                                    const glm::ivec3&     origin,
+                                    bool                  ignoreAir,
+                                    const BlockMask*      mask,
+                                    const BlockRegistry&  registry,
+                                    EditHistory&          history,
+                                    const std::string&    txLabel,
+                                    int                   stackCount,
+                                    const glm::ivec3&     stackStep,
+                                    const VoxelSelection* optSelection) const {
     if (m_presentCount == 0) return 0;
 
     int minWorldY = 0, maxWorldY = 0;
@@ -289,7 +290,7 @@ uint32_t VoxelBuffer::commitToWorld(World&               world,
                     const glm::ivec3 wp{ baseOrigin.x + x, wy, wz };
                     const BlockId    cur = world.getBlock(wp);
                     if (cur == targetId) continue;
-                    if (mask && mask->enabled && !mask->matches(wp, cur, -1.0f, -1, registry, world)) {
+                    if (mask && mask->enabled && !mask->matches(wp, cur, -1.0f, -1, registry, world, optSelection)) {
                         continue;
                     }
                     edits.push_back(VoxelBlockEdit{ wp, targetId });

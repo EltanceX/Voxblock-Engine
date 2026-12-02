@@ -88,9 +88,11 @@ void drawActiveMaterialPreview(const EditorUiContext& ctx, const char* fallbackN
 void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUiActions& actions) {
     auto&              editor     = session.sculptEditor();
     auto&              cfg        = editor.settings();
+    auto&              advTool    = session.advancedBrushTool();
+    auto&              acfg       = advTool.settings();
     const EditorToolId activeTool = session.activeToolId();
 
-    constexpr float stripW = 96.0f;
+    constexpr float stripW = 120.0f;
     const float     posX   = vp->WorkPos.x + 12.0f;
     const float     posY   = vp->WorkPos.y + 52.0f;
 
@@ -98,7 +100,7 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
     ImGui::SetNextWindowSize(ImVec2(stripW, 0.0f), ImGuiCond_Always);
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 7.0f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.09f, 0.12f, 0.88f));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize |
@@ -106,52 +108,44 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
                                    ImGuiWindowFlags_NoCollapse |
                                    ImGuiWindowFlags_AlwaysAutoResize;
     if (ImGui::Begin("Tools##AxiomToolStrip", nullptr, flags)) {
-        const float btnW = ImGui::GetContentRegionAvail().x;
+        const float btnW  = ImGui::GetContentRegionAvail().x;
+        const float halfW = (btnW - 4.0f) * 0.5f;
 
-        // Selection & Clipboard Tools (Phase A1 & A2)
+        auto styledButton = [](const char* label, bool active, const ImVec4& activeCol, const ImVec2& sz) -> bool {
+            const ImVec4 col = active ? activeCol : ImVec4(0.15f, 0.19f, 0.25f, 0.90f);
+            const ImVec4 hov = active
+                                   ? ImVec4(std::min(1.0f, activeCol.x + 0.10f),
+                                            std::min(1.0f, activeCol.y + 0.10f),
+                                            std::min(1.0f, activeCol.z + 0.10f), 1.0f)
+                                   : ImVec4(0.24f, 0.30f, 0.40f, 0.96f);
+            ImGui::PushStyleColor(ImGuiCol_Button, col);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hov);
+            const bool clicked = ImGui::Button(label, sz);
+            ImGui::PopStyleColor(2);
+            return clicked;
+        };
+
+        // Selection & Clipboard (Phase A1 & A2)
         ImGui::TextDisabled("SELECT");
-        {
-            const bool isBox = (activeTool == EditorToolId::BoxSelect);
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                                  isBox ? ImVec4(0.14f, 0.56f, 0.76f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                  isBox ? ImVec4(0.20f, 0.66f, 0.86f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button("Box Sel", ImVec2(btnW, 26.0f))) {
-                actions.switchTool = true;
-                actions.targetTool = EditorToolId::BoxSelect;
-            }
-            ImGui::PopStyleColor(2);
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("3D Box Selection + Move/Resize Gizmo");
-            }
+        if (styledButton("Box", activeTool == EditorToolId::BoxSelect, ImVec4(0.14f, 0.56f, 0.76f, 0.98f), ImVec2(halfW, 24.0f))) {
+            actions.switchTool = true;
+            actions.targetTool = EditorToolId::BoxSelect;
         }
-        {
-            const bool isMagic = (activeTool == EditorToolId::MagicSelect);
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                                  isMagic ? ImVec4(0.56f, 0.28f, 0.78f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                  isMagic ? ImVec4(0.66f, 0.36f, 0.88f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button("Magic", ImVec2(btnW, 26.0f))) {
-                actions.switchTool = true;
-                actions.targetTool = EditorToolId::MagicSelect;
-            }
-            ImGui::PopStyleColor(2);
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("3D Flood-Fill Magic Wand (Shift: Add | Alt: Subtract)");
-            }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("3D Box Selection + Move/Resize Gizmo");
+        ImGui::SameLine(0.0f, 4.0f);
+        if (styledButton("Magic", activeTool == EditorToolId::MagicSelect, ImVec4(0.56f, 0.28f, 0.78f, 0.98f), ImVec2(halfW, 24.0f))) {
+            actions.switchTool = true;
+            actions.targetTool = EditorToolId::MagicSelect;
         }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("3D Flood-Fill Magic Wand (Shift: Add | Alt: Subtract)");
+
         {
             const bool isPaste = (activeTool == EditorToolId::PasteMove);
             const bool hasClip = !session.clipboard().empty();
             ImGui::BeginDisabled(!hasClip && !isPaste);
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                                  isPaste ? ImVec4(0.14f, 0.64f, 0.46f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                  isPaste ? ImVec4(0.20f, 0.76f, 0.56f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button("Paste", ImVec2(btnW, 26.0f))) {
+            if (styledButton("Paste / Move", isPaste, ImVec4(0.14f, 0.64f, 0.46f, 0.98f), ImVec2(btnW, 23.0f))) {
                 actions.beginPaste = true;
             }
-            ImGui::PopStyleColor(2);
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 ImGui::SetTooltip(hasClip
@@ -160,13 +154,35 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
             }
         }
 
+        // Procedural Modeling (Phase A3)
         ImGui::Separator();
-        ImGui::TextDisabled("BRUSH");
+        ImGui::TextDisabled("CREATE");
+        if (styledButton("Shape", activeTool == EditorToolId::Shape, ImVec4(0.14f, 0.62f, 0.52f, 0.98f), ImVec2(halfW, 24.0f))) {
+            actions.switchTool = true;
+            actions.targetTool = EditorToolId::Shape;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Procedural 3D Shapes (Sphere/Cylinder/Cone/Torus/Arch/Pyramid/Box)");
+        ImGui::SameLine(0.0f, 4.0f);
+        if (styledButton("Spline", activeTool == EditorToolId::Spline, ImVec4(0.74f, 0.52f, 0.14f, 0.98f), ImVec2(halfW, 24.0f))) {
+            actions.switchTool = true;
+            actions.targetTool = EditorToolId::Spline;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("3D Catmull-Rom Spline (Roads, Bridges, Tubes, Walls)");
+
+        if (styledButton("Extrude", activeTool == EditorToolId::Extrude, ImVec4(0.22f, 0.58f, 0.34f, 0.98f), ImVec2(btnW, 23.0f))) {
+            actions.switchTool = true;
+            actions.targetTool = EditorToolId::Extrude;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Coplanar Connected-Face Normal Push / Pull Extrusion");
+
+        // Sculpting Brushes (Phase A0)
+        ImGui::Separator();
+        ImGui::TextDisabled("SCULPT");
 
         const bool is3D = (cfg.spaceMode == BrushSpaceMode::Surface3D);
         ImGui::PushStyleColor(ImGuiCol_Button,
                               is3D ? ImVec4(0.16f, 0.50f, 0.66f, 0.96f) : ImVec4(0.22f, 0.52f, 0.32f, 0.96f));
-        if (ImGui::Button(is3D ? "3D Mode" : "2.5D XZ", ImVec2(btnW, 23.0f))) {
+        if (ImGui::Button(is3D ? "3D Normal" : "2.5D XZ", ImVec2(btnW, 22.0f))) {
             cfg.spaceMode = is3D ? BrushSpaceMode::Heightmap2D : BrushSpaceMode::Surface3D;
         }
         ImGui::PopStyleColor();
@@ -185,16 +201,43 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
 
         for (int i = 0; i < 5; ++i) {
             const bool active = (activeTool == EditorToolId::SculptBrush) && (cfg.tool == tools[i]);
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                                  active ? ImVec4(0.76f, 0.46f, 0.12f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                  active ? ImVec4(0.86f, 0.54f, 0.18f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button(shortNames[i], ImVec2(btnW, 25.0f))) {
+            const float w     = (i == 4) ? btnW : halfW;
+            if (styledButton(shortNames[i], active, ImVec4(0.76f, 0.46f, 0.12f, 0.98f), ImVec2(w, 23.0f))) {
                 cfg.tool           = tools[i];
                 actions.switchTool = true;
                 actions.targetTool = EditorToolId::SculptBrush;
             }
-            ImGui::PopStyleColor(2);
+            if ((i % 2) == 0 && i < 4) {
+                ImGui::SameLine(0.0f, 4.0f);
+            }
+        }
+
+        // Advanced Terrain & Eco Brushes (Phase A3)
+        ImGui::Separator();
+        ImGui::TextDisabled("FX BRUSH");
+        const AdvancedBrushMode advModes[4] = {
+            AdvancedBrushMode::Rock,
+            AdvancedBrushMode::Erode,
+            AdvancedBrushMode::Weld,
+            AdvancedBrushMode::Clutter
+        };
+        const char* advNames[4] = { "Rock", "Erode", "Weld", "Clutter" };
+        const ImVec4 advCols[4] = {
+            ImVec4(0.68f, 0.38f, 0.20f, 0.98f),
+            ImVec4(0.64f, 0.44f, 0.18f, 0.98f),
+            ImVec4(0.18f, 0.56f, 0.72f, 0.98f),
+            ImVec4(0.22f, 0.62f, 0.28f, 0.98f)
+        };
+        for (int i = 0; i < 4; ++i) {
+            const bool active = (activeTool == EditorToolId::AdvancedBrush) && (acfg.mode == advModes[i]);
+            if (styledButton(advNames[i], active, advCols[i], ImVec2(halfW, 23.0f))) {
+                acfg.mode          = advModes[i];
+                actions.switchTool = true;
+                actions.targetTool = EditorToolId::AdvancedBrush;
+            }
+            if ((i % 2) == 0) {
+                ImGui::SameLine(0.0f, 4.0f);
+            }
         }
 
         ImGui::Separator();
@@ -203,23 +246,27 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
         auto& mask = session.mask();
         ImGui::PushStyleColor(ImGuiCol_Button,
                               mask.enabled ? ImVec4(0.72f, 0.24f, 0.28f, 0.96f) : ImVec4(0.15f, 0.19f, 0.25f, 0.85f));
-        if (ImGui::Button(mask.enabled ? "Mask: ON" : "Mask: OFF", ImVec2(btnW, 23.0f))) {
+        if (ImGui::Button(mask.enabled ? "Mask*" : "Mask", ImVec2(halfW, 22.0f))) {
             mask.enabled = !mask.enabled;
         }
         ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Global Voxel Mask");
+
+        ImGui::SameLine(0.0f, 4.0f);
 
         auto&      pal   = session.palette();
         const bool mixOn = pal.isMultiBlockActive();
         ImGui::PushStyleColor(ImGuiCol_Button,
                               mixOn ? ImVec4(0.32f, 0.48f, 0.78f, 0.96f) : ImVec4(0.15f, 0.19f, 0.25f, 0.85f));
-        if (ImGui::Button(mixOn ? "Mix: ON" : "Mix: OFF", ImVec2(btnW, 23.0f))) {
+        if (ImGui::Button(mixOn ? "Mix*" : "Mix", ImVec2(halfW, 22.0f))) {
             pal.mode = mixOn ? PaletteSampleMode::SingleActive : PaletteSampleMode::Noise3D;
         }
         ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Multi-Block Palette Mix");
 
         if (!session.selection().empty()) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.22f, 0.24f, 0.92f));
-            if (ImGui::Button("Clr Sel", ImVec2(btnW, 23.0f))) {
+            if (ImGui::Button("Clear Sel", ImVec2(btnW, 22.0f))) {
                 actions.clearSelection = true;
             }
             ImGui::PopStyleColor();
@@ -841,6 +888,333 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
                 ImGui::TextDisabled("Last Flood: %u voxel(s)%s",
                                     magicTool.lastFloodCount(),
                                     magicTool.lastHitLimit() ? " (limit reached)" : "");
+            }
+        } else if (activeTool == EditorToolId::Shape) {
+            auto& shapeTool = session.shapeTool();
+            auto& scfg      = shapeTool.settings();
+
+            ImGui::TextColored(ImVec4(0.28f, 0.96f, 0.72f, 1.0f), "Active Tool: Procedural Shape Generator");
+            ImGui::TextDisabled("LMB: Place | Drag Gizmo: Move/Resize | R: Yaw | Enter: Stamp");
+            ImGui::Separator();
+
+            const bool hasPlaced = shapeTool.hasPlacement();
+            const float halfTop  = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
+            ImGui::BeginDisabled(!hasPlaced);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.62f, 0.42f, 0.98f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.74f, 0.50f, 1.00f));
+            if (ImGui::Button("Stamp Shape [Enter]", ImVec2(halfTop, 28.0f))) {
+                actions.confirmShape = true;
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::BeginDisabled(!hasPlaced);
+            if (ImGui::Button("Clear [Esc]", ImVec2(halfTop, 28.0f))) {
+                actions.clearShape = true;
+            }
+            ImGui::EndDisabled();
+
+            if (hasPlaced) {
+                const glm::ivec3 c   = shapeTool.center();
+                const glm::ivec3 bsz = shapeTool.previewBuffer().size();
+                ImGui::Text("Center: (%d, %d, %d) | %u voxels (%dx%dx%d)",
+                            c.x, c.y, c.z, shapeTool.previewBuffer().nonAirCount(), bsz.x, bsz.y, bsz.z);
+            } else {
+                ImGui::TextDisabled("Click any surface in viewport to place holographic preview.");
+            }
+
+            const char* shapeNames[8] = {
+                "Sphere", "Ellipsoid", "Cylinder", "Cone", "Torus", "Arch", "Pyramid", "Box"
+            };
+            int kIdx = static_cast<int>(scfg.kind);
+            if (ImGui::Combo("Shape Type##ShapeKind", &kIdx, shapeNames, 8)) {
+                scfg.kind = static_cast<ShapeKind>(kIdx);
+                shapeTool.markPreviewDirty();
+            }
+
+            if (scfg.kind == ShapeKind::Sphere) {
+                if (ImGui::SliderInt("Radius [ / ]##ShapeR", &scfg.halfExtents.x, 1, 32)) {
+                    scfg.halfExtents.y = scfg.halfExtents.x;
+                    scfg.halfExtents.z = scfg.halfExtents.x;
+                    shapeTool.markPreviewDirty();
+                }
+            } else {
+                if (ImGui::SliderInt("Radius X##ShapeRX", &scfg.halfExtents.x, 1, 32)) shapeTool.markPreviewDirty();
+                if (ImGui::SliderInt("Half-Height Y##ShapeRY", &scfg.halfExtents.y, 1, 32)) shapeTool.markPreviewDirty();
+                if (ImGui::SliderInt("Radius Z##ShapeRZ", &scfg.halfExtents.z, 1, 32)) shapeTool.markPreviewDirty();
+            }
+
+            if (scfg.kind == ShapeKind::Torus || scfg.kind == ShapeKind::Arch) {
+                if (ImGui::SliderInt(scfg.kind == ShapeKind::Torus ? "Tube Radius##ShapeTube" : "Arch Thickness##ShapeTube",
+                                     &scfg.tubeRadius, 1, 16)) {
+                    shapeTool.markPreviewDirty();
+                }
+            }
+
+            if (ImGui::Checkbox("Hollow Shell##ShapeHollow", &scfg.hollow)) {
+                shapeTool.markPreviewDirty();
+            }
+            if (scfg.hollow) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f);
+                if (ImGui::SliderInt("Wall##ShapeWall", &scfg.wallThickness, 1, 8)) {
+                    shapeTool.markPreviewDirty();
+                }
+            }
+
+            if (ImGui::SliderFloat("Yaw Deg [R]##ShapeYaw", &scfg.yawDeg, -180.0f, 180.0f, "%.0f")) {
+                shapeTool.markPreviewDirty();
+            }
+            if (ImGui::SliderFloat("Pitch Deg##ShapePitch", &scfg.pitchDeg, -90.0f, 90.0f, "%.0f")) {
+                shapeTool.markPreviewDirty();
+            }
+            if (ImGui::SmallButton("Yaw +45")) shapeTool.rotateYaw(45.0f);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Yaw +90")) shapeTool.rotateYaw(90.0f);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset Rot")) {
+                scfg.yawDeg   = 0.0f;
+                scfg.pitchDeg = 0.0f;
+                shapeTool.markPreviewDirty();
+            }
+
+            ImGui::Checkbox("Use Mask##ShapeMask", &scfg.respectMask);
+            ImGui::SameLine();
+            ImGui::Checkbox("Keep Preview##ShapeKeep", &scfg.keepActiveAfterStamp);
+            ImGui::SliderFloat("Hologram Opacity##ShapeOp", &scfg.previewOpacity, 0.20f, 0.95f, "%.2f");
+
+            if (!session.palette().isMultiBlockActive()) {
+                drawActiveMaterialPreview(ctx, "Stone");
+            }
+            if (!session.lastClipboardStatus().empty()) {
+                ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.78f, 1.0f), "%s", session.lastClipboardStatus().c_str());
+            }
+        } else if (activeTool == EditorToolId::Spline) {
+            auto& splineTool = session.splineTool();
+            auto& spcfg      = splineTool.settings();
+
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.30f, 1.0f), "Active Tool: 3D Spline Lofting");
+            ImGui::TextDisabled("LMB: Add/Select Node | Drag Gizmo: Move | Enter: Stamp");
+            ImGui::Separator();
+
+            const bool canStamp = (splineTool.nodes().size() >= 2u);
+            const float halfTop = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
+            ImGui::BeginDisabled(!canStamp);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.52f, 0.14f, 0.98f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.62f, 0.20f, 1.00f));
+            if (ImGui::Button("Stamp Spline [Enter]", ImVec2(halfTop, 28.0f))) {
+                actions.confirmSpline = true;
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::BeginDisabled(!splineTool.hasNodes());
+            if (ImGui::Button("Clear Nodes [Esc]", ImVec2(halfTop, 28.0f))) {
+                actions.clearSpline = true;
+            }
+            ImGui::EndDisabled();
+
+            ImGui::Text("Nodes: %zu | Preview Voxels: %u",
+                        splineTool.nodes().size(), splineTool.previewBuffer().nonAirCount());
+            if (splineTool.hasNodes()) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Del Node [Bksp]")) {
+                    actions.removeSplineNode = true;
+                }
+            }
+
+            const char* profNames[4] = { "Road (Flat Deck)", "Bridge (Deck + Rail + Pillars)", "Tube (3D Pipe / Branch)", "Wall (Vertical Ribbon)" };
+            int pIdx = static_cast<int>(spcfg.profile);
+            if (ImGui::Combo("Profile##SplineProf", &pIdx, profNames, 4)) {
+                spcfg.profile = static_cast<SplineProfile>(pIdx);
+                if (spcfg.profile == SplineProfile::Bridge) {
+                    spcfg.snapToTerrain = false;
+                } else if (spcfg.profile == SplineProfile::Road) {
+                    spcfg.snapToTerrain = true;
+                }
+                splineTool.markPreviewDirty();
+            }
+
+            const int minR = (spcfg.profile == SplineProfile::Wall) ? 0 : 1;
+            if (spcfg.radius < minR) spcfg.radius = minR;
+            if (ImGui::SliderInt(spcfg.profile == SplineProfile::Tube ? "Tube Radius [ / ]##SpR" : "Half-Width [ / ]##SpR",
+                                 &spcfg.radius, minR, 12)) {
+                splineTool.markPreviewDirty();
+            }
+            if (spcfg.profile != SplineProfile::Tube) {
+                const char* hLabel = (spcfg.profile == SplineProfile::Wall) ? "Wall Height##SpH" : "Deck Depth##SpH";
+                if (ImGui::SliderInt(hLabel, &spcfg.height, 1, 16)) {
+                    splineTool.markPreviewDirty();
+                }
+            } else {
+                if (ImGui::Checkbox("Hollow Tube##SpHollow", &spcfg.hollow)) {
+                    splineTool.markPreviewDirty();
+                }
+            }
+
+            if (spcfg.profile != SplineProfile::Bridge) {
+                if (ImGui::Checkbox("Snap Curve to Terrain##SpSnap", &spcfg.snapToTerrain)) {
+                    splineTool.markPreviewDirty();
+                }
+            } else {
+                if (ImGui::Checkbox("Side Parapets##SpPara", &spcfg.addParapet)) splineTool.markPreviewDirty();
+                ImGui::SameLine();
+                if (ImGui::Checkbox("Support Pillars##SpPill", &spcfg.addPillars)) splineTool.markPreviewDirty();
+                if (spcfg.addPillars) {
+                    if (ImGui::SliderInt("Pillar Spacing##SpPSp", &spcfg.pillarSpacing, 4, 24)) {
+                        splineTool.markPreviewDirty();
+                    }
+                }
+            }
+
+            if (ImGui::Checkbox("Closed Loop##SpLoop", &spcfg.closedLoop)) splineTool.markPreviewDirty();
+            ImGui::SameLine();
+            ImGui::Checkbox("Use Mask##SpMask", &spcfg.respectMask);
+            ImGui::SliderFloat("Hologram Opacity##SpOp", &spcfg.previewOpacity, 0.20f, 0.95f, "%.2f");
+
+            if (splineTool.selectedNodeIndex() >= 0 &&
+                splineTool.selectedNodeIndex() < static_cast<int>(splineTool.nodes().size())) {
+                const int selIdx = splineTool.selectedNodeIndex();
+                glm::ivec3 pos   = splineTool.nodes()[static_cast<size_t>(selIdx)];
+                char lbl[48];
+                std::snprintf(lbl, sizeof(lbl), "Node #%d XYZ##SpNodeXYZ", selIdx);
+                if (ImGui::DragInt3(lbl, &pos.x, 0.25f)) {
+                    splineTool.setNodePosition(selIdx, pos);
+                }
+            }
+
+            if (!session.palette().isMultiBlockActive()) {
+                drawActiveMaterialPreview(ctx, "Stone");
+            }
+            if (!session.lastClipboardStatus().empty()) {
+                ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.78f, 1.0f), "%s", session.lastClipboardStatus().c_str());
+            }
+        } else if (activeTool == EditorToolId::Extrude) {
+            auto& extTool = session.extrudeTool();
+            auto& ecfg    = extTool.settings();
+
+            ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.62f, 1.0f), "Active Tool: Normal Face Extrude");
+            ImGui::TextDisabled("LMB Click: +1 Out | Shift+LMB: -1 In | LMB Drag: Pull/Push");
+            ImGui::Separator();
+
+            ImGui::Text("Hovered Face Patch: %u block(s)", extTool.hoveredFaceCount());
+            if (extTool.isInteracting()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.28f, 1.0f), "Dragging Extrude: %+d layer(s)", extTool.activeDragSteps());
+            } else if (extTool.lastModifiedCount() > 0) {
+                ImGui::TextDisabled("Last Extrude: %u voxel(s) edited", extTool.lastModifiedCount());
+            }
+
+            ImGui::Checkbox("Match Same Block Type##ExtMatch", &ecfg.matchSameBlock);
+            ImGui::SliderInt("Max BFS Radius [ / ]##ExtR", &ecfg.maxRadius, 2, 48);
+            ImGui::SliderInt("Max Drag Depth##ExtD", &ecfg.maxDepth, 1, 48);
+            int cap = static_cast<int>(ecfg.maxFaces);
+            if (ImGui::SliderInt("Max Patch Faces##ExtCap", &cap, 64, 8192)) {
+                ecfg.maxFaces = static_cast<uint32_t>(cap);
+            }
+            ImGui::Checkbox("Use Palette / Hotbar on Extend##ExtPal", &ecfg.usePaletteOnExtend);
+            ImGui::Checkbox("Use Global Mask##ExtMask", &ecfg.respectMask);
+            ImGui::SliderFloat("Hologram Opacity##ExtOp", &ecfg.previewOpacity, 0.20f, 0.95f, "%.2f");
+        } else if (activeTool == EditorToolId::AdvancedBrush) {
+            auto& advTool = session.advancedBrushTool();
+            auto& acfg    = advTool.settings();
+
+            ImGui::TextColored(ImVec4(0.98f, 0.72f, 0.34f, 1.0f), "Active Tool: %s Brush",
+                               AdvancedBrushTool::modeName(acfg.mode));
+            ImGui::TextWrapped("%s", advTool.shortHint());
+            ImGui::Separator();
+
+            const float qW = (ImGui::GetContentRegionAvail().x - 12.0f) * 0.25f;
+            const AdvancedBrushMode modes[4] = {
+                AdvancedBrushMode::Rock, AdvancedBrushMode::Erode, AdvancedBrushMode::Weld, AdvancedBrushMode::Clutter
+            };
+            const char* mLabels[4] = { "Rock", "Erode", "Weld", "Clutter" };
+            for (int i = 0; i < 4; ++i) {
+                const bool on = (acfg.mode == modes[i]);
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      on ? ImVec4(0.76f, 0.46f, 0.14f, 0.98f) : ImVec4(0.16f, 0.20f, 0.27f, 0.90f));
+                if (ImGui::Button(mLabels[i], ImVec2(qW, 24.0f))) {
+                    acfg.mode = modes[i];
+                }
+                ImGui::PopStyleColor();
+                if (i < 3) ImGui::SameLine(0.0f, 4.0f);
+            }
+
+            ImGui::Spacing();
+            ImGui::SliderFloat("Radius [ / ]##AdvR", &acfg.radius, 2.0f, 28.0f, "%.1f");
+            if (acfg.mode == AdvancedBrushMode::Erode || acfg.mode == AdvancedBrushMode::Weld) {
+                ImGui::SliderFloat("Strength##AdvStr", &acfg.strength, 0.10f, 1.0f, "%.2f");
+            }
+            ImGui::SliderFloat("Edit Reach##AdvReach", &acfg.reachDistance, 32.0f, 240.0f, "%.0f");
+            ImGui::Checkbox("Use Global Mask##AdvMask", &acfg.respectMask);
+
+            ImGui::Separator();
+            if (acfg.mode == AdvancedBrushMode::Rock) {
+                ImGui::SliderFloat("Noise Freq##RockFreq", &acfg.noiseFrequency, 0.03f, 0.30f, "%.3f");
+                ImGui::SliderFloat("Warp Strength##RockWarp", &acfg.warpStrength, 0.10f, 0.85f, "%.2f");
+                ImGui::SliderFloat("Vertical Stretch##RockStr", &acfg.verticalStretch, 0.40f, 2.50f, "%.2f");
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::InputInt("Seed##RockSeed", &acfg.seed);
+                if (!session.palette().isMultiBlockActive()) {
+                    drawActiveMaterialPreview(ctx, "Stone");
+                }
+            } else if (acfg.mode == AdvancedBrushMode::Erode) {
+                ImGui::SliderInt("Erosion Passes##ErodeIt", &acfg.erodeIterations, 1, 4);
+                ImGui::Checkbox("Talus Deposition at Cliff Foot##ErodeTalus", &acfg.talusDeposit);
+                ImGui::TextDisabled("LMB: Melt jagged peaks & deposit talus | Shift+LMB: Fill crevices");
+            } else if (acfg.mode == AdvancedBrushMode::Weld) {
+                ImGui::SliderInt("Bridge Span (blocks)##WeldSpan", &acfg.weldSpan, 2, 8);
+                ImGui::Checkbox("Smooth Welded Seam##WeldSm", &acfg.weldSmoothPass);
+                ImGui::TextDisabled("LMB: Bridge gaps between solid surfaces | Shift+LMB: Strong fillet");
+            } else if (acfg.mode == AdvancedBrushMode::Clutter) {
+                const char* clutterNames[5] = {
+                    "Meadow Flora (Grass & Flowers)",
+                    "Forest Floor (Shrubs, Moss & Flora)",
+                    "Rocky Debris (Cobble, Andesite, Gravel)",
+                    "Active Palette / Hotbar Block",
+                    "Blueprint / Clipboard Stamp"
+                };
+                int cpIdx = static_cast<int>(acfg.clutterPreset);
+                if (ImGui::Combo("Scatter Preset##ClutPre", &cpIdx, clutterNames, 5)) {
+                    acfg.clutterPreset = static_cast<ClutterPreset>(cpIdx);
+                }
+                ImGui::SliderFloat("Density##ClutDen", &acfg.clutterDensity, 0.04f, 0.90f, "%.2f");
+                ImGui::SliderFloat("Max Slope (deg)##ClutSlp", &acfg.clutterMaxSlope, 5.0f, 80.0f, "%.0f");
+                ImGui::SliderInt("Min Spacing##ClutSpc", &acfg.clutterSpacing, 1, 12);
+
+                if (acfg.clutterPreset == ClutterPreset::BlueprintStamp) {
+                    ImGui::Checkbox("Random 90 deg Y-Rotation##ClutYaw", &acfg.clutterRandYaw90);
+                    if (advTool.hasClutterBlueprint()) {
+                        ImGui::TextColored(ImVec4(0.40f, 0.95f, 0.65f, 1.0f),
+                                           "Stamp Blueprint: %s", advTool.clutterBlueprintName().c_str());
+                    } else if (!session.clipboard().empty()) {
+                        ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f),
+                                           "Stamp Source: Active Clipboard (%u blocks)", session.clipboard().nonAirCount());
+                    } else {
+                        ImGui::TextColored(ImVec4(1.0f, 0.68f, 0.30f, 1.0f),
+                                           "Copy a structure or bind a Blueprint below:");
+                    }
+                    if (ctx.blueprints && !ctx.blueprints->empty()) {
+                        ImGui::TextDisabled("Bind from blueprints/:");
+                        for (size_t i = 0; i < ctx.blueprints->size() && i < 6u; ++i) {
+                            const auto& bp = (*ctx.blueprints)[i];
+                            ImGui::PushID(static_cast<int>(i));
+                            if (ImGui::SmallButton(bp.name.c_str())) {
+                                actions.loadClutterBlueprint       = true;
+                                actions.targetClutterBlueprintPath = bp.path;
+                            }
+                            if ((i + 1) % 3 != 0 && i + 1 < ctx.blueprints->size() && i + 1 < 6u) {
+                                ImGui::SameLine();
+                            }
+                            ImGui::PopID();
+                        }
+                    }
+                }
+            }
+
+            if (advTool.lastStrokeModified() > 0) {
+                ImGui::TextDisabled("Last stroke: %u voxel(s) edited", advTool.lastStrokeModified());
             }
         } else {
             auto&      cfg  = editor.settings();

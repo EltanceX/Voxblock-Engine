@@ -90,6 +90,10 @@ add_executable(voxel_engine
     src/voxel/editor/region_ops.cpp
     src/voxel/editor/voxel_buffer.cpp
     src/voxel/editor/paste_tool.cpp
+    src/voxel/editor/shape_tool.cpp
+    src/voxel/editor/spline_tool.cpp
+    src/voxel/editor/extrude_tool.cpp
+    src/voxel/editor/advanced_brushes.cpp
     src/voxel/editor/sculpt_brush_tool.cpp
     src/voxel/editor/editor_session.cpp
     src/voxel/landscape_editor.cpp

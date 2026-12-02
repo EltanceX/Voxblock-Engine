@@ -1,12 +1,16 @@
 #pragma once
 
+#include "voxel/editor/advanced_brushes.h"
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
 #include "voxel/editor/editor_tool.h"
+#include "voxel/editor/extrude_tool.h"
 #include "voxel/editor/paste_tool.h"
 #include "voxel/editor/region_ops.h"
 #include "voxel/editor/sculpt_brush_tool.h"
 #include "voxel/editor/select_tools.h"
+#include "voxel/editor/shape_tool.h"
+#include "voxel/editor/spline_tool.h"
 #include "voxel/editor/voxel_buffer.h"
 #include "voxel/editor/voxel_selection.h"
 
@@ -23,6 +27,7 @@ struct GhostPreviewInfo {
     int                stackCount  = 1;
     glm::ivec3         stackStep{ 0, 0, 0 };
     float              opacity     = 0.72f;
+    glm::vec3          tintColor{ 0.30f, 0.85f, 1.0f };
     uint64_t           revision    = 0;
 };
 
@@ -58,15 +63,23 @@ public:
     const std::string&    lastClipboardStatus() const noexcept { return m_lastClipboardStatus; }
     void                  setLastClipboardStatus(std::string msg) { m_lastClipboardStatus = std::move(msg); }
 
-    // Direct typed access to registered Phase A0, A1, and A2 tools
-    LandscapeEditor&       sculptEditor() noexcept { return m_sculptTool->landscapeEditor(); }
-    const LandscapeEditor& sculptEditor() const noexcept { return m_sculptTool->landscapeEditor(); }
-    BoxSelectTool&         boxSelectTool() noexcept { return *m_boxSelectTool; }
-    const BoxSelectTool&   boxSelectTool() const noexcept { return *m_boxSelectTool; }
-    MagicSelectTool&       magicSelectTool() noexcept { return *m_magicSelectTool; }
-    const MagicSelectTool& magicSelectTool() const noexcept { return *m_magicSelectTool; }
-    PasteMoveTool&         pasteMoveTool() noexcept { return *m_pasteMoveTool; }
-    const PasteMoveTool&   pasteMoveTool() const noexcept { return *m_pasteMoveTool; }
+    // Direct typed access to registered Phase A0, A1, A2, and A3 tools
+    LandscapeEditor&         sculptEditor() noexcept { return m_sculptTool->landscapeEditor(); }
+    const LandscapeEditor&   sculptEditor() const noexcept { return m_sculptTool->landscapeEditor(); }
+    BoxSelectTool&           boxSelectTool() noexcept { return *m_boxSelectTool; }
+    const BoxSelectTool&     boxSelectTool() const noexcept { return *m_boxSelectTool; }
+    MagicSelectTool&         magicSelectTool() noexcept { return *m_magicSelectTool; }
+    const MagicSelectTool&   magicSelectTool() const noexcept { return *m_magicSelectTool; }
+    PasteMoveTool&           pasteMoveTool() noexcept { return *m_pasteMoveTool; }
+    const PasteMoveTool&     pasteMoveTool() const noexcept { return *m_pasteMoveTool; }
+    ShapeTool&               shapeTool() noexcept { return *m_shapeTool; }
+    const ShapeTool&         shapeTool() const noexcept { return *m_shapeTool; }
+    SplineTool&              splineTool() noexcept { return *m_splineTool; }
+    const SplineTool&        splineTool() const noexcept { return *m_splineTool; }
+    ExtrudeTool&             extrudeTool() noexcept { return *m_extrudeTool; }
+    const ExtrudeTool&       extrudeTool() const noexcept { return *m_extrudeTool; }
+    AdvancedBrushTool&       advancedBrushTool() noexcept { return *m_advancedBrushTool; }
+    const AdvancedBrushTool& advancedBrushTool() const noexcept { return *m_advancedBrushTool; }
 
     void update(const EditorFrameInput& input,
                 World&                  world,
@@ -94,6 +107,10 @@ public:
     void     rotateClipboardY90(int quarterTurnsCW = 1);
     void     flipClipboardAxis(int axis);
 
+    // Phase A3: Unified Confirm / Cancel / Rotate for Shape, Spline, and Paste Ghost Previews
+    uint32_t confirmActiveGhost(BlockId activeHotbarBlock, World& world, const BlockRegistry& registry, EditHistory& history);
+    bool     cancelActivePreview(EditHistory& history);
+
     GhostPreviewInfo queryGhostPreview() const noexcept;
 
 private:
@@ -108,11 +125,15 @@ private:
     RegionOpResult                            m_lastRegionOpResult{};
     std::string                               m_lastClipboardStatus;
     std::vector<std::unique_ptr<IEditorTool>> m_tools;
-    SculptBrushTool*                          m_sculptTool      = nullptr;
-    BoxSelectTool*                            m_boxSelectTool   = nullptr;
-    MagicSelectTool*                          m_magicSelectTool = nullptr;
-    PasteMoveTool*                            m_pasteMoveTool   = nullptr;
-    EditorToolId                              m_activeToolId    = EditorToolId::SculptBrush;
+    SculptBrushTool*                          m_sculptTool        = nullptr;
+    BoxSelectTool*                            m_boxSelectTool     = nullptr;
+    MagicSelectTool*                          m_magicSelectTool   = nullptr;
+    PasteMoveTool*                            m_pasteMoveTool     = nullptr;
+    ShapeTool*                                m_shapeTool         = nullptr;
+    SplineTool*                               m_splineTool        = nullptr;
+    ExtrudeTool*                              m_extrudeTool       = nullptr;
+    AdvancedBrushTool*                        m_advancedBrushTool = nullptr;
+    EditorToolId                              m_activeToolId      = EditorToolId::SculptBrush;
 };
 
 } // namespace voxel

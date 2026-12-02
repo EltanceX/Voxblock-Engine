@@ -136,6 +136,7 @@ private:
     std::string                  m_lastBlueprintStatus;
     bool                         m_lastBlueprintOk        = true;
     uint64_t                     m_cachedGhostRev         = 0;
+    const VoxelBuffer*           m_cachedGhostBuffer      = nullptr;
     uint64_t                     m_cachedGhostPackEpoch   = 0;
 
     float             m_autoSaveAccumSec       = 0.0f;
@@ -151,6 +152,7 @@ private:
     bool              m_pendingConfirmPaste    = false;
     bool              m_pendingRotatePaste     = false;
     bool              m_pendingFlipPasteX      = false;
+    bool              m_pendingRemoveSplineNode = false;
     bool              m_spacePressedThisFrame = false;
     int               m_lastRenderDistance    = -1;
     uint64_t          m_resourcePackEpoch     = 0;

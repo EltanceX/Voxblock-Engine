@@ -72,15 +72,16 @@ public:
     void flipAxis(int axis);
 
     // Stamps the buffer (optionally stacked `stackCount` times by `stackStep`) atomically into World + EditHistory.
-    uint32_t commitToWorld(World&               world,
-                           const glm::ivec3&    origin,
-                           bool                 ignoreAir,
-                           const BlockMask*     mask,
-                           const BlockRegistry& registry,
-                           EditHistory&         history,
-                           const std::string&   txLabel    = "Paste",
-                           int                  stackCount = 1,
-                           const glm::ivec3&    stackStep  = { 0, 0, 0 }) const;
+    uint32_t commitToWorld(World&                world,
+                           const glm::ivec3&     origin,
+                           bool                  ignoreAir,
+                           const BlockMask*      mask,
+                           const BlockRegistry&  registry,
+                           EditHistory&          history,
+                           const std::string&    txLabel      = "Paste",
+                           int                   stackCount   = 1,
+                           const glm::ivec3&     stackStep    = { 0, 0, 0 },
+                           const VoxelSelection* optSelection = nullptr) const;
 
     // Builds an exposed-face culled local-space triangle mesh for Pass 4.2 Ghost Preview.
     GhostVoxelMesh buildGhostMesh(const BlockRegistry& registry, uint32_t maxQuads = 21845u) const;

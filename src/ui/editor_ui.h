@@ -55,6 +55,15 @@ struct EditorUiActions {
     bool                  refreshBlueprints          = false;
     bool                  loadBlueprint              = false;
     std::filesystem::path targetBlueprintPath;
+
+    // Phase A3: Shape, Spline, and Clutter Blueprint scatter
+    bool                  confirmShape               = false;
+    bool                  clearShape                 = false;
+    bool                  confirmSpline              = false;
+    bool                  clearSpline                = false;
+    bool                  removeSplineNode           = false;
+    bool                  loadClutterBlueprint       = false;
+    std::filesystem::path targetClutterBlueprintPath;
 };
 
 // Axiom-style Edit Mode UI (visible only in EngineMode::Edit):

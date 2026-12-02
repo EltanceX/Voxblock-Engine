@@ -21,6 +21,22 @@ EditorSession::EditorSession() {
     m_pasteMoveTool = pasteMove.get();
     m_tools.push_back(std::move(pasteMove));
 
+    auto shape  = std::make_unique<ShapeTool>();
+    m_shapeTool = shape.get();
+    m_tools.push_back(std::move(shape));
+
+    auto spline  = std::make_unique<SplineTool>();
+    m_splineTool = spline.get();
+    m_tools.push_back(std::move(spline));
+
+    auto extrude  = std::make_unique<ExtrudeTool>();
+    m_extrudeTool = extrude.get();
+    m_tools.push_back(std::move(extrude));
+
+    auto advBrush       = std::make_unique<AdvancedBrushTool>();
+    m_advancedBrushTool = advBrush.get();
+    m_tools.push_back(std::move(advBrush));
+
     m_activeToolId = EditorToolId::SculptBrush;
 }
 
@@ -231,6 +247,7 @@ uint32_t EditorSession::confirmPaste(World& world, const BlockRegistry& registry
         ? ("Paste Stack x" + std::to_string(cfg.stackCount))
         : std::string("Paste Clipboard");
 
+    const VoxelSelection* optSel = (!m_selection.empty()) ? &m_selection : nullptr;
     const uint32_t modified = m_clipboard.commitToWorld(
         world,
         m_pasteMoveTool->origin(),
@@ -240,7 +257,8 @@ uint32_t EditorSession::confirmPaste(World& world, const BlockRegistry& registry
         history,
         label,
         cfg.stackCount,
-        step);
+        step,
+        optSel);
 
     char buf[128];
     std::snprintf(buf, sizeof(buf), "Stamped %u voxel(s)%s",
@@ -269,20 +287,101 @@ void EditorSession::flipClipboardAxis(int axis) {
     m_pasteMoveTool->flipClipboardAxis(m_clipboard, axis);
 }
 
+uint32_t EditorSession::confirmActiveGhost(BlockId              activeHotbarBlock,
+                                           World&               world,
+                                           const BlockRegistry& registry,
+                                           EditHistory&         history) {
+    if (m_activeToolId == EditorToolId::PasteMove) {
+        return confirmPaste(world, registry, history);
+    }
+    if (m_activeToolId == EditorToolId::Shape && m_shapeTool) {
+        const uint32_t n = m_shapeTool->commitShape(
+            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history);
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Stamped %s (%u voxel(s))",
+                      ShapeTool::shapeKindName(m_shapeTool->settings().kind), n);
+        m_lastClipboardStatus = buf;
+        return n;
+    }
+    if (m_activeToolId == EditorToolId::Spline && m_splineTool) {
+        const uint32_t n = m_splineTool->commitSpline(
+            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history);
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Stamped Spline %s (%u voxel(s))",
+                      SplineTool::profileName(m_splineTool->settings().profile), n);
+        m_lastClipboardStatus = buf;
+        return n;
+    }
+    return 0;
+}
+
+bool EditorSession::cancelActivePreview(EditHistory& history) {
+    if (m_activeToolId == EditorToolId::PasteMove) {
+        cancelPastePreview(history);
+        return true;
+    }
+    if (m_activeToolId == EditorToolId::Shape && m_shapeTool && m_shapeTool->hasPlacement()) {
+        m_shapeTool->clearPlacement();
+        return true;
+    }
+    if (m_activeToolId == EditorToolId::Spline && m_splineTool && m_splineTool->hasNodes()) {
+        m_splineTool->clearNodes();
+        return true;
+    }
+    return false;
+}
+
 GhostPreviewInfo EditorSession::queryGhostPreview() const noexcept {
     GhostPreviewInfo info{};
-    if (m_activeToolId != EditorToolId::PasteMove || m_clipboard.empty() ||
-        !m_pasteMoveTool || !m_pasteMoveTool->hasOrigin()) {
+    if (m_activeToolId == EditorToolId::PasteMove && !m_clipboard.empty() &&
+        m_pasteMoveTool && m_pasteMoveTool->hasOrigin()) {
+        const auto& cfg = m_pasteMoveTool->settings();
+        info.visible    = true;
+        info.buffer     = &m_clipboard;
+        info.origin     = m_pasteMoveTool->origin();
+        info.stackCount = cfg.stackCount;
+        info.stackStep  = m_pasteMoveTool->computeStackStep(m_clipboard);
+        info.opacity    = cfg.previewOpacity;
+        info.tintColor  = { 0.30f, 0.85f, 1.0f };
+        info.revision   = m_clipboard.revision();
         return info;
     }
-    const auto& cfg = m_pasteMoveTool->settings();
-    info.visible    = true;
-    info.buffer     = &m_clipboard;
-    info.origin     = m_pasteMoveTool->origin();
-    info.stackCount = cfg.stackCount;
-    info.stackStep  = m_pasteMoveTool->computeStackStep(m_clipboard);
-    info.opacity    = cfg.previewOpacity;
-    info.revision   = m_clipboard.revision();
+    if (m_activeToolId == EditorToolId::Shape && m_shapeTool &&
+        m_shapeTool->hasPlacement() && !m_shapeTool->previewBuffer().empty()) {
+        info.visible    = true;
+        info.buffer     = &m_shapeTool->previewBuffer();
+        info.origin     = m_shapeTool->previewOrigin();
+        info.stackCount = 1;
+        info.stackStep  = { 0, 0, 0 };
+        info.opacity    = m_shapeTool->settings().previewOpacity;
+        info.tintColor  = { 0.25f, 0.96f, 0.72f };
+        info.revision   = m_shapeTool->previewBuffer().revision();
+        return info;
+    }
+    if (m_activeToolId == EditorToolId::Spline && m_splineTool &&
+        !m_splineTool->previewBuffer().empty()) {
+        info.visible    = true;
+        info.buffer     = &m_splineTool->previewBuffer();
+        info.origin     = m_splineTool->previewOrigin();
+        info.stackCount = 1;
+        info.stackStep  = { 0, 0, 0 };
+        info.opacity    = m_splineTool->settings().previewOpacity;
+        info.tintColor  = { 0.98f, 0.80f, 0.30f };
+        info.revision   = m_splineTool->previewBuffer().revision();
+        return info;
+    }
+    if (m_activeToolId == EditorToolId::Extrude && m_extrudeTool &&
+        m_extrudeTool->hasGhostPreview()) {
+        info.visible    = true;
+        info.buffer     = &m_extrudeTool->previewBuffer();
+        info.origin     = m_extrudeTool->previewOrigin();
+        info.stackCount = 1;
+        info.stackStep  = { 0, 0, 0 };
+        info.opacity    = m_extrudeTool->settings().previewOpacity;
+        info.tintColor  = { 1.0f, 0.85f, 0.28f };
+        info.revision   = m_extrudeTool->previewBuffer().revision();
+        return info;
+    }
     return info;
 }
 
