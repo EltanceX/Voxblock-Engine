@@ -14,7 +14,8 @@ void SculptBrushTool::onUpdate(const EditorFrameInput& input, EditorContext& ctx
                     ctx.world,
                     ctx.history,
                     &ctx.mask,
-                    &ctx.palette);
+                    &ctx.palette,
+                    &ctx.selection);
 }
 
 } // namespace voxel

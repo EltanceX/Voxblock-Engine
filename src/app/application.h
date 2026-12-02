@@ -133,8 +133,9 @@ private:
     bool              m_pendingBreakBlock     = false;
     bool              m_pendingPlaceBlock     = false;
     bool              m_pendingPickBlock      = false;
-    bool              m_pendingUndo           = false;
-    bool              m_pendingRedo           = false;
+    bool              m_pendingUndo            = false;
+    bool              m_pendingRedo            = false;
+    bool              m_pendingDeleteSelection = false;
     bool              m_spacePressedThisFrame = false;
     int               m_lastRenderDistance    = -1;
     uint64_t          m_resourcePackEpoch     = 0;

@@ -22,14 +22,21 @@ struct EditorUiContext {
 };
 
 struct EditorUiActions {
-    bool undoEdit              = false;
-    bool redoEdit              = false;
-    bool openCreativeInventory = false;
+    bool         undoEdit              = false;
+    bool         redoEdit              = false;
+    bool         openCreativeInventory = false;
+    bool         switchTool            = false;
+    EditorToolId targetTool            = EditorToolId::SculptBrush;
+    bool         executeRegionOp       = false;
+    RegionOpKind regionOpKind          = RegionOpKind::Fill;
+    bool         clearSelection        = false;
+    bool         setCornerAtCamera     = false;
+    int          cameraCornerIdx       = 0; // 0 = Pos1, 1 = Pos2
 };
 
 // Axiom-style Edit Mode UI (visible only in EngineMode::Edit):
-// - Left compact vertical tool strip
-// - Right inspector panel with Tool Settings, Global Block Palette, Global Mask, History, and Telemetry
+// - Left compact vertical tool strip (Selection tools + Sculpt brushes + Global toggles)
+// - Right inspector panel (Active Tool Settings, Selection & Region Ops, Block Palette, Global Mask, History, Telemetry)
 class EditorUi {
 public:
     EditorUi() = default;

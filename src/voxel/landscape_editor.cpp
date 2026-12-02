@@ -139,15 +139,16 @@ float computeColumnSlopeDeg(int wx, int wz, int surfY, const World& world) {
     return glm::degrees(std::atan(std::hypot(dhdx, dhdz)));
 }
 
-inline bool passesMask(const BlockMask*     mask,
-                       const glm::ivec3&    pos,
-                       BlockId              curId,
-                       float                slopeDeg,
-                       int                  exposedFlag,
-                       const BlockRegistry& registry,
-                       const World&         world) {
+inline bool passesMask(const BlockMask*      mask,
+                       const glm::ivec3&     pos,
+                       BlockId               curId,
+                       float                 slopeDeg,
+                       int                   exposedFlag,
+                       const BlockRegistry&  registry,
+                       const World&          world,
+                       const VoxelSelection* selection = nullptr) {
     if (!mask || !mask->enabled) return true;
-    return mask->matches(pos, curId, slopeDeg, exposedFlag, registry, world);
+    return mask->matches(pos, curId, slopeDeg, exposedFlag, registry, world, selection);
 }
 
 inline BlockId sampleBrushMaterial(const BlockPalette*  palette,
@@ -351,7 +352,7 @@ void LandscapeEditor::appendColumnHeightDelta(int                          wx,
         const glm::ivec3 wp{ wx, wy, wz };
         if (mask && mask->enabled) {
             const BlockId cur = world.getBlock(wp);
-            if (!mask->matches(wp, cur, columnSlopeDeg, exposedFlag, registry, world)) {
+            if (!mask->matches(wp, cur, columnSlopeDeg, exposedFlag, registry, world, m_activeSelection)) {
                 return;
             }
         }
@@ -619,7 +620,7 @@ void LandscapeEditor::applyPaint2D(const glm::ivec3&    center,
                 const glm::ivec3 p{ wx, wy, wz };
                 const BlockId cur = world.getBlock(p);
                 if (cur == Block::Air || !registry.get(cur).isSolid) continue;
-                if (!passesMask(mask, p, cur, colSlope, (d == 0) ? 1 : -1, registry, world)) {
+                if (!passesMask(mask, p, cur, colSlope, (d == 0) ? 1 : -1, registry, world, m_activeSelection)) {
                     continue;
                 }
                 const BlockId mat = sampleBrushMaterial(palette, p, colSlope, paintBlock, Block::Grass, registry);
@@ -725,7 +726,7 @@ void LandscapeEditor::applySculpt3D(float                dt,
 
                     const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
                     const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
-                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world, m_activeSelection)) {
                         continue;
                     }
 
@@ -755,7 +756,7 @@ void LandscapeEditor::applySculpt3D(float                dt,
 
                     const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
                     const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
-                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world, m_activeSelection)) {
                         continue;
                     }
 
@@ -853,7 +854,7 @@ void LandscapeEditor::applySmooth3D(float                dt,
 
                 const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
                 const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
-                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world, m_activeSelection)) {
                     continue;
                 }
 
@@ -948,7 +949,7 @@ void LandscapeEditor::applyFlatten3D(float                dt,
 
                 if (curSolid && sd > 0.35f) {
                     const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
-                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, -1, registry, world)) {
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, -1, registry, world, m_activeSelection)) {
                         continue;
                     }
                     // Above the flatten plane -> shave away smoothly
@@ -970,7 +971,7 @@ void LandscapeEditor::applyFlatten3D(float                dt,
                     if (!hasSolidNb) continue;
 
                     const float localSlope = needSlope ? BlockMask::slopeDegFromNormal(m_flattenPlaneNormal) : 0.0f;
-                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world)) {
+                    if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, 1, registry, world, m_activeSelection)) {
                         continue;
                     }
 
@@ -1068,7 +1069,7 @@ void LandscapeEditor::applyPaint3D(const glm::ivec3&    center,
 
                 const glm::ivec3 wp{ center.x + dx, wy, center.z + dz };
                 const float localSlope = needSlope ? computeGridSlopeDeg(m_solidGridScratch, dim, gx, gy, gz) : 0.0f;
-                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, exposed ? 1 : 0, registry, world)) {
+                if (!passesMask(mask, wp, m_blockGridScratch[idx], localSlope, exposed ? 1 : 0, registry, world, m_activeSelection)) {
                     continue;
                 }
 
@@ -1133,7 +1134,7 @@ void LandscapeEditor::applySphere(float                dt,
                     ? BlockMask::slopeDegFromNormal(glm::vec3(static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz)))
                     : 0.0f;
 
-                if (!passesMask(mask, p, cur, sphereSlope, -1, registry, world)) {
+                if (!passesMask(mask, p, cur, sphereSlope, -1, registry, world, m_activeSelection)) {
                     continue;
                 }
 
@@ -1158,20 +1159,22 @@ void LandscapeEditor::applySphere(float                dt,
     m_stampCooldownSec = std::clamp(0.18f - m_settings.strength * 0.13f, 0.04f, 0.18f);
 }
 
-void LandscapeEditor::update(float                dt,
-                             const RaycastHit&    hoverHit,
-                             bool                 lmbDown,
-                             bool                 shiftDown,
-                             bool                 altDown,
-                             bool                 allowStartStroke,
-                             BlockId              activeHotbarBlock,
-                             const BlockRegistry& registry,
-                             World&               world,
-                             EditHistory&         history,
-                             const BlockMask*     mask,
-                             const BlockPalette*  palette) {
-    m_lastHit       = hoverHit;
-    m_lastShiftDown = shiftDown;
+void LandscapeEditor::update(float                 dt,
+                             const RaycastHit&     hoverHit,
+                             bool                  lmbDown,
+                             bool                  shiftDown,
+                             bool                  altDown,
+                             bool                  allowStartStroke,
+                             BlockId               activeHotbarBlock,
+                             const BlockRegistry&  registry,
+                             World&                world,
+                             EditHistory&          history,
+                             const BlockMask*      mask,
+                             const BlockPalette*   palette,
+                             const VoxelSelection* selection) {
+    m_lastHit         = hoverHit;
+    m_lastShiftDown   = shiftDown;
+    m_activeSelection = selection;
 
     if (hoverHit.hit && m_settings.spaceMode == BrushSpaceMode::Surface3D) {
         const glm::vec3 rawNormal = estimateSurfaceNormal(

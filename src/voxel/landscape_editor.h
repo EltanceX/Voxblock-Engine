@@ -6,6 +6,7 @@
 #include "voxel/edit_history.h"
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
+#include "voxel/editor/voxel_selection.h"
 #include "voxel/raycast.h"
 #include "voxel/world.h"
 
@@ -72,18 +73,19 @@ public:
     void adjustRadius(float delta) noexcept;
 
     // Called every frame in Edit mode.
-    void update(float                dt,
-                const RaycastHit&    hoverHit,
-                bool                 lmbDown,
-                bool                 shiftDown,
-                bool                 altDown,
-                bool                 allowStartStroke,
-                BlockId              activeHotbarBlock,
-                const BlockRegistry& registry,
-                World&               world,
-                EditHistory&         history,
-                const BlockMask*     mask    = nullptr,
-                const BlockPalette*  palette = nullptr);
+    void update(float                 dt,
+                const RaycastHit&     hoverHit,
+                bool                  lmbDown,
+                bool                  shiftDown,
+                bool                  altDown,
+                bool                  allowStartStroke,
+                BlockId               activeHotbarBlock,
+                const BlockRegistry&  registry,
+                World&                world,
+                EditHistory&          history,
+                const BlockMask*      mask      = nullptr,
+                const BlockPalette*   palette   = nullptr,
+                const VoxelSelection* selection = nullptr);
 
     // Ends any in-progress stroke and commits pending edits to EditHistory.
     void finishStroke(EditHistory& history);
@@ -243,6 +245,7 @@ private:
     uint32_t               m_activeStrokeVoxelCount = 0;
     uint32_t               m_lastStrokeVoxelCount   = 0;
 
+    const VoxelSelection* m_activeSelection = nullptr;
     std::unordered_map<int64_t, ColumnHeightState>      m_strokeColumns;
     std::unordered_map<glm::ivec3, float, ChunkCoordHash> m_strokeDensity;
     std::vector<uint8_t>                                m_solidGridScratch;

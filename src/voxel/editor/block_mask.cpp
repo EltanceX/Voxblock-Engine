@@ -1,4 +1,5 @@
 #include "voxel/editor/block_mask.h"
+#include "voxel/editor/voxel_selection.h"
 #include "voxel/world.h"
 
 #include <glm/geometric.hpp>
@@ -136,34 +137,42 @@ bool BlockMask::removeBlock(BlockId id) noexcept {
     return true;
 }
 
-bool BlockMask::matches(const glm::ivec3&    pos,
-                        BlockId              currentBlock,
-                        float                optSlopeDeg,
-                        int                  optExposedSurface,
-                        const BlockRegistry& registry,
-                        const World&         world) const {
+bool BlockMask::matches(const glm::ivec3&     pos,
+                        BlockId               currentBlock,
+                        float                 optSlopeDeg,
+                        int                   optExposedSurface,
+                        const BlockRegistry&  registry,
+                        const World&          world,
+                        const VoxelSelection* optSelection) const {
     if (!enabled) {
         return true;
     }
 
     bool pass = true;
 
+    // 0. Selection clipping (Phase A1: restricts edits strictly inside active VoxelSelection)
+    if (restrictToSelection && optSelection && !optSelection->empty()) {
+        pass = optSelection->contains(pos);
+    }
+
     // 1. Block type filter
-    switch (blockMode) {
-        case MaskBlockMode::Any:
-            break;
-        case MaskBlockMode::AirOnly:
-            pass = (currentBlock == Block::Air);
-            break;
-        case MaskBlockMode::SolidOnly:
-            pass = (currentBlock != Block::Air && registry.get(currentBlock).isSolid);
-            break;
-        case MaskBlockMode::Whitelist:
-            pass = containsBlock(currentBlock);
-            break;
-        case MaskBlockMode::Blacklist:
-            pass = !containsBlock(currentBlock);
-            break;
+    if (pass) {
+        switch (blockMode) {
+            case MaskBlockMode::Any:
+                break;
+            case MaskBlockMode::AirOnly:
+                pass = (currentBlock == Block::Air);
+                break;
+            case MaskBlockMode::SolidOnly:
+                pass = (currentBlock != Block::Air && registry.get(currentBlock).isSolid);
+                break;
+            case MaskBlockMode::Whitelist:
+                pass = containsBlock(currentBlock);
+                break;
+            case MaskBlockMode::Blacklist:
+                pass = !containsBlock(currentBlock);
+                break;
+        }
     }
 
     // 2. World Y height interval
@@ -243,6 +252,9 @@ std::string BlockMask::summary(const BlockRegistry& registry) const {
             ? registry.get(requiredNeighbor).name
             : std::string("Block");
         append(std::string(invertNeighbor ? "!Near:" : "Near:") + nbName);
+    }
+    if (restrictToSelection) {
+        append("InSel");
     }
     if (out.empty()) {
         out = "All";

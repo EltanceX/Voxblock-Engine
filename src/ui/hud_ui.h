@@ -23,11 +23,14 @@ struct HudUiContext {
     bool                 playerOnGround     = false;
     bool                 playerInWater      = false;
     bool                 playerWaitingChunk = false;
-    const char*          editToolName       = nullptr;
-    const char*          editSpaceModeName  = nullptr;
-    float                editBrushRadius    = 0.0f;
-    bool                 editMaskActive     = false;
-    bool                 editPaletteActive  = false;
+    const char*          editToolName        = nullptr;
+    const char*          editSpaceModeName   = nullptr;
+    const char*          editToolHint        = nullptr;
+    float                editBrushRadius     = 0.0f;
+    bool                 editIsBrushTool     = true;
+    bool                 editMaskActive      = false;
+    bool                 editPaletteActive   = false;
+    uint64_t             editSelectionVoxels = 0;
 };
 
 struct HudUiActions {

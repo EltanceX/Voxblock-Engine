@@ -6,6 +6,15 @@ EditorSession::EditorSession() {
     auto sculpt  = std::make_unique<SculptBrushTool>();
     m_sculptTool = sculpt.get();
     m_tools.push_back(std::move(sculpt));
+
+    auto boxSel     = std::make_unique<BoxSelectTool>();
+    m_boxSelectTool = boxSel.get();
+    m_tools.push_back(std::move(boxSel));
+
+    auto magicSel     = std::make_unique<MagicSelectTool>();
+    m_magicSelectTool = magicSel.get();
+    m_tools.push_back(std::move(magicSel));
+
     m_activeToolId = EditorToolId::SculptBrush;
 }
 
@@ -30,6 +39,9 @@ void EditorSession::setActiveTool(EditorToolId toolId, EditHistory& history) {
     }
     if (findTool(toolId) != nullptr) {
         m_activeToolId = toolId;
+        if (toolId == EditorToolId::BoxSelect && m_boxSelectTool) {
+            m_boxSelectTool->syncCornersFromSelection(m_selection);
+        }
     }
 }
 
@@ -46,9 +58,19 @@ const char* EditorSession::activeToolName() const noexcept {
     return tool ? tool->name() : "Brush";
 }
 
+const char* EditorSession::activeToolShortHint() const noexcept {
+    const IEditorTool* tool = activeTool();
+    return tool ? tool->shortHint() : "";
+}
+
 float EditorSession::activeReachDistance() const noexcept {
     const IEditorTool* tool = activeTool();
     return tool ? tool->reachDistance() : 160.0f;
+}
+
+bool EditorSession::isInteracting() const noexcept {
+    const IEditorTool* tool = activeTool();
+    return tool ? tool->isInteracting() : false;
 }
 
 void EditorSession::update(const EditorFrameInput& input,
@@ -57,7 +79,7 @@ void EditorSession::update(const EditorFrameInput& input,
                            EditHistory&            history) {
     IEditorTool* tool = activeTool();
     if (!tool) return;
-    EditorContext ctx{ world, registry, history, m_mask, m_palette };
+    EditorContext ctx{ world, registry, history, m_mask, m_palette, m_selection };
     tool->onUpdate(input, ctx);
 }
 
@@ -71,6 +93,15 @@ void EditorSession::reset() {
     for (auto& t : m_tools) {
         if (t) t->onReset();
     }
+    m_selection.clear();
+    m_lastRegionOpResult = {};
+}
+
+void EditorSession::clearSelection() {
+    m_selection.clear();
+    if (m_boxSelectTool) {
+        m_boxSelectTool->onReset();
+    }
 }
 
 bool EditorSession::adjustActiveToolSize(float delta) {
@@ -81,9 +112,33 @@ bool EditorSession::adjustActiveToolSize(float delta) {
 }
 
 void EditorSession::appendPreviewLines(const World& world, DebugLineBatch& outLines) const {
+    if (!m_selection.empty()) {
+        const bool isSelTool = (m_activeToolId == EditorToolId::BoxSelect ||
+                                m_activeToolId == EditorToolId::MagicSelect);
+        m_selection.appendPreviewLines(outLines, isSelTool);
+    }
     if (const IEditorTool* tool = activeTool()) {
         tool->appendPreviewLines(world, outLines);
     }
+}
+
+RegionOpResult EditorSession::executeRegionOp(RegionOpKind         kind,
+                                              BlockId              activeHotbarBlock,
+                                              World&               world,
+                                              const BlockRegistry& registry,
+                                              EditHistory&         history) {
+    finishActiveAction(history);
+    m_lastRegionOpResult = RegionOps::execute(
+        kind,
+        m_regionOpParams,
+        m_selection,
+        activeHotbarBlock,
+        m_mask,
+        m_palette,
+        registry,
+        world,
+        history);
+    return m_lastRegionOpResult;
 }
 
 } // namespace voxel

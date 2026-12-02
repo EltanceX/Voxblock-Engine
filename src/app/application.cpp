@@ -765,6 +765,11 @@ bool Application::init(const EngineConfig& config) {
                     (m_camera.isCursorLocked() || m_camera.isRmbDragging() || !m_debugUi.wantsKeyboard())) {
                     m_spacePressedThisFrame = true;
                 }
+            } else if (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() &&
+                    !m_debugUi.wantsTextInput() && !m_editorSession.selection().empty()) {
+                    m_pendingDeleteSelection = true;
+                }
             } else if (key == GLFW_KEY_ESCAPE) {
                 if (m_hudUi.isInventoryOpen()) {
                     if (auto targetLock = m_hudUi.closeInventory()) {
@@ -772,6 +777,8 @@ bool Application::init(const EngineConfig& config) {
                     }
                 } else if (m_camera.isCursorLocked()) {
                     m_camera.setCursorLocked(m_window.handle(), false);
+                } else if (m_mode == EngineMode::Edit && !m_editorSession.selection().empty()) {
+                    m_editorSession.clearSelection();
                 } else {
                     m_window.requestClose();
                 }
@@ -1111,7 +1118,7 @@ int Application::run() {
 
             RaycastHit editHit{};
             const bool suppressHover = m_hudUi.isInventoryOpen() ||
-                                       (!m_editorSession.sculptEditor().isStrokeActive() && uiCapturesMouse);
+                                       (!m_editorSession.isInteracting() && uiCapturesMouse);
             if (!suppressHover) {
                 editHit = raycastVoxelDDA(
                     rayOrigin,
@@ -1141,6 +1148,7 @@ int Application::run() {
             EditorFrameInput editInput{};
             editInput.dt                = dt;
             editInput.hoverHit          = editHit;
+            editInput.cameraPos         = m_camera.position();
             editInput.rayOrigin         = rayOrigin;
             editInput.rayDir            = rayDir;
             editInput.lmbDown           = lmbDown;
@@ -1155,6 +1163,19 @@ int Application::run() {
             m_editLmbWasDown            = lmbDown;
 
             m_editorSession.update(editInput, m_world, m_blockRegistry, m_editHistory);
+
+            if (m_pendingDeleteSelection) {
+                m_pendingDeleteSelection = false;
+                const RegionOpResult delRes = m_editorSession.executeRegionOp(
+                    RegionOpKind::Delete,
+                    m_interaction.activeBlock(m_itemRegistry),
+                    m_world,
+                    m_blockRegistry,
+                    m_editHistory);
+                if (!delRes.message.empty()) {
+                    log::info("RegionOp: %s", delRes.message.c_str());
+                }
+            }
         }
 
         if (m_pendingUndo) {
@@ -1321,11 +1342,14 @@ int Application::run() {
         hudCtx.playerOnGround     = m_player.isOnGround();
         hudCtx.playerInWater      = m_player.isInWater();
         hudCtx.playerWaitingChunk = m_player.isWaitingForChunk();
-        hudCtx.editToolName       = m_editorSession.activeToolName();
-        hudCtx.editSpaceModeName  = LandscapeEditor::spaceModeName(m_editorSession.sculptEditor().settings().spaceMode);
-        hudCtx.editBrushRadius    = m_editorSession.sculptEditor().settings().radius;
-        hudCtx.editMaskActive     = m_editorSession.mask().isActive();
-        hudCtx.editPaletteActive  = m_editorSession.palette().isMultiBlockActive();
+        hudCtx.editToolName        = m_editorSession.activeToolName();
+        hudCtx.editSpaceModeName   = LandscapeEditor::spaceModeName(m_editorSession.sculptEditor().settings().spaceMode);
+        hudCtx.editToolHint        = m_editorSession.activeToolShortHint();
+        hudCtx.editBrushRadius     = m_editorSession.sculptEditor().settings().radius;
+        hudCtx.editIsBrushTool     = (m_editorSession.activeToolId() == EditorToolId::SculptBrush);
+        hudCtx.editMaskActive      = m_editorSession.mask().isActive();
+        hudCtx.editPaletteActive   = m_editorSession.palette().isMultiBlockActive();
+        hudCtx.editSelectionVoxels = m_editorSession.selection().voxelCount();
 
         const HudUiActions hudActions = m_hudUi.buildWidgets(m_interaction, hudCtx);
         if (hudActions.requestCursorLockChange) {
@@ -1348,6 +1372,39 @@ int Application::run() {
             editorCtx.nextRedoLabel      = m_editHistory.nextRedoLabel();
 
             const EditorUiActions editorActions = m_editorUi.buildWidgets(m_editorSession, editorCtx);
+            if (editorActions.switchTool) {
+                m_editorSession.setActiveTool(editorActions.targetTool, m_editHistory);
+            }
+            if (editorActions.clearSelection) {
+                m_editorSession.clearSelection();
+            }
+            if (editorActions.setCornerAtCamera) {
+                const glm::ivec3 camVoxel(
+                    static_cast<int>(std::floor(m_camera.position().x)),
+                    static_cast<int>(std::floor(m_camera.position().y)),
+                    static_cast<int>(std::floor(m_camera.position().z)));
+                auto& sel = m_editorSession.selection();
+                auto& box = m_editorSession.boxSelectTool();
+                if (sel.empty()) {
+                    sel.setBox(camVoxel, camVoxel);
+                } else {
+                    const glm::ivec3 p1 = (editorActions.cameraCornerIdx == 0) ? camVoxel : box.pos1();
+                    const glm::ivec3 p2 = (editorActions.cameraCornerIdx == 1) ? camVoxel : box.pos2();
+                    sel.setBox(p1, p2);
+                }
+                box.syncCornersFromSelection(sel);
+            }
+            if (editorActions.executeRegionOp) {
+                const RegionOpResult opRes = m_editorSession.executeRegionOp(
+                    editorActions.regionOpKind,
+                    m_interaction.activeBlock(m_itemRegistry),
+                    m_world,
+                    m_blockRegistry,
+                    m_editHistory);
+                if (!opRes.message.empty()) {
+                    log::info("RegionOp: %s", opRes.message.c_str());
+                }
+            }
             if (editorActions.undoEdit) {
                 const uint32_t restored = m_editHistory.undo(m_world);
                 if (restored > 0) {

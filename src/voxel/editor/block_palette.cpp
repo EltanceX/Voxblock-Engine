@@ -154,7 +154,7 @@ BlockId BlockPalette::sample(const glm::ivec3&    pos,
                              BlockId              fallbackBlock,
                              const BlockRegistry& registry) const {
     const BlockId singleFallback = (activeHotbarBlock != Block::Air && activeHotbarBlock < registry.count() &&
-                                    registry.get(activeHotbarBlock).isSolid)
+                                    registry.get(activeHotbarBlock).renderLayer != BlockRenderLayer::None)
         ? activeHotbarBlock
         : fallbackBlock;
 

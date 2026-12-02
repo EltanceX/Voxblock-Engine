@@ -5,6 +5,7 @@
 #include "voxel/edit_history.h"
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
+#include "voxel/editor/voxel_selection.h"
 #include "voxel/raycast.h"
 #include "voxel/world.h"
 
@@ -15,8 +16,9 @@
 namespace voxel {
 
 enum class EditorToolId : uint8_t {
-    SculptBrush = 0 // Phase A0: 3D/2.5D Sculpt, Smooth, Flatten, Paint, Sphere
-    // Phase A1+: BoxSelect, MagicSelect
+    SculptBrush = 0, // Phase A0: 3D/2.5D Sculpt, Smooth, Flatten, Paint, Sphere
+    BoxSelect   = 1, // Phase A1: 3D Box Selection + Interactive 3D Gizmo
+    MagicSelect = 2  // Phase A1: 3D Flood-Fill Magic Wand Selection
     // Phase A2+: PasteMove
     // Phase A3+: Shape, Spline, Extrude, ErodeRock, Clutter
 };
@@ -24,6 +26,7 @@ enum class EditorToolId : uint8_t {
 struct EditorFrameInput {
     float      dt                = 0.0f;
     RaycastHit hoverHit{};
+    glm::vec3  cameraPos{ 0.0f };
     glm::vec3  rayOrigin{ 0.0f };
     glm::vec3  rayDir{ 0.0f, 0.0f, -1.0f };
     bool       lmbDown           = false;
@@ -43,6 +46,7 @@ struct EditorContext {
     EditHistory&         history;
     BlockMask&           mask;
     BlockPalette&        palette;
+    VoxelSelection&      selection;
 };
 
 // Plugin-style Edit-mode tool interface (strictly Vulkan & GLFW agnostic).
@@ -54,6 +58,7 @@ public:
     virtual const char*  name() const noexcept = 0;
     virtual const char*  shortHint() const noexcept = 0;
     virtual float        reachDistance() const noexcept { return 160.0f; }
+    virtual bool         isInteracting() const noexcept { return false; }
 
     virtual void onDeactivate(EditHistory& history) { (void)history; }
     virtual void onReset() {}

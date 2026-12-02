@@ -149,7 +149,7 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
 
     const bool interactive = (!ctx.cursorLocked || m_inventoryOpen);
 
-    char statusBuf[80] = "FREE CAM";
+    char statusBuf[112] = "FREE CAM";
     ImVec4 statusCol(0.98f, 0.78f, 0.36f, 1.0f);
     if (ctx.mode == EngineMode::Play) {
         if (ctx.playerWaitingChunk) {
@@ -171,12 +171,16 @@ void HudUi::drawModeBar(const HudUiContext& ctx, HudUiActions& actions) const {
     } else if (ctx.editToolName && ctx.editToolName[0] != '\0') {
         const char* maskTag = ctx.editMaskActive ? " [MASK]" : "";
         const char* mixTag  = ctx.editPaletteActive ? " [MIX]" : "";
-        if (ctx.editSpaceModeName && ctx.editSpaceModeName[0] != '\0') {
-            std::snprintf(statusBuf, sizeof(statusBuf), "%s [%s] R=%.1f%s%s",
-                          ctx.editToolName, ctx.editSpaceModeName, ctx.editBrushRadius, maskTag, mixTag);
+        char selTag[32]     = "";
+        if (ctx.editSelectionVoxels > 0) {
+            std::snprintf(selTag, sizeof(selTag), " [SEL:%llu]", static_cast<unsigned long long>(ctx.editSelectionVoxels));
+        }
+        if (ctx.editIsBrushTool && ctx.editSpaceModeName && ctx.editSpaceModeName[0] != '\0') {
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s [%s] R=%.1f%s%s%s",
+                          ctx.editToolName, ctx.editSpaceModeName, ctx.editBrushRadius, selTag, maskTag, mixTag);
         } else {
-            std::snprintf(statusBuf, sizeof(statusBuf), "%s  R=%.1f%s%s",
-                          ctx.editToolName, ctx.editBrushRadius, maskTag, mixTag);
+            std::snprintf(statusBuf, sizeof(statusBuf), "%s%s%s%s",
+                          ctx.editToolName, selTag, maskTag, mixTag);
         }
     }
     const char* statusText = statusBuf;
@@ -304,10 +308,16 @@ void HudUi::drawHotbar(InteractionState& interaction, const HudUiContext& ctx) {
         } else if (ctx.mode == EngineMode::Edit) {
             const char* toolStr = (ctx.editToolName && ctx.editToolName[0] != '\0') ? ctx.editToolName : "Brush";
             const char* matStr  = ctx.editPaletteActive ? "Palette Mix" : activeDef.name.c_str();
-            const char* maskStr = ctx.editMaskActive ? " | MASK ON" : "";
-            std::snprintf(caption, sizeof(caption),
-                          "[Edit: %s | %s%s]  LMB: Apply | Shift+LMB: Invert | WASD/Space/Q,C: Fly | [/]: Size | Ctrl+Z: Undo | F2: Play",
-                          toolStr, matStr, maskStr);
+            const char* maskStr = ctx.editMaskActive ? " | MASK" : "";
+            if (!ctx.editIsBrushTool && ctx.editToolHint && ctx.editToolHint[0] != '\0') {
+                std::snprintf(caption, sizeof(caption),
+                              "[Edit: %s%s]  %s | Del: Clear Voxels | Esc: Clear Sel | F2: Play",
+                              toolStr, maskStr, ctx.editToolHint);
+            } else {
+                std::snprintf(caption, sizeof(caption),
+                              "[Edit: %s | %s%s]  LMB: Apply | Shift+LMB: Invert | WASD/Space/Q,C: Fly | [/]: Size | Ctrl+Z: Undo | F2: Play",
+                              toolStr, matStr, maskStr);
+            }
         } else if (ctx.cursorLocked) {
             const char* flyHint = ctx.playerFlying ? "2xSpace: Land | Space/Shift: Up/Down" : "2xSpace: Fly";
             if (activeDef.kind == ItemKind::Block) {

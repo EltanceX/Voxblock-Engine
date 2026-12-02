@@ -14,6 +14,7 @@ public:
     const char*  name() const noexcept override { return LandscapeEditor::toolName(m_editor.settings().tool); }
     const char*  shortHint() const noexcept override { return "LMB: Apply | Shift+LMB: Invert | [/] or Alt+Wheel: Size"; }
     float        reachDistance() const noexcept override { return m_editor.settings().reachDistance; }
+    bool         isInteracting() const noexcept override { return m_editor.isStrokeActive(); }
 
     void onDeactivate(EditHistory& history) override { m_editor.finishStroke(history); }
     void onReset() override { m_editor.reset(); }

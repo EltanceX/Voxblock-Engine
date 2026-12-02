@@ -11,6 +11,7 @@
 
 namespace voxel {
 
+class VoxelSelection;
 class World;
 
 enum class MaskBlockMode : uint8_t {
@@ -64,12 +65,14 @@ struct BlockMask {
     // Evaluates whether a voxel at `pos` (currently holding `currentBlock`) passes all enabled rules.
     // `optSlopeDeg`: pass precomputed surface slope angle in degrees (0..180), or < 0 to auto-estimate if needed.
     // `optExposedSurface`: pass 0 (interior), 1 (exposed surface), or -1 to query 6-neighbors from `world` if needed.
-    bool matches(const glm::ivec3&    pos,
-                 BlockId              currentBlock,
-                 float                optSlopeDeg,
-                 int                  optExposedSurface,
-                 const BlockRegistry& registry,
-                 const World&         world) const;
+    // `optSelection`: optional active VoxelSelection (checked when `restrictToSelection` is enabled).
+    bool matches(const glm::ivec3&     pos,
+                 BlockId               currentBlock,
+                 float                 optSlopeDeg,
+                 int                   optExposedSurface,
+                 const BlockRegistry&  registry,
+                 const World&          world,
+                 const VoxelSelection* optSelection = nullptr) const;
 
     std::string summary(const BlockRegistry& registry) const;
 };

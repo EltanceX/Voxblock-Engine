@@ -81,6 +81,10 @@ add_executable(voxel_engine
     src/voxel/edit_history.cpp
     src/voxel/editor/block_mask.cpp
     src/voxel/editor/block_palette.cpp
+    src/voxel/editor/voxel_selection.cpp
+    src/voxel/editor/transform_gizmo.cpp
+    src/voxel/editor/select_tools.cpp
+    src/voxel/editor/region_ops.cpp
     src/voxel/editor/sculpt_brush_tool.cpp
     src/voxel/editor/editor_session.cpp
     src/voxel/landscape_editor.cpp
