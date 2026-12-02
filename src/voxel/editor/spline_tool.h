@@ -76,7 +76,8 @@ public:
                           const BlockMask&      mask,
                           const VoxelSelection& selection,
                           const BlockRegistry&  registry,
-                          EditHistory&          history);
+                          EditHistory&          history,
+                          const SymmetryState*  optSymmetry = nullptr);
 
     const VoxelBuffer& previewBuffer() const noexcept { return m_previewBuffer; }
     glm::ivec3         previewOrigin() const noexcept { return m_previewOrigin; }

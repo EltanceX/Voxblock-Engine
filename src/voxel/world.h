@@ -115,6 +115,13 @@ public:
     // Snapshots all currently loaded non-empty chunk voxel data (for M9 standalone export).
     std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkVoxelData>>> snapshotLoadedChunks() const;
 
+    // Zero-copy CoW snapshot of chunks overlapping [minChunk..maxChunk] (for Phase A4 async large-selection ops).
+    std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkVoxelData>, ChunkCoordHash>
+    snapshotChunksInBounds(const ChunkCoord& minChunk, const ChunkCoord& maxChunk) const;
+
+    // Submits a background task onto the World's PriorityThreadPool (runs inline if pool is inactive).
+    void enqueueBackgroundTask(int32_t priority, std::function<void()> task);
+
     // Tracks all ChunkCoords modified via setBlock() since world open (for M9 non-destructive patch export).
     const std::unordered_set<ChunkCoord, ChunkCoordHash>& editedChunks() const noexcept { return m_editedChunks; }
     void setEditedChunks(std::vector<ChunkCoord> coords);

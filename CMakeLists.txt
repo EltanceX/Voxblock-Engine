@@ -72,6 +72,7 @@ add_executable(voxel_engine
     src/io/sc_world_codec.cpp
     src/io/world_persistence.cpp
     src/io/blueprint_codec.cpp
+    src/io/schematic_codec.cpp
     src/assets/mini_json.cpp
     src/assets/zip_reader.cpp
     src/assets/pack_archive.cpp
@@ -84,6 +85,7 @@ add_executable(voxel_engine
     src/voxel/edit_history.cpp
     src/voxel/editor/block_mask.cpp
     src/voxel/editor/block_palette.cpp
+    src/voxel/editor/symmetry.cpp
     src/voxel/editor/voxel_selection.cpp
     src/voxel/editor/transform_gizmo.cpp
     src/voxel/editor/select_tools.cpp

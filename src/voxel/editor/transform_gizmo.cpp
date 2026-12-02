@@ -319,6 +319,9 @@ void TransformGizmo3D::appendLines(const glm::vec3& boxMinWorld,
                                    DebugLineBatch&  outLines) const {
     if (m_mode == GizmoMode::Hidden) return;
 
+    // Render all 3D Gizmo handles in depth-always overlay mode so they stay crisp above large Ghost Previews & terrain.
+    const DebugLineBatch::OverlayScope overlayScope(outLines);
+
     std::vector<HandleGeom> handles;
     handles.reserve(9);
     buildHandleGeoms(boxMinWorld, boxMaxWorld, allowResizeHandles, cameraPos, handles);

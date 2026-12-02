@@ -1,5 +1,6 @@
 #include "app/application.h"
 #include "core/log.h"
+#include "io/schematic_codec.h"
 #include "voxel/raycast.h"
 
 #define GLFW_INCLUDE_VULKAN
@@ -1224,6 +1225,12 @@ int Application::run() {
 
             m_editorSession.update(editInput, m_world, m_blockRegistry, m_editHistory);
 
+            if (auto asyncDone = m_editorSession.pollAsyncRegionOp(m_world, m_editHistory)) {
+                if (!asyncDone->message.empty()) {
+                    log::info("Async RegionOp: %s", asyncDone->message.c_str());
+                }
+            }
+
             if (m_pendingDeleteSelection) {
                 m_pendingDeleteSelection = false;
                 const RegionOpResult delRes = m_editorSession.executeRegionOp(
@@ -1555,15 +1562,25 @@ int Application::run() {
                     m_lastBlueprintStatus = "Save failed: no non-air blocks to save";
                 } else {
                     const std::string safeStem = sanitizeWorldFolderName(editorActions.blueprintName);
-                    const std::filesystem::path dstFile = m_blueprintsRootDir / pathFromUtf8(safeStem + ".vxstruct");
-                    std::string errMsg;
-                    m_lastBlueprintOk = BlueprintCodec::saveFile(
-                        dstFile, *srcBuf, m_blockRegistry, editorActions.blueprintName, "Player", &errMsg);
-                    if (m_lastBlueprintOk) {
-                        m_lastBlueprintStatus = "Saved: " + safeStem + ".vxstruct";
-                        refreshBlueprintsList();
+                    std::string       errMsg;
+                    if (editorActions.saveBlueprintFormat == BlueprintFormat::SpongeSchem) {
+                        const std::filesystem::path dstFile = m_blueprintsRootDir / pathFromUtf8(safeStem + ".schem");
+                        m_lastBlueprintOk = SchematicCodec::saveSchem(
+                            dstFile, *srcBuf, m_blockRegistry, editorActions.blueprintName, "Player", &errMsg);
+                        m_lastBlueprintStatus = m_lastBlueprintOk ? ("Exported: " + safeStem + ".schem") : ("Export failed: " + errMsg);
+                    } else if (editorActions.saveBlueprintFormat == BlueprintFormat::Litematic) {
+                        const std::filesystem::path dstFile = m_blueprintsRootDir / pathFromUtf8(safeStem + ".litematic");
+                        m_lastBlueprintOk = SchematicCodec::saveLitematic(
+                            dstFile, *srcBuf, m_blockRegistry, editorActions.blueprintName, "Player", &errMsg);
+                        m_lastBlueprintStatus = m_lastBlueprintOk ? ("Exported: " + safeStem + ".litematic") : ("Export failed: " + errMsg);
                     } else {
-                        m_lastBlueprintStatus = "Save failed: " + errMsg;
+                        const std::filesystem::path dstFile = m_blueprintsRootDir / pathFromUtf8(safeStem + ".vxstruct");
+                        m_lastBlueprintOk = BlueprintCodec::saveFile(
+                            dstFile, *srcBuf, m_blockRegistry, editorActions.blueprintName, "Player", &errMsg);
+                        m_lastBlueprintStatus = m_lastBlueprintOk ? ("Saved: " + safeStem + ".vxstruct") : ("Save failed: " + errMsg);
+                    }
+                    if (m_lastBlueprintOk) {
+                        refreshBlueprintsList();
                     }
                 }
             }
@@ -1573,15 +1590,31 @@ int Application::run() {
             if (editorActions.loadBlueprint && !editorActions.targetBlueprintPath.empty()) {
                 BlueprintInfo loadedInfo{};
                 std::string   errMsg;
-                if (BlueprintCodec::loadFile(editorActions.targetBlueprintPath, m_blockRegistry,
-                                             m_editorSession.clipboard(), &loadedInfo, &errMsg)) {
+                if (BlueprintCodec::loadAnyFile(editorActions.targetBlueprintPath, m_blockRegistry,
+                                                m_editorSession.clipboard(), &loadedInfo, &errMsg)) {
                     m_lastBlueprintOk     = true;
-                    m_lastBlueprintStatus = "Loaded: " + loadedInfo.name;
+                    m_lastBlueprintStatus = std::string("Loaded [") +
+                                            BlueprintCodec::formatBadge(loadedInfo.format) + "]: " + loadedInfo.name;
                     m_editorSession.beginPastePreview(suggestedPasteOrigin(), m_editHistory);
                 } else {
                     m_lastBlueprintOk     = false;
                     m_lastBlueprintStatus = "Load failed: " + errMsg;
                 }
+            }
+            if (editorActions.cancelAsyncRegionOp) {
+                m_editorSession.cancelAsyncRegionOp();
+            }
+            if (editorActions.setSymmetryAtCamera) {
+                m_editorSession.symmetry().origin = {
+                    static_cast<int>(std::floor(m_camera.position().x)),
+                    static_cast<int>(std::floor(m_camera.position().y)),
+                    static_cast<int>(std::floor(m_camera.position().z))
+                };
+            }
+            if (editorActions.setSymmetryAtSelection && !m_editorSession.selection().empty()) {
+                const glm::ivec3 lo = m_editorSession.selection().minPos();
+                const glm::ivec3 hi = m_editorSession.selection().maxPos();
+                m_editorSession.symmetry().origin = (lo + hi) / 2;
             }
             if (editorActions.confirmShape) {
                 const uint32_t stamped = m_editorSession.confirmActiveGhost(
@@ -1606,8 +1639,8 @@ int Application::run() {
                 VoxelBuffer   clutterBuf;
                 BlueprintInfo bpInfo{};
                 std::string   errMsg;
-                if (BlueprintCodec::loadFile(editorActions.targetClutterBlueprintPath, m_blockRegistry,
-                                             clutterBuf, &bpInfo, &errMsg)) {
+                if (BlueprintCodec::loadAnyFile(editorActions.targetClutterBlueprintPath, m_blockRegistry,
+                                                clutterBuf, &bpInfo, &errMsg)) {
                     clutterBuf.cropToNonAir();
                     m_editorSession.advancedBrushTool().setClutterBlueprint(std::move(clutterBuf), bpInfo.name);
                     m_lastBlueprintOk     = true;
@@ -1771,7 +1804,8 @@ int Application::run() {
         }
 
         const bool ok = m_renderer.renderFrame(
-            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, m_debugLines.vertices(),
+            elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings,
+            m_debugLines.vertices(), m_debugLines.overlayVertices(),
             heldItemParams, ghostParams,
             [this](VkCommandBuffer cmd) {
                 m_debugUi.endFrameAndRender(cmd);

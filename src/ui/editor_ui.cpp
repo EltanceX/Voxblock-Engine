@@ -264,6 +264,23 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Multi-Block Palette Mix");
 
+        auto&      sym   = session.symmetry();
+        const bool symOn = sym.isActive();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              symOn ? ImVec4(0.74f, 0.24f, 0.62f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.85f));
+        const char* symLbl = symOn ? SymmetryState::shortModeBadge(sym.mode) : "Sym: OFF";
+        if (ImGui::Button(symLbl, ImVec2(btnW, 22.0f))) {
+            const uint8_t next = (static_cast<uint8_t>(sym.mode) + 1u) % 5u;
+            sym.mode = static_cast<SymmetryMode>(next);
+            if (sym.isActive() && sym.origin == glm::ivec3(0, 64, 0)) {
+                actions.setSymmetryAtCamera = true;
+            }
+        }
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Cycle Global Symmetry (Off -> X -> Z -> XZ 4x -> Radial 4x)");
+        }
+
         if (!session.selection().empty()) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.22f, 0.24f, 0.92f));
             if (ImGui::Button("Clear Sel", ImVec2(btnW, 22.0f))) {
@@ -416,6 +433,19 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
     ImGui::SliderInt("Wall/Shell Thick##RegThick", &opParams.thickness, 1, 6);
     ImGui::SliderInt("Overlay Depth##RegOvl", &opParams.overlayDepth, 1, 5);
     ImGui::SliderInt("Smooth Iters##RegSm", &opParams.smoothIterations, 1, 5);
+    ImGui::Checkbox("Async ThreadPool (>100k voxels)##RegAsync", &opParams.autoAsyncLargeOps);
+
+    if (session.hasActiveAsyncRegionOp()) {
+        const float pct = session.asyncRegionOpProgress();
+        char        progBuf[96];
+        std::snprintf(progBuf, sizeof(progBuf), "%s  %.0f%%",
+                      session.asyncRegionOpLabel().c_str(), pct * 100.0f);
+        ImGui::ProgressBar(pct, ImVec2(ImGui::GetContentRegionAvail().x - 66.0f, 20.0f), progBuf);
+        ImGui::SameLine(0.0f, 6.0f);
+        if (ImGui::Button("Cancel##AsyncCancel", ImVec2(60.0f, 20.0f))) {
+            actions.cancelAsyncRegionOp = true;
+        }
+    }
 
     ImGui::Checkbox("Replace Using Global Mask Only##RegRepMask", &opParams.replaceUseMaskOnly);
     if (!opParams.replaceUseMaskOnly) {
@@ -442,13 +472,69 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
     }
 }
 
+void drawSymmetrySection(EditorSession& session, EditorUiActions& actions) {
+    auto&      sym   = session.symmetry();
+    const bool symOn = sym.isActive();
+
+    char headerLabel[96];
+    std::snprintf(headerLabel, sizeof(headerLabel),
+                  "Symmetry  [%s]###AxiomSymmetrySection",
+                  SymmetryState::modeName(sym.mode));
+
+    if (symOn) {
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.58f, 0.20f, 0.48f, 0.90f));
+    }
+    const bool open = ImGui::CollapsingHeader(headerLabel, symOn ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    if (symOn) {
+        ImGui::PopStyleColor();
+    }
+    if (!open) return;
+
+    const char* modeNames[5] = {
+        "Off",
+        "Mirror X (2x)",
+        "Mirror Z (2x)",
+        "Mirror XZ (4x)",
+        "Radial 90 deg (4x)"
+    };
+    int mIdx = static_cast<int>(sym.mode);
+    if (ImGui::Combo("Mode##SymMode", &mIdx, modeNames, 5)) {
+        sym.mode = static_cast<SymmetryMode>(mIdx);
+        if (!sym.isActive()) sym.resetGizmo();
+    }
+
+    if (!sym.isActive()) {
+        ImGui::TextDisabled("Enable Mirror or Radial symmetry to mirror every brush, Shape, Spline, Paste & Extrude.");
+        return;
+    }
+
+    ImGui::DragInt3("Center XYZ##SymOrigin", &sym.origin.x, 0.5f);
+    if (ImGui::SmallButton("Center @ Camera##SymCam")) {
+        actions.setSymmetryAtCamera = true;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(session.selection().empty());
+    if (ImGui::SmallButton("Center @ Selection##SymSel")) {
+        actions.setSymmetryAtSelection = true;
+    }
+    ImGui::EndDisabled();
+
+    ImGui::Checkbox("Drag Center with 3D Gizmo##SymGizmo", &sym.editOriginGizmo);
+    ImGui::Checkbox("Even-Width Pivot (+0.5 Edge)##SymHalf", &sym.halfBlockCenter);
+    ImGui::Checkbox("Show Mirror Reference Planes##SymPlanes", &sym.showReferencePlanes);
+    if (sym.showReferencePlanes) {
+        ImGui::SliderFloat("Plane Radius##SymExt", &sym.planeExtent, 8.0f, 64.0f, "%.0f");
+    }
+}
+
 void drawBlueprintsSection(EditorSession&         session,
                            const EditorUiContext& ctx,
                            char                   (&nameBuf)[64],
+                           BlueprintFormat&       saveFormat,
                            EditorUiActions&       actions) {
     const size_t bpCount = ctx.blueprints ? ctx.blueprints->size() : 0u;
     char headerLabel[96];
-    std::snprintf(headerLabel, sizeof(headerLabel), "Blueprints  (%zu saved)###AxiomBlueprintsSection", bpCount);
+    std::snprintf(headerLabel, sizeof(headerLabel), "Blueprints & Schematics  (%zu)###AxiomBlueprintsSection", bpCount);
 
     if (!ImGui::CollapsingHeader(headerLabel)) {
         return;
@@ -457,11 +543,22 @@ void drawBlueprintsSection(EditorSession&         session,
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputText("##BpNameInput", nameBuf, sizeof(nameBuf));
 
+    const char* fmtLabels[3] = {
+        "Native (.vxstruct)",
+        "MC Sponge v2 (.schem)",
+        "Litematica v6 (.litematic)"
+    };
+    int fmtIdx = static_cast<int>(saveFormat);
+    if (ImGui::Combo("Export Format##BpFmt", &fmtIdx, fmtLabels, 3)) {
+        saveFormat = static_cast<BlueprintFormat>(fmtIdx);
+    }
+
     const float halfW = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
     ImGui::BeginDisabled(session.selection().empty() || nameBuf[0] == '\0');
     if (ImGui::Button("Save Selection", ImVec2(halfW, 24.0f))) {
         actions.saveBlueprintFromSelection = true;
         actions.blueprintName              = nameBuf;
+        actions.saveBlueprintFormat        = saveFormat;
     }
     ImGui::EndDisabled();
     ImGui::SameLine(0.0f, 6.0f);
@@ -469,26 +566,37 @@ void drawBlueprintsSection(EditorSession&         session,
     if (ImGui::Button("Save Clipboard", ImVec2(halfW, 24.0f))) {
         actions.saveBlueprintFromClipboard = true;
         actions.blueprintName              = nameBuf;
+        actions.saveBlueprintFormat        = saveFormat;
     }
     ImGui::EndDisabled();
 
     if (ImGui::SmallButton("Refresh blueprints/")) {
         actions.refreshBlueprints = true;
     }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Supports .vxstruct / .schem / .litematic");
+
     if (!ctx.lastBlueprintStatus.empty()) {
         ImGui::TextColored(ctx.lastBlueprintOk ? ImVec4(0.38f, 0.94f, 0.56f, 1.0f) : ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
                            "%s", ctx.lastBlueprintStatus.c_str());
     }
 
     if (ctx.blueprints) {
-        if (ImGui::BeginChild("BlueprintsList", ImVec2(0.0f, 118.0f), true)) {
+        if (ImGui::BeginChild("BlueprintsList", ImVec2(0.0f, 124.0f), true)) {
             if (ctx.blueprints->empty()) {
-                ImGui::TextDisabled("No .vxstruct blueprints yet. Select a build and click Save Selection!");
+                ImGui::TextDisabled("Drop .vxstruct / .schem / .litematic files into blueprints/ or Save Selection!");
             } else {
                 for (size_t i = 0; i < ctx.blueprints->size(); ++i) {
                     const BlueprintInfo& bp = (*ctx.blueprints)[i];
                     ImGui::PushID(static_cast<int>(i));
-                    ImGui::Text("%s (%dx%dx%d, %u)", bp.name.c_str(), bp.size.x, bp.size.y, bp.size.z, bp.nonAirCount);
+
+                    ImVec4 badgeCol{ 0.35f, 0.88f, 0.98f, 1.0f };
+                    if (bp.format == BlueprintFormat::SpongeSchem) badgeCol = { 0.42f, 0.94f, 0.48f, 1.0f };
+                    if (bp.format == BlueprintFormat::Litematic)   badgeCol = { 0.98f, 0.72f, 0.32f, 1.0f };
+
+                    ImGui::TextColored(badgeCol, "[%s]", BlueprintCodec::formatBadge(bp.format));
+                    ImGui::SameLine(0.0f, 4.0f);
+                    ImGui::Text("%s (%dx%dx%d)", bp.name.c_str(), bp.size.x, bp.size.y, bp.size.z);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Place")) {
                         actions.loadBlueprint       = true;
@@ -1317,11 +1425,14 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
             }
         }
 
-        // Phase A1: Selection & Region Ops + Clipboard Row
+        // Phase A1 / A4: Selection & Region Ops + Async Progress + Clipboard Row
         drawSelectionAndRegionOpsSection(session, ctx, actions);
 
-        // Phase A2: Blueprints Browser (blueprints/*.vxstruct)
-        drawBlueprintsSection(session, ctx, m_blueprintNameBuf, actions);
+        // Phase A4: Global Symmetry (Mirror X/Z/XZ / Radial 4x)
+        drawSymmetrySection(session, actions);
+
+        // Phase A2 / A4: Blueprints & Schematics Browser (.vxstruct / .schem / .litematic)
+        drawBlueprintsSection(session, ctx, m_blueprintNameBuf, m_saveFormat, actions);
 
         // Phase A0: Global Multi-Block Palette & Global Voxel Mask
         drawPaletteSection(session.palette(), ctx);

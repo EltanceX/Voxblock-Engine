@@ -180,7 +180,8 @@ uint32_t ExtrudeTool::applyExtrudeCells(const std::vector<ExtrudeSeedCell>& cell
                                         const BlockMask&                    mask,
                                         const VoxelSelection&               selection,
                                         const BlockRegistry&                registry,
-                                        EditHistory&                        history) {
+                                        EditHistory&                        history,
+                                        const SymmetryState*                optSymmetry) {
     if (cells.empty() || signedSteps == 0 || faceNormal == glm::ivec3(0, 0, 0)) {
         return 0;
     }
@@ -232,7 +233,7 @@ uint32_t ExtrudeTool::applyExtrudeCells(const std::vector<ExtrudeSeedCell>& cell
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = world.applyBlockEditsBatch(edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
     if (modified > 0 && !undoEntries.empty()) {
         const std::string label = (signedSteps > 0)
                                       ? ("Extrude +" + std::to_string(signedSteps))
@@ -252,11 +253,12 @@ uint32_t ExtrudeTool::extrudeAtFace(const glm::ivec3&     seedPos,
                                     const BlockMask&      mask,
                                     const VoxelSelection& selection,
                                     const BlockRegistry&  registry,
-                                    EditHistory&          history) {
+                                    EditHistory&          history,
+                                    const SymmetryState*  optSymmetry) {
     std::vector<ExtrudeSeedCell> cells;
     collectCoplanarFace(world, registry, seedPos, faceNormal, cells);
     m_hoverDirty = true;
-    return applyExtrudeCells(cells, faceNormal, signedSteps, world, palette, activeHotbarBlock, mask, selection, registry, history);
+    return applyExtrudeCells(cells, faceNormal, signedSteps, world, palette, activeHotbarBlock, mask, selection, registry, history, optSymmetry);
 }
 
 void ExtrudeTool::rebuildDragGhostPreview(const BlockPalette&  palette,
@@ -310,7 +312,8 @@ void ExtrudeTool::onUpdate(const EditorFrameInput& input, EditorContext& ctx) {
                               ctx.mask,
                               ctx.selection,
                               ctx.registry,
-                              ctx.history);
+                              ctx.history,
+                              &ctx.symmetry);
             cancelDrag();
             m_hoverDirty = true;
             return;

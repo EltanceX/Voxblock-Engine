@@ -97,7 +97,8 @@ public:
                         const VoxelBuffer&    clipboard,
                         const BlockRegistry&  registry,
                         EditHistory&          history,
-                        bool                  insideActiveStroke = false);
+                        bool                  insideActiveStroke = false,
+                        const SymmetryState*  optSymmetry        = nullptr);
 
 private:
     void syncNoise() noexcept;

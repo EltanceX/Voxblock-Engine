@@ -146,6 +146,7 @@ public:
                      const SkySettings& sky,
                      const RenderSettings& renderSettings,
                      std::span<const DebugLineVertex> debugLines,
+                     std::span<const DebugLineVertex> overlayDebugLines,
                      const HeldItemRenderParams& heldItem,
                      const GhostVoxelRenderParams& ghostVoxel,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
@@ -255,6 +256,7 @@ private:
 
     VkPipelineLayout m_debugLinePipelineLayout    = VK_NULL_HANDLE;
     VkPipeline       m_debugLinePipeline          = VK_NULL_HANDLE;
+    VkPipeline       m_debugLineOverlayPipeline   = VK_NULL_HANDLE;
 
     VkPipelineLayout m_heldItemPipelineLayout      = VK_NULL_HANDLE;
     VkPipeline       m_heldItemOpaquePipeline      = VK_NULL_HANDLE;

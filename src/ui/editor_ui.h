@@ -64,11 +64,17 @@ struct EditorUiActions {
     bool                  removeSplineNode           = false;
     bool                  loadClutterBlueprint       = false;
     std::filesystem::path targetClutterBlueprintPath;
+
+    // Phase A4: Global Symmetry, Async Large Ops, and External Schematics (.schem / .litematic)
+    bool            cancelAsyncRegionOp   = false;
+    bool            setSymmetryAtCamera   = false;
+    bool            setSymmetryAtSelection = false;
+    BlueprintFormat saveBlueprintFormat   = BlueprintFormat::VxStruct;
 };
 
 // Axiom-style Edit Mode UI (visible only in EngineMode::Edit):
-// - Left compact vertical tool strip (Selection/Paste tools + Sculpt brushes + Global toggles)
-// - Right inspector panel (Active Tool Settings, Selection & Region Ops, Blueprints, Palette, Mask, History)
+// - Left compact vertical tool strip (Selection/Paste/Create/Sculpt/FX tools + Global toggles)
+// - Right inspector panel (Active Tool Settings, Selection & Region Ops, Blueprints, Symmetry, Palette, Mask, History)
 class EditorUi {
 public:
     EditorUi() = default;
@@ -76,7 +82,8 @@ public:
     EditorUiActions buildWidgets(EditorSession& session, const EditorUiContext& ctx);
 
 private:
-    char m_blueprintNameBuf[64] = "my_structure";
+    char            m_blueprintNameBuf[64] = "my_structure";
+    BlueprintFormat m_saveFormat           = BlueprintFormat::VxStruct;
 };
 
 } // namespace voxel

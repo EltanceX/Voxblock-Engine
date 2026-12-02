@@ -514,7 +514,8 @@ uint32_t SplineTool::commitSpline(World&                world,
                                   const BlockMask&      mask,
                                   const VoxelSelection& selection,
                                   const BlockRegistry&  registry,
-                                  EditHistory&          history) {
+                                  EditHistory&          history,
+                                  const SymmetryState*  optSymmetry) {
     if (m_nodes.size() < 2u) return 0;
     ensurePreviewBuilt(world, palette, activeHotbarBlock, registry);
     if (m_previewBuffer.empty()) return 0;
@@ -533,7 +534,8 @@ uint32_t SplineTool::commitSpline(World&                world,
         label,
         1,
         { 0, 0, 0 },
-        useSel);
+        useSel,
+        optSymmetry);
 }
 
 void SplineTool::onUpdate(const EditorFrameInput& input, EditorContext& ctx) {
@@ -605,13 +607,16 @@ void SplineTool::appendPreviewLines(const World& /*world*/, DebugLineBatch& outL
         }
     }
 
-    // Draw control node cubes
-    for (size_t i = 0; i < m_nodes.size(); ++i) {
-        const bool      sel  = (static_cast<int>(i) == m_selectedNode);
-        const glm::vec3 p    = glm::vec3(m_nodes[i]);
-        const glm::vec4 col  = sel ? glm::vec4(1.0f, 0.45f, 0.14f, 1.0f) : glm::vec4(0.22f, 0.92f, 1.0f, 0.92f);
-        const float     pad  = sel ? 0.08f : 0.02f;
-        outLines.addBox(p - glm::vec3(pad), p + glm::vec3(1.0f + pad), col);
+    // Draw control node cubes in overlay mode so nodes inside thick bridges/tubes stay clearly clickable
+    {
+        const DebugLineBatch::OverlayScope overlayScope(outLines);
+        for (size_t i = 0; i < m_nodes.size(); ++i) {
+            const bool      sel  = (static_cast<int>(i) == m_selectedNode);
+            const glm::vec3 p    = glm::vec3(m_nodes[i]);
+            const glm::vec4 col  = sel ? glm::vec4(1.0f, 0.45f, 0.14f, 1.0f) : glm::vec4(0.22f, 0.92f, 1.0f, 0.92f);
+            const float     pad  = sel ? 0.08f : 0.02f;
+            outLines.addBox(p - glm::vec3(pad), p + glm::vec3(1.0f + pad), col);
+        }
     }
 
     // Draw 3D Gizmo on selected node

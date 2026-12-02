@@ -1075,15 +1075,32 @@ bool Renderer::createDebugLinePipeline(const std::string& shaderDir) {
         .enableAlphaBlending()
         .build(m_context.device(), m_debugLinePipelineLayout);
 
+    GraphicsPipelineBuilder overlayBuilder;
+    m_debugLineOverlayPipeline = overlayBuilder
+        .setShaders(vert, frag)
+        .setVertexInput({ lineBinding }, lineAttrs)
+        .setInputTopology(VK_PRIMITIVE_TOPOLOGY_LINE_LIST)
+        .setPolygonMode(VK_POLYGON_MODE_FILL)
+        .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+        .setColorAttachmentFormat(m_swapchain.colorFormat())
+        .setDepthFormat(m_swapchain.depthFormat())
+        .disableDepthTest()
+        .enableAlphaBlending()
+        .build(m_context.device(), m_debugLinePipelineLayout);
+
     vkDestroyShaderModule(m_context.device(), vert, nullptr);
     vkDestroyShaderModule(m_context.device(), frag, nullptr);
-    return m_debugLinePipeline != VK_NULL_HANDLE;
+    return m_debugLinePipeline != VK_NULL_HANDLE && m_debugLineOverlayPipeline != VK_NULL_HANDLE;
 }
 
 void Renderer::destroyDebugLinePipeline() {
     VkDevice dev = m_context.device();
     if (dev == VK_NULL_HANDLE) return;
 
+    if (m_debugLineOverlayPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_debugLineOverlayPipeline, nullptr);
+        m_debugLineOverlayPipeline = VK_NULL_HANDLE;
+    }
     if (m_debugLinePipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(dev, m_debugLinePipeline, nullptr);
         m_debugLinePipeline = VK_NULL_HANDLE;
@@ -1290,6 +1307,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const SkySettings& sky,
                            const RenderSettings& renderSettings,
                            std::span<const DebugLineVertex> debugLines,
+                           std::span<const DebugLineVertex> overlayDebugLines,
                            const HeldItemRenderParams& heldItem,
                            const GhostVoxelRenderParams& ghostVoxel,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
@@ -1712,15 +1730,28 @@ bool Renderer::renderFrame(float elapsedSeconds,
         }
     }
 
-    // Pass 4: Dynamic 3D debug lines (selection box, Gizmo, Landscape brush rings, 3D spheres)
-    const uint32_t lineVertCount = static_cast<uint32_t>(
+    // Pass 4: Dynamic 3D debug lines (depth-tested world wireframes + depth-always 3D Gizmo overlay)
+    const uint32_t worldLineVerts = static_cast<uint32_t>(
         std::min<size_t>(debugLines.size(), MAX_DEBUG_LINE_VERTICES)) & ~1u;
-    if (lineVertCount >= 2u && m_debugLinePipeline != VK_NULL_HANDLE && frame.debugLineBuf.mapped) {
-        const VkDeviceSize lineBytes = static_cast<VkDeviceSize>(lineVertCount) * sizeof(DebugLineVertex);
-        std::memcpy(frame.debugLineBuf.mapped, debugLines.data(), static_cast<size_t>(lineBytes));
-        vmaFlushAllocation(m_context.allocator(), frame.debugLineBuf.allocation, 0, lineBytes);
+    const uint32_t remainingVerts = (MAX_DEBUG_LINE_VERTICES > worldLineVerts)
+                                        ? (MAX_DEBUG_LINE_VERTICES - worldLineVerts)
+                                        : 0u;
+    const uint32_t overlayLineVerts = static_cast<uint32_t>(
+        std::min<size_t>(overlayDebugLines.size(), static_cast<size_t>(remainingVerts))) & ~1u;
+    const uint32_t totalLineVerts = worldLineVerts + overlayLineVerts;
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_debugLinePipeline);
+    if (totalLineVerts >= 2u && m_debugLinePipeline != VK_NULL_HANDLE && frame.debugLineBuf.mapped) {
+        auto* dstPtr = static_cast<DebugLineVertex*>(frame.debugLineBuf.mapped);
+        if (worldLineVerts >= 2u) {
+            std::memcpy(dstPtr, debugLines.data(), static_cast<size_t>(worldLineVerts) * sizeof(DebugLineVertex));
+        }
+        if (overlayLineVerts >= 2u) {
+            std::memcpy(dstPtr + worldLineVerts, overlayDebugLines.data(),
+                        static_cast<size_t>(overlayLineVerts) * sizeof(DebugLineVertex));
+        }
+        vmaFlushAllocation(m_context.allocator(), frame.debugLineBuf.allocation, 0,
+                           static_cast<VkDeviceSize>(totalLineVerts) * sizeof(DebugLineVertex));
+
         const VkBuffer     lineVb     = frame.debugLineBuf.buffer;
         const VkDeviceSize lineOffset = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &lineVb, &lineOffset);
@@ -1728,8 +1759,17 @@ bool Renderer::renderFrame(float elapsedSeconds,
         DebugLinePushConstants linePc{ viewProj };
         vkCmdPushConstants(cmd, m_debugLinePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
                            0, sizeof(DebugLinePushConstants), &linePc);
-        vkCmdDraw(cmd, lineVertCount, 1, 0, 0);
-        drawCalls++;
+
+        if (worldLineVerts >= 2u) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_debugLinePipeline);
+            vkCmdDraw(cmd, worldLineVerts, 1, 0, 0);
+            drawCalls++;
+        }
+        if (overlayLineVerts >= 2u && m_debugLineOverlayPipeline != VK_NULL_HANDLE) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_debugLineOverlayPipeline);
+            vkCmdDraw(cmd, overlayLineVerts, 1, worldLineVerts, 0);
+            drawCalls++;
+        }
     }
 
     // Pass 4.5: First-person held item viewmodel (Play mode: 3D block cube or 1px-thick extruded item)

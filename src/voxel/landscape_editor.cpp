@@ -1,4 +1,5 @@
 #include "voxel/landscape_editor.h"
+#include "voxel/editor/symmetry.h"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/constants.hpp>
@@ -387,7 +388,8 @@ void LandscapeEditor::commitBatch(World& world, EditHistory& history) {
     if (m_editScratch.empty()) return;
 
     m_undoScratch.clear();
-    const uint32_t modified = world.applyBlockEditsBatch(m_editScratch, &m_undoScratch);
+    const uint32_t modified = SymmetryState::applyEditsOptional(
+        m_activeSymmetry, world, m_editScratch, &m_undoScratch);
     if (modified > 0) {
         history.recordEdits(m_undoScratch);
         m_activeStrokeVoxelCount += modified;
@@ -1171,10 +1173,12 @@ void LandscapeEditor::update(float                 dt,
                              EditHistory&          history,
                              const BlockMask*      mask,
                              const BlockPalette*   palette,
-                             const VoxelSelection* selection) {
+                             const VoxelSelection* selection,
+                             const SymmetryState*  symmetry) {
     m_lastHit         = hoverHit;
     m_lastShiftDown   = shiftDown;
     m_activeSelection = selection;
+    m_activeSymmetry  = symmetry;
 
     if (hoverHit.hit && m_settings.spaceMode == BrushSpaceMode::Surface3D) {
         const glm::vec3 rawNormal = estimateSurfaceNormal(

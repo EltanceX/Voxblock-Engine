@@ -1,4 +1,5 @@
 #include "voxel/editor/voxel_buffer.h"
+#include "voxel/editor/symmetry.h"
 
 #include <glm/common.hpp>
 
@@ -264,7 +265,8 @@ uint32_t VoxelBuffer::commitToWorld(World&                world,
                                     const std::string&    txLabel,
                                     int                   stackCount,
                                     const glm::ivec3&     stackStep,
-                                    const VoxelSelection* optSelection) const {
+                                    const VoxelSelection* optSelection,
+                                    const SymmetryState*  optSymmetry) const {
     if (m_presentCount == 0) return 0;
 
     int minWorldY = 0, maxWorldY = 0;
@@ -302,7 +304,7 @@ uint32_t VoxelBuffer::commitToWorld(World&                world,
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = world.applyBlockEditsBatch(edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
     if (modified > 0 && !undoEntries.empty()) {
         history.pushEdits(txLabel, undoEntries);
     }

@@ -91,6 +91,7 @@ float EditorSession::activeReachDistance() const noexcept {
 }
 
 bool EditorSession::isInteracting() const noexcept {
+    if (m_symmetry.isGizmoDragging()) return true;
     const IEditorTool* tool = activeTool();
     return tool ? tool->isInteracting() : false;
 }
@@ -99,10 +100,27 @@ void EditorSession::update(const EditorFrameInput& input,
                            World&                  world,
                            const BlockRegistry&    registry,
                            EditHistory&            history) {
+    m_lastCameraPos = input.cameraPos;
+
+    // Phase A4: Optional draggable 3D Gizmo on Symmetry pivot consumes pointer before active tool
+    const bool symConsumed = m_symmetry.updateGizmo(
+        input.cameraPos, input.rayOrigin, input.rayDir,
+        input.lmbDown, input.lmbPressed, input.allowStartAction);
+
     IEditorTool* tool = activeTool();
     if (!tool) return;
-    EditorContext ctx{ world, registry, history, m_mask, m_palette, m_selection, m_clipboard };
-    tool->onUpdate(input, ctx);
+
+    EditorFrameInput filteredInput = input;
+    if (symConsumed || m_symmetry.isGizmoHoveredOrDragging()) {
+        filteredInput.allowStartAction = false;
+        filteredInput.lmbPressed       = false;
+        if (symConsumed) {
+            filteredInput.lmbDown = false;
+        }
+    }
+
+    EditorContext ctx{ world, registry, history, m_mask, m_palette, m_selection, m_clipboard, m_symmetry };
+    tool->onUpdate(filteredInput, ctx);
 }
 
 void EditorSession::finishActiveAction(EditHistory& history) {
@@ -112,6 +130,8 @@ void EditorSession::finishActiveAction(EditHistory& history) {
 }
 
 void EditorSession::reset() {
+    cancelAsyncRegionOp();
+    m_symmetry.resetGizmo();
     for (auto& t : m_tools) {
         if (t) t->onReset();
     }
@@ -137,6 +157,9 @@ bool EditorSession::adjustActiveToolSize(float delta) {
 }
 
 void EditorSession::appendPreviewLines(const World& world, DebugLineBatch& outLines) const {
+    if (m_symmetry.isActive()) {
+        m_symmetry.appendPreviewLines(outLines, m_lastCameraPos);
+    }
     if (!m_selection.empty() && m_activeToolId != EditorToolId::PasteMove) {
         const bool isSelTool = (m_activeToolId == EditorToolId::BoxSelect ||
                                 m_activeToolId == EditorToolId::MagicSelect);
@@ -151,8 +174,42 @@ RegionOpResult EditorSession::executeRegionOp(RegionOpKind         kind,
                                               BlockId              activeHotbarBlock,
                                               World&               world,
                                               const BlockRegistry& registry,
-                                              EditHistory&         history) {
+                                              EditHistory&         history,
+                                              bool                 forceAsync) {
     finishActiveAction(history);
+
+    if (m_activeAsyncJob) {
+        RegionOpResult busy{};
+        busy.ok          = false;
+        busy.queuedAsync = true;
+        busy.message     = "Another async RegionOp is already running";
+        m_lastRegionOpResult = busy;
+        return busy;
+    }
+
+    const uint64_t voxelCount = m_selection.voxelCount();
+    const bool     runAsync   = !m_selection.empty() &&
+                                (forceAsync || (m_regionOpParams.autoAsyncLargeOps &&
+                                                voxelCount >= RegionOps::ASYNC_THRESHOLD_VOXELS));
+    if (runAsync) {
+        m_activeAsyncJob = RegionOps::startAsync(
+            kind,
+            m_regionOpParams,
+            m_selection,
+            activeHotbarBlock,
+            m_mask,
+            m_palette,
+            registry,
+            world,
+            &m_symmetry);
+        RegionOpResult queued{};
+        queued.ok          = true;
+        queued.queuedAsync = true;
+        queued.message     = std::string(RegionOps::opName(kind)) + " running in background...";
+        m_lastRegionOpResult = queued;
+        return queued;
+    }
+
     m_lastRegionOpResult = RegionOps::execute(
         kind,
         m_regionOpParams,
@@ -162,8 +219,35 @@ RegionOpResult EditorSession::executeRegionOp(RegionOpKind         kind,
         m_palette,
         registry,
         world,
-        history);
+        history,
+        &m_symmetry);
     return m_lastRegionOpResult;
+}
+
+std::optional<RegionOpResult> EditorSession::pollAsyncRegionOp(World& world, EditHistory& history) {
+    if (!m_activeAsyncJob) return std::nullopt;
+    if (!m_activeAsyncJob->finished.load(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+    const RegionOpResult res = RegionOps::finishAsync(*m_activeAsyncJob, world, history);
+    m_activeAsyncJob.reset();
+    m_lastRegionOpResult = res;
+    return res;
+}
+
+void EditorSession::cancelAsyncRegionOp() {
+    if (m_activeAsyncJob) {
+        m_activeAsyncJob->cancelRequested.store(true, std::memory_order_relaxed);
+    }
+}
+
+float EditorSession::asyncRegionOpProgress() const noexcept {
+    return m_activeAsyncJob ? m_activeAsyncJob->progress.load(std::memory_order_relaxed) : 0.0f;
+}
+
+const std::string& EditorSession::asyncRegionOpLabel() const noexcept {
+    static const std::string kEmpty;
+    return m_activeAsyncJob ? m_activeAsyncJob->label : kEmpty;
 }
 
 bool EditorSession::copySelection(const World& world, const BlockRegistry& registry, bool ignoreAir) {
@@ -258,7 +342,8 @@ uint32_t EditorSession::confirmPaste(World& world, const BlockRegistry& registry
         label,
         cfg.stackCount,
         step,
-        optSel);
+        optSel,
+        &m_symmetry);
 
     char buf[128];
     std::snprintf(buf, sizeof(buf), "Stamped %u voxel(s)%s",
@@ -296,7 +381,7 @@ uint32_t EditorSession::confirmActiveGhost(BlockId              activeHotbarBloc
     }
     if (m_activeToolId == EditorToolId::Shape && m_shapeTool) {
         const uint32_t n = m_shapeTool->commitShape(
-            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history);
+            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history, &m_symmetry);
         char buf[128];
         std::snprintf(buf, sizeof(buf), "Stamped %s (%u voxel(s))",
                       ShapeTool::shapeKindName(m_shapeTool->settings().kind), n);
@@ -305,7 +390,7 @@ uint32_t EditorSession::confirmActiveGhost(BlockId              activeHotbarBloc
     }
     if (m_activeToolId == EditorToolId::Spline && m_splineTool) {
         const uint32_t n = m_splineTool->commitSpline(
-            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history);
+            world, m_palette, activeHotbarBlock, m_mask, m_selection, registry, history, &m_symmetry);
         char buf[128];
         std::snprintf(buf, sizeof(buf), "Stamped Spline %s (%u voxel(s))",
                       SplineTool::profileName(m_splineTool->settings().profile), n);

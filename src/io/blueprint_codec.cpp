@@ -1,5 +1,6 @@
 #include "io/blueprint_codec.h"
 #include "core/log.h"
+#include "io/schematic_codec.h"
 #include "io/world_codec.h"
 
 #pragma warning(push, 0)
@@ -7,6 +8,7 @@
 #pragma warning(pop)
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <string_view>
@@ -308,6 +310,33 @@ bool BlueprintCodec::loadFile(const std::filesystem::path& filePath,
     return true;
 }
 
+const char* BlueprintCodec::formatBadge(BlueprintFormat fmt) noexcept {
+    switch (fmt) {
+        case BlueprintFormat::VxStruct:    return "VX";
+        case BlueprintFormat::SpongeSchem: return "SCHEM";
+        case BlueprintFormat::Litematic:   return "LITEM";
+    }
+    return "VX";
+}
+
+bool BlueprintCodec::loadAnyFile(const std::filesystem::path& filePath,
+                                 const BlockRegistry&         registry,
+                                 VoxelBuffer&                 outBuffer,
+                                 BlueprintInfo*               outInfo,
+                                 std::string*                 outErrorMsg) {
+    std::string ext = filePath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (ext == ".schem") {
+        return SchematicCodec::loadSchem(filePath, registry, outBuffer, outInfo, nullptr, outErrorMsg);
+    }
+    if (ext == ".litematic") {
+        return SchematicCodec::loadLitematic(filePath, registry, outBuffer, outInfo, nullptr, outErrorMsg);
+    }
+    return loadFile(filePath, registry, outBuffer, outInfo, outErrorMsg);
+}
+
 std::vector<BlueprintInfo> BlueprintCodec::scanDirectory(const std::filesystem::path& blueprintsDir) {
     std::vector<BlueprintInfo> list;
     std::error_code ec;
@@ -317,12 +346,25 @@ std::vector<BlueprintInfo> BlueprintCodec::scanDirectory(const std::filesystem::
 
     for (const auto& entry : std::filesystem::directory_iterator(blueprintsDir, ec)) {
         if (ec || !entry.is_regular_file()) continue;
-        const std::string ext = entry.path().extension().string();
-        if (ext != ".vxstruct" && ext != ".VXSTRUCT") continue;
+        std::string ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
 
         BlueprintInfo info{};
-        if (readHeaderOnly(entry.path(), info)) {
-            list.push_back(std::move(info));
+        if (ext == ".vxstruct") {
+            if (readHeaderOnly(entry.path(), info)) {
+                info.format = BlueprintFormat::VxStruct;
+                list.push_back(std::move(info));
+            }
+        } else if (ext == ".schem") {
+            if (SchematicCodec::readSchemMetadata(entry.path(), info)) {
+                list.push_back(std::move(info));
+            }
+        } else if (ext == ".litematic") {
+            if (SchematicCodec::readLitematicMetadata(entry.path(), info)) {
+                list.push_back(std::move(info));
+            }
         }
     }
 

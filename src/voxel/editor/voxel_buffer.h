@@ -16,6 +16,8 @@
 
 namespace voxel {
 
+class SymmetryState;
+
 // Vertex payload for Vulkan Pass 4.2 Holographic Ghost Voxel Preview (strictly Vulkan-agnostic layout).
 struct GhostVoxelVertex {
     glm::vec3 pos{};
@@ -81,7 +83,8 @@ public:
                            const std::string&    txLabel      = "Paste",
                            int                   stackCount   = 1,
                            const glm::ivec3&     stackStep    = { 0, 0, 0 },
-                           const VoxelSelection* optSelection = nullptr) const;
+                           const VoxelSelection* optSelection = nullptr,
+                           const SymmetryState*  optSymmetry  = nullptr) const;
 
     // Builds an exposed-face culled local-space triangle mesh for Pass 4.2 Ghost Preview.
     GhostVoxelMesh buildGhostMesh(const BlockRegistry& registry, uint32_t maxQuads = 21845u) const;

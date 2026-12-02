@@ -11,10 +11,12 @@
 #include "voxel/editor/select_tools.h"
 #include "voxel/editor/shape_tool.h"
 #include "voxel/editor/spline_tool.h"
+#include "voxel/editor/symmetry.h"
 #include "voxel/editor/voxel_buffer.h"
 #include "voxel/editor/voxel_selection.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,6 +58,8 @@ public:
     const VoxelSelection& selection() const noexcept { return m_selection; }
     VoxelBuffer&          clipboard() noexcept { return m_clipboard; }
     const VoxelBuffer&    clipboard() const noexcept { return m_clipboard; }
+    SymmetryState&        symmetry() noexcept { return m_symmetry; }
+    const SymmetryState&  symmetry() const noexcept { return m_symmetry; }
 
     RegionOpParams&       regionOpParams() noexcept { return m_regionOpParams; }
     const RegionOpParams& regionOpParams() const noexcept { return m_regionOpParams; }
@@ -91,12 +95,20 @@ public:
     bool adjustActiveToolSize(float delta);
     void appendPreviewLines(const World& world, DebugLineBatch& outLines) const;
 
-    // Phase A1: Atomic Region Operations
+    // Phase A1 / A4: Atomic Region Operations (sync for small selections, async ThreadPool for large selections)
     RegionOpResult executeRegionOp(RegionOpKind         kind,
                                    BlockId              activeHotbarBlock,
                                    World&               world,
                                    const BlockRegistry& registry,
-                                   EditHistory&         history);
+                                   EditHistory&         history,
+                                   bool                 forceAsync = false);
+
+    // Phase A4: Async large-selection job polling & cancellation
+    std::optional<RegionOpResult> pollAsyncRegionOp(World& world, EditHistory& history);
+    void                          cancelAsyncRegionOp();
+    bool                          hasActiveAsyncRegionOp() const noexcept { return m_activeAsyncJob != nullptr; }
+    float                         asyncRegionOpProgress() const noexcept;
+    const std::string&            asyncRegionOpLabel() const noexcept;
 
     // Phase A2: Clipboard, Move/Cut, Rotate/Flip, Stack, and Holographic Ghost Preview
     bool     copySelection(const World& world, const BlockRegistry& registry, bool ignoreAir = false);
@@ -121,6 +133,9 @@ private:
     BlockPalette                              m_palette;
     VoxelSelection                            m_selection;
     VoxelBuffer                               m_clipboard;
+    SymmetryState                             m_symmetry;
+    std::shared_ptr<AsyncRegionOpJob>         m_activeAsyncJob;
+    glm::vec3                                 m_lastCameraPos{ 0.0f };
     RegionOpParams                            m_regionOpParams{};
     RegionOpResult                            m_lastRegionOpResult{};
     std::string                               m_lastClipboardStatus;

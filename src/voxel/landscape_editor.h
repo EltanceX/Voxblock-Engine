@@ -18,6 +18,8 @@
 
 namespace voxel {
 
+class SymmetryState;
+
 enum class LandscapeTool : uint8_t {
     Sculpt = 0, // LMB: raise / add along normal | Shift+LMB: lower / carve along normal
     Smooth,     // LMB: smooth surface (3D mean curvature in Surface3D, Gaussian height in Heightmap2D)
@@ -85,7 +87,8 @@ public:
                 EditHistory&          history,
                 const BlockMask*      mask      = nullptr,
                 const BlockPalette*   palette   = nullptr,
-                const VoxelSelection* selection = nullptr);
+                const VoxelSelection* selection = nullptr,
+                const SymmetryState*  symmetry  = nullptr);
 
     // Ends any in-progress stroke and commits pending edits to EditHistory.
     void finishStroke(EditHistory& history);
@@ -246,6 +249,7 @@ private:
     uint32_t               m_lastStrokeVoxelCount   = 0;
 
     const VoxelSelection* m_activeSelection = nullptr;
+    const SymmetryState*  m_activeSymmetry  = nullptr;
     std::unordered_map<int64_t, ColumnHeightState>      m_strokeColumns;
     std::unordered_map<glm::ivec3, float, ChunkCoordHash> m_strokeDensity;
     std::vector<uint8_t>                                m_solidGridScratch;

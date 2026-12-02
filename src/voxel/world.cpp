@@ -95,6 +95,29 @@ std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkVoxelData>>> World:
     return out;
 }
 
+std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkVoxelData>, ChunkCoordHash>
+World::snapshotChunksInBounds(const ChunkCoord& minChunk, const ChunkCoord& maxChunk) const {
+    std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkVoxelData>, ChunkCoordHash> out;
+    for (const auto& [coord, slot] : m_slots) {
+        if (!slot.voxels) continue;
+        if (coord.x >= minChunk.x && coord.x <= maxChunk.x &&
+            coord.y >= minChunk.y && coord.y <= maxChunk.y &&
+            coord.z >= minChunk.z && coord.z <= maxChunk.z) {
+            out.emplace(coord, slot.voxels);
+        }
+    }
+    return out;
+}
+
+void World::enqueueBackgroundTask(int32_t priority, std::function<void()> task) {
+    if (!task) return;
+    if (m_threadPool.workerCount() > 0) {
+        m_threadPool.enqueue(priority, std::move(task));
+    } else {
+        task();
+    }
+}
+
 void World::setEditedChunks(std::vector<ChunkCoord> coords) {
     m_editedChunks.clear();
     for (const auto& c : coords) {

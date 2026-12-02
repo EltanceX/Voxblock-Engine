@@ -59,7 +59,8 @@ public:
                            const BlockMask&      mask,
                            const VoxelSelection& selection,
                            const BlockRegistry&  registry,
-                           EditHistory&          history);
+                           EditHistory&          history,
+                           const SymmetryState*  optSymmetry = nullptr);
 
     bool               hasGhostPreview() const noexcept { return m_dragging && m_dragSteps > 0 && !m_previewBuffer.empty(); }
     const VoxelBuffer& previewBuffer() const noexcept { return m_previewBuffer; }
@@ -81,7 +82,8 @@ private:
                                const BlockMask&                    mask,
                                const VoxelSelection&               selection,
                                const BlockRegistry&                registry,
-                               EditHistory&                        history);
+                               EditHistory&                        history,
+                               const SymmetryState*                optSymmetry = nullptr);
 
     void rebuildDragGhostPreview(const BlockPalette&  palette,
                                  BlockId              activeHotbarBlock,

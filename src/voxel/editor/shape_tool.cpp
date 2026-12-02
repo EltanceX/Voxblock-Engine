@@ -433,7 +433,8 @@ uint32_t ShapeTool::commitShape(World&                world,
                                 const BlockMask&      mask,
                                 const VoxelSelection& selection,
                                 const BlockRegistry&  registry,
-                                EditHistory&          history) {
+                                EditHistory&          history,
+                                const SymmetryState*  optSymmetry) {
     if (!m_hasCenter) return 0;
     ensurePreviewBuilt(palette, activeHotbarBlock, registry);
     if (m_previewBuffer.empty()) return 0;
@@ -452,7 +453,8 @@ uint32_t ShapeTool::commitShape(World&                world,
         label,
         1,
         { 0, 0, 0 },
-        useSel);
+        useSel,
+        optSymmetry);
 
     if (!m_settings.keepActiveAfterStamp) {
         clearPlacement();

@@ -19,14 +19,40 @@ static_assert(sizeof(DebugLineVertex) == 28);
 
 class DebugLineBatch {
 public:
-    void clear() noexcept { m_vertices.clear(); }
-    bool empty() const noexcept { return m_vertices.empty(); }
+    class OverlayScope {
+    public:
+        explicit OverlayScope(DebugLineBatch& batch) noexcept : m_batch(batch), m_prev(batch.m_overlayMode) {
+            m_batch.m_overlayMode = true;
+        }
+        ~OverlayScope() noexcept {
+            m_batch.m_overlayMode = m_prev;
+        }
+        OverlayScope(const OverlayScope&) = delete;
+        OverlayScope& operator=(const OverlayScope&) = delete;
+
+    private:
+        DebugLineBatch& m_batch;
+        bool            m_prev = false;
+    };
+
+    void clear() noexcept {
+        m_vertices.clear();
+        m_overlayVertices.clear();
+        m_overlayMode = false;
+    }
+    bool empty() const noexcept { return m_vertices.empty() && m_overlayVertices.empty(); }
     size_t vertexCount() const noexcept { return m_vertices.size(); }
+    size_t overlayVertexCount() const noexcept { return m_overlayVertices.size(); }
     const std::vector<DebugLineVertex>& vertices() const noexcept { return m_vertices; }
+    const std::vector<DebugLineVertex>& overlayVertices() const noexcept { return m_overlayVertices; }
+
+    void setOverlayMode(bool enabled) noexcept { m_overlayMode = enabled; }
+    bool isOverlayMode() const noexcept { return m_overlayMode; }
 
     void addLine(const glm::vec3& a, const glm::vec3& b, const glm::vec4& color) {
-        m_vertices.push_back({ a, color });
-        m_vertices.push_back({ b, color });
+        auto& dst = m_overlayMode ? m_overlayVertices : m_vertices;
+        dst.push_back({ a, color });
+        dst.push_back({ b, color });
     }
 
     void addBox(const glm::vec3& minP, const glm::vec3& maxP, const glm::vec4& color) {
@@ -83,6 +109,8 @@ public:
 
 private:
     std::vector<DebugLineVertex> m_vertices;
+    std::vector<DebugLineVertex> m_overlayVertices;
+    bool                         m_overlayMode = false;
 };
 
 } // namespace voxel

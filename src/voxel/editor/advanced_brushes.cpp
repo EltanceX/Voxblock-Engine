@@ -821,7 +821,8 @@ uint32_t AdvancedBrushTool::applyDabAt(const glm::ivec3&     center,
                                        const VoxelBuffer&    clipboard,
                                        const BlockRegistry&  registry,
                                        EditHistory&          history,
-                                       bool                  insideActiveStroke) {
+                                       bool                  insideActiveStroke,
+                                       const SymmetryState*  optSymmetry) {
     std::vector<VoxelBlockEdit> edits;
     edits.reserve(2048u);
 
@@ -843,7 +844,7 @@ uint32_t AdvancedBrushTool::applyDabAt(const glm::ivec3&     center,
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = world.applyBlockEditsBatch(edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
     if (modified > 0 && !undoEntries.empty()) {
         if (insideActiveStroke) {
             history.recordEdits(undoEntries);
@@ -894,7 +895,8 @@ void AdvancedBrushTool::onUpdate(const EditorFrameInput& input, EditorContext& c
                ctx.clipboard,
                ctx.registry,
                ctx.history,
-               true);
+               true,
+               &ctx.symmetry);
 
     m_strokeCooldown = (m_settings.mode == AdvancedBrushMode::Clutter) ? 0.11f : 0.065f;
 }

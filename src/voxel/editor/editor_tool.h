@@ -5,6 +5,7 @@
 #include "voxel/edit_history.h"
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
+#include "voxel/editor/symmetry.h"
 #include "voxel/editor/voxel_buffer.h"
 #include "voxel/editor/voxel_selection.h"
 #include "voxel/raycast.h"
@@ -52,6 +53,7 @@ struct EditorContext {
     BlockPalette&        palette;
     VoxelSelection&      selection;
     VoxelBuffer&         clipboard;
+    SymmetryState&       symmetry;
 };
 
 // Plugin-style Edit-mode tool interface (strictly Vulkan & GLFW agnostic).
