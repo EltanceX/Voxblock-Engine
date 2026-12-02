@@ -118,8 +118,26 @@ constexpr BlockId CobblestoneSlab    = 86;
 constexpr BlockId StoneBrickStairs   = 87;
 constexpr BlockId StoneBrickSlab     = 88;
 
+// Phase B1: Connected architectural blocks, interactive doors/gates & lighting decor
+constexpr BlockId OakFence           = 89;
+constexpr BlockId SpruceFence        = 90;
+constexpr BlockId CobblestoneWall    = 91;
+constexpr BlockId StoneBrickWall     = 92;
+constexpr BlockId GlassPane          = 93;
+constexpr BlockId IronBars           = 94;
+constexpr BlockId OakFenceGate       = 95;
+constexpr BlockId SpruceFenceGate    = 96;
+constexpr BlockId OakTrapdoor        = 97;
+constexpr BlockId SpruceTrapdoor     = 98;
+constexpr BlockId Lantern            = 99;
+constexpr BlockId SoulLantern        = 100;
+constexpr BlockId Chain              = 101;
+constexpr BlockId Ladder             = 102;
+constexpr BlockId WhiteCarpet        = 103;
+constexpr BlockId RedCarpet          = 104;
+
 // Number of fixed canonical base IDs; dynamic BlockState variants and Phase B2 catalog entries allocate >= Count.
-constexpr BlockId Count              = 89;
+constexpr BlockId Count              = 105;
 } // namespace Block
 
 enum class BlockRenderLayer : uint8_t {
@@ -134,15 +152,28 @@ enum class BlockShape : uint8_t {
     CrossQuad,
     Slab,
     Stairs,
-    Torch
+    Torch,
+    Fence,
+    Wall,
+    Pane,
+    FenceGate,
+    Trapdoor,
+    Lantern,
+    Chain,
+    Ladder,
+    Carpet
 };
 
 enum class BlockStateKind : uint8_t {
     None = 0,
-    Axis,   // Logs / pillars: axis = y | x | z
-    Torch,  // Torch: standing OR wall_torch with facing = north | east | south | west
-    Slab,   // Slab: type = bottom | top | double
-    Stairs  // Stairs: facing = north | east | south | west, half = bottom | top
+    Axis,      // Logs / pillars / chains: axis = y | x | z
+    Torch,     // Torch: standing OR wall_torch with facing = north | east | south | west
+    Slab,      // Slab: type = bottom | top | double
+    Stairs,    // Stairs: facing = north | east | south | west, half = bottom | top
+    FenceGate, // FenceGate: facing = north | east | south | west, open = false | true
+    Trapdoor,  // Trapdoor: facing = north | east | south | west, half = bottom | top, open = false | true
+    Lantern,   // Lantern: hanging = false | true
+    Ladder     // Ladder: facing = north | east | south | west
 };
 
 enum class BlockAxis : uint8_t {

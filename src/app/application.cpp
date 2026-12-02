@@ -1,6 +1,7 @@
 #include "app/application.h"
 #include "core/log.h"
 #include "io/schematic_codec.h"
+#include "voxel/block_model.h"
 #include "voxel/raycast.h"
 
 #define GLFW_INCLUDE_VULKAN
@@ -492,24 +493,50 @@ void Application::processPendingBlockActions() {
             m_editHistory.pushSingleEdit("Break Block", m_interaction.currentHit.blockPos, oldId, Block::Air);
         }
     } else if (doPlace) {
-        const RaycastHit& hit    = m_interaction.currentHit;
-        const BlockId     heldId = m_interaction.activeBlock(m_itemRegistry);
+        const RaycastHit& hit = m_interaction.currentHit;
+        GLFWwindow*       win = m_window.handle();
+        const bool shiftHeld = win && ((glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) ||
+                                       (glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS));
+
+        // Phase B1: Right-click interactive Trapdoors & Fence Gates (Shift+RMB places a block instead)
+        const BlockDef& hitDef = m_blockRegistry.get(hit.blockId);
+        if (!shiftHeld && (hitDef.stateKind == BlockStateKind::Trapdoor ||
+                           hitDef.stateKind == BlockStateKind::FenceGate)) {
+            BlockStateProps nextProps = hitDef.state;
+            nextProps.open            = !nextProps.open;
+            const BlockId toggledId   = m_blockRegistry.findStateVariant(hitDef.baseStateId, nextProps);
+            BlockId       oldId       = Block::Air;
+            if (toggledId != hit.blockId && m_world.setBlock(hit.blockPos, toggledId, &oldId)) {
+                const char* label = (hitDef.stateKind == BlockStateKind::Trapdoor) ? "Toggle Trapdoor" : "Toggle Fence Gate";
+                m_editHistory.pushSingleEdit(label, hit.blockPos, oldId, toggledId);
+            }
+            return;
+        }
+
+        const BlockId heldId = m_interaction.activeBlock(m_itemRegistry);
         if (heldId == Block::Air) return;
 
         const BlockDef& heldDef = m_blockRegistry.get(heldId);
         const BlockId   baseId  = heldDef.baseStateId;
 
-        glm::ivec3 targetPos = hit.blockPos + hit.faceNormal;
-        BlockId    placeId   = heldId;
-
-        const glm::vec3 hitPoint = m_camera.position() + m_camera.forward() * hit.distance;
-        const float     hitFracY = hitPoint.y - static_cast<float>(hit.blockPos.y);
+        glm::ivec3  targetPos = hit.blockPos + hit.faceNormal;
+        BlockId     placeId   = heldId;
+        const float hitFracY  = hit.hitFrac.y;
 
         auto horizontalFacingFromVec = [](const glm::vec3& v) noexcept -> HorizontalFacing {
             if (std::abs(v.x) >= std::abs(v.z)) {
                 return (v.x >= 0.0f) ? HorizontalFacing::East : HorizontalFacing::West;
             }
             return (v.z >= 0.0f) ? HorizontalFacing::South : HorizontalFacing::North;
+        };
+        auto horizontalFacingFromNormal = [](const glm::ivec3& n) noexcept -> HorizontalFacing {
+            if (n.x > 0) return HorizontalFacing::East;
+            if (n.x < 0) return HorizontalFacing::West;
+            if (n.z > 0) return HorizontalFacing::South;
+            return HorizontalFacing::North;
+        };
+        auto oppositeHoriz = [](HorizontalFacing f) noexcept -> HorizontalFacing {
+            return static_cast<HorizontalFacing>((static_cast<uint8_t>(f) + 2u) & 3u);
         };
 
         if (heldDef.stateKind == BlockStateKind::Axis) {
@@ -525,16 +552,12 @@ void Application::processPendingBlockActions() {
             BlockStateProps props{};
             if (hit.faceNormal.y == 0) {
                 props.wallMounted = true;
-                if (hit.faceNormal.x > 0)      props.facing = HorizontalFacing::East;
-                else if (hit.faceNormal.x < 0) props.facing = HorizontalFacing::West;
-                else if (hit.faceNormal.z > 0) props.facing = HorizontalFacing::South;
-                else                           props.facing = HorizontalFacing::North;
+                props.facing      = horizontalFacingFromNormal(hit.faceNormal);
             } else {
                 props.wallMounted = false;
             }
             placeId = m_blockRegistry.findStateVariant(baseId, props);
         } else if (heldDef.stateKind == BlockStateKind::Slab) {
-            const BlockDef& hitDef = m_blockRegistry.get(hit.blockId);
             const bool mergeClickedHalf =
                 (hitDef.stateKind == BlockStateKind::Slab && hitDef.baseStateId == baseId) &&
                 ((hitDef.state.slabType == SlabType::Bottom && hit.faceNormal.y > 0) ||
@@ -564,15 +587,49 @@ void Application::processPendingBlockActions() {
                                ? BlockHalf::Top
                                : BlockHalf::Bottom;
             placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::FenceGate) {
+            BlockStateProps props{};
+            props.facing = horizontalFacingFromVec(m_camera.forward());
+            props.open   = false;
+            placeId      = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Trapdoor) {
+            BlockStateProps props{};
+            props.open = false;
+            if (hit.faceNormal.y == 0) {
+                props.facing = horizontalFacingFromNormal(hit.faceNormal);
+                props.half   = (hitFracY >= 0.5f) ? BlockHalf::Top : BlockHalf::Bottom;
+            } else {
+                props.facing = oppositeHoriz(horizontalFacingFromVec(m_camera.forward()));
+                props.half   = (hit.faceNormal.y < 0) ? BlockHalf::Top : BlockHalf::Bottom;
+            }
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Lantern) {
+            BlockStateProps props{};
+            if (hit.faceNormal.y < 0) {
+                props.hanging = true;
+            } else if (hit.faceNormal.y > 0) {
+                props.hanging = false;
+            } else {
+                const bool hasFloor   = (m_world.getBlock(targetPos + glm::ivec3(0, -1, 0)) != Block::Air);
+                const bool hasCeiling = (m_world.getBlock(targetPos + glm::ivec3(0, 1, 0)) != Block::Air);
+                props.hanging         = (!hasFloor && hasCeiling);
+            }
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Ladder) {
+            if (hit.faceNormal.y != 0) {
+                return; // Ladders mount only on vertical wall faces
+            }
+            BlockStateProps props{};
+            props.facing = horizontalFacingFromNormal(hit.faceNormal);
+            placeId      = m_blockRegistry.findStateVariant(baseId, props);
         }
 
-        // Prevent placing a collidable block overlapping the full 0.6 x 1.8 player AABB
+        // Prevent placing a collidable block overlapping the player's 0.6 x 1.8 AABB (exact sub-voxel test)
         const BlockDef& placeDef = m_blockRegistry.get(placeId);
-        const bool blocksPlayer = placeDef.isSolid ||
-                                  placeDef.shape == BlockShape::Slab ||
-                                  placeDef.shape == BlockShape::Stairs;
-        const bool overlapsPlayer = m_player.intersectsBlock(targetPos);
-        if (!blocksPlayer || !overlapsPlayer) {
+        const bool overlapsPlayer = m_player.intersectsBlockDef(
+            targetPos, placeDef, m_blockRegistry,
+            [this](const glm::ivec3& p) { return m_world.getBlock(p); });
+        if (!overlapsPlayer) {
             BlockId oldId = Block::Air;
             if (m_world.setBlock(targetPos, placeId, &oldId)) {
                 m_editHistory.pushSingleEdit("Place Block", targetPos, oldId, placeId);
@@ -1279,6 +1336,9 @@ int Application::run() {
                                   (glfwGetKey(win, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS));
             const bool allowStartAction = !m_hudUi.isInventoryOpen() && !uiCapturesMouse && !m_camera.isRmbDragging();
 
+            const BlockId activeEditBlock = m_editorSession.resolveEditBlock(
+                m_interaction.activeBlock(m_itemRegistry), m_blockRegistry);
+
             EditorFrameInput editInput{};
             editInput.dt                = dt;
             editInput.hoverHit          = editHit;
@@ -1293,7 +1353,7 @@ int Application::run() {
             editInput.ctrlDown          = ctrlDown;
             editInput.altDown           = altDown;
             editInput.allowStartAction  = allowStartAction;
-            editInput.activeHotbarBlock = m_interaction.activeBlock(m_itemRegistry);
+            editInput.activeHotbarBlock = activeEditBlock;
             m_editLmbWasDown            = lmbDown;
 
             m_editorSession.update(editInput, m_world, m_blockRegistry, m_editHistory);
@@ -1308,7 +1368,7 @@ int Application::run() {
                 m_pendingDeleteSelection = false;
                 const RegionOpResult delRes = m_editorSession.executeRegionOp(
                     RegionOpKind::Delete,
-                    m_interaction.activeBlock(m_itemRegistry),
+                    activeEditBlock,
                     m_world,
                     m_blockRegistry,
                     m_editHistory);
@@ -1347,7 +1407,7 @@ int Application::run() {
             if (m_pendingConfirmPaste) {
                 m_pendingConfirmPaste = false;
                 const uint32_t stamped = m_editorSession.confirmActiveGhost(
-                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
+                    activeEditBlock, m_world, m_blockRegistry, m_editHistory);
                 if (stamped > 0) {
                     log::info("Ghost confirm stamped %u voxel(s)", stamped);
                 }
@@ -1541,21 +1601,27 @@ int Application::run() {
         }
 
         if (m_mode == EngineMode::Edit) {
+            const BlockId activeEditBlock = m_editorSession.resolveEditBlock(
+                m_interaction.activeBlock(m_itemRegistry), m_blockRegistry);
+
             EditorUiContext editorCtx{};
-            editorCtx.itemRegistry        = &m_itemRegistry;
-            editorCtx.blockRegistry       = &m_blockRegistry;
-            editorCtx.blueprints          = &m_availableBlueprints;
-            editorCtx.iconAtlasTextureId  = m_debugUi.iconAtlasTextureId();
-            editorCtx.activeHotbarItem    = m_interaction.activeItem();
-            editorCtx.undoCount           = static_cast<uint32_t>(m_editHistory.undoCount());
-            editorCtx.redoCount           = static_cast<uint32_t>(m_editHistory.redoCount());
-            editorCtx.historyMemoryBytes  = m_editHistory.estimatedMemoryBytes();
-            editorCtx.nextUndoLabel       = m_editHistory.nextUndoLabel();
-            editorCtx.nextRedoLabel       = m_editHistory.nextRedoLabel();
-            editorCtx.lastBlueprintStatus = m_lastBlueprintStatus;
-            editorCtx.lastBlueprintOk     = m_lastBlueprintOk;
+            editorCtx.itemRegistry         = &m_itemRegistry;
+            editorCtx.blockRegistry        = &m_blockRegistry;
+            editorCtx.blueprints           = &m_availableBlueprints;
+            editorCtx.iconAtlasTextureId   = m_debugUi.iconAtlasTextureId();
+            editorCtx.activeHotbarItem     = m_interaction.activeItem();
+            editorCtx.activeEditBlockState = activeEditBlock;
+            editorCtx.undoCount            = static_cast<uint32_t>(m_editHistory.undoCount());
+            editorCtx.redoCount            = static_cast<uint32_t>(m_editHistory.redoCount());
+            editorCtx.historyMemoryBytes   = m_editHistory.estimatedMemoryBytes();
+            editorCtx.nextUndoLabel        = m_editHistory.nextUndoLabel();
+            editorCtx.nextRedoLabel        = m_editHistory.nextRedoLabel();
+            editorCtx.lastBlueprintStatus  = m_lastBlueprintStatus;
+            editorCtx.lastBlueprintOk      = m_lastBlueprintOk;
 
             const EditorUiActions editorActions = m_editorUi.buildWidgets(m_editorSession, editorCtx);
+            const BlockId resolvedEditBlockNow = m_editorSession.resolveEditBlock(
+                m_interaction.activeBlock(m_itemRegistry), m_blockRegistry);
             if (editorActions.switchTool) {
                 m_editorSession.setActiveTool(editorActions.targetTool, m_editHistory);
             }
@@ -1581,7 +1647,7 @@ int Application::run() {
             if (editorActions.executeRegionOp) {
                 const RegionOpResult opRes = m_editorSession.executeRegionOp(
                     editorActions.regionOpKind,
-                    m_interaction.activeBlock(m_itemRegistry),
+                    resolvedEditBlockNow,
                     m_world,
                     m_blockRegistry,
                     m_editHistory);
@@ -1691,7 +1757,7 @@ int Application::run() {
             }
             if (editorActions.confirmShape) {
                 const uint32_t stamped = m_editorSession.confirmActiveGhost(
-                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
+                    resolvedEditBlockNow, m_world, m_blockRegistry, m_editHistory);
                 if (stamped > 0) log::info("Shape stamped %u voxel(s)", stamped);
             }
             if (editorActions.clearShape) {
@@ -1699,7 +1765,7 @@ int Application::run() {
             }
             if (editorActions.confirmSpline) {
                 const uint32_t stamped = m_editorSession.confirmActiveGhost(
-                    m_interaction.activeBlock(m_itemRegistry), m_world, m_blockRegistry, m_editHistory);
+                    resolvedEditBlockNow, m_world, m_blockRegistry, m_editHistory);
                 if (stamped > 0) log::info("Spline stamped %u voxel(s)", stamped);
             }
             if (editorActions.clearSpline) {
@@ -1841,11 +1907,37 @@ int Application::run() {
 
         m_debugLines.clear();
         if (m_mode == EngineMode::Play && m_interaction.currentHit.hit) {
-            constexpr float eps = 0.004f;
-            m_debugLines.addBox(
-                glm::vec3(m_interaction.currentHit.blockPos) - glm::vec3(eps),
-                glm::vec3(m_interaction.currentHit.blockPos + glm::ivec3(1)) + glm::vec3(eps),
-                { 0.04f, 0.04f, 0.04f, 0.92f });
+            constexpr float  eps    = 0.003f;
+            const glm::ivec3 hp     = m_interaction.currentHit.blockPos;
+            const BlockDef&  hitDef = m_blockRegistry.get(m_interaction.currentHit.blockId);
+
+            BlockModelContext        ctx{};
+            const BlockModelContext* ctxPtr = nullptr;
+            if (BlockModel::needsNeighborContext(hitDef.shape)) {
+                BlockModelNeighbors nb{};
+                nb.north = m_world.getBlock({ hp.x, hp.y, hp.z - 1 });
+                nb.east  = m_world.getBlock({ hp.x + 1, hp.y, hp.z });
+                nb.south = m_world.getBlock({ hp.x, hp.y, hp.z + 1 });
+                nb.west  = m_world.getBlock({ hp.x - 1, hp.y, hp.z });
+                nb.up    = m_world.getBlock({ hp.x, hp.y + 1, hp.z });
+                nb.down  = m_world.getBlock({ hp.x, hp.y - 1, hp.z });
+                ctx    = BlockModel::computeContext(hitDef, nb, m_blockRegistry);
+                ctxPtr = &ctx;
+            }
+
+            std::vector<ModelBox> selBoxes;
+            BlockModel::buildSelectionBoxes(hitDef, selBoxes, ctxPtr);
+            const glm::vec3 vBase(hp);
+            if (selBoxes.empty()) {
+                m_debugLines.addBox(vBase - glm::vec3(eps), vBase + glm::vec3(1.0f + eps),
+                                    { 0.04f, 0.04f, 0.04f, 0.92f });
+            } else {
+                for (const ModelBox& b : selBoxes) {
+                    m_debugLines.addBox(vBase + b.min - glm::vec3(eps),
+                                        vBase + b.max + glm::vec3(eps),
+                                        { 0.04f, 0.04f, 0.04f, 0.92f });
+                }
+            }
         } else if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
             m_editorSession.appendPreviewLines(m_world, m_debugLines);
         }

@@ -226,7 +226,21 @@ void emitAllNonCubeModels(const std::array<BlockId, PAD_VOLUME>& padded,
                 const BlockDef& def = registry.get(id);
                 if (def.shape == BlockShape::Cube || def.renderLayer == BlockRenderLayer::None) continue;
 
-                BlockModel::buildQuads(def, quads);
+                BlockModelContext        ctx{};
+                const BlockModelContext* ctxPtr = nullptr;
+                if (BlockModel::needsNeighborContext(def.shape)) {
+                    BlockModelNeighbors nb{};
+                    nb.north = padded[padIndex(px, py, pz - 1)];
+                    nb.east  = padded[padIndex(px + 1, py, pz)];
+                    nb.south = padded[padIndex(px, py, pz + 1)];
+                    nb.west  = padded[padIndex(px - 1, py, pz)];
+                    nb.up    = padded[padIndex(px, py + 1, pz)];
+                    nb.down  = padded[padIndex(px, py - 1, pz)];
+                    ctx    = BlockModel::computeContext(def, nb, registry);
+                    ctxPtr = &ctx;
+                }
+
+                BlockModel::buildQuads(def, quads, ctxPtr);
                 auto& target = (def.renderLayer == BlockRenderLayer::Transparent)
                                    ? out.waterVertices
                                    : out.opaqueVertices;
@@ -234,6 +248,14 @@ void emitAllNonCubeModels(const std::array<BlockId, PAD_VOLUME>& padded,
                 const float fx = static_cast<float>(x);
                 const float fy = static_cast<float>(y);
                 const float fz = static_cast<float>(z);
+
+                const bool allowSoftAo = (def.emission == 0 &&
+                                          def.shape != BlockShape::CrossQuad &&
+                                          def.shape != BlockShape::Torch &&
+                                          def.shape != BlockShape::Lantern &&
+                                          def.shape != BlockShape::Chain &&
+                                          def.shape != BlockShape::Ladder &&
+                                          def.shape != BlockShape::Pane);
 
                 for (const ModelQuad& q : quads) {
                     if (q.cullable) {
@@ -245,9 +267,9 @@ void emitAllNonCubeModels(const std::array<BlockId, PAD_VOLUME>& padded,
                         }
                     }
 
-                    // Mild grounded AO for solid architectural models (slabs/stairs), fullbright for flora/emissive
+                    // Mild grounded AO for solid architectural models (slabs/stairs/walls/fences)
                     uint32_t aoLevel = 3u;
-                    if (def.emission == 0 && def.shape != BlockShape::CrossQuad && def.shape != BlockShape::Torch) {
+                    if (allowSoftAo) {
                         int dx = 0, dy = 0, dz = 0;
                         faceDirStep(q.shadeDir, dx, dy, dz);
                         const BlockId adj = padded[padIndex(px + dx, py + dy, pz + dz)];

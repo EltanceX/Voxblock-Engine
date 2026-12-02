@@ -16,8 +16,9 @@ struct EditorUiContext {
     const ItemRegistry*               itemRegistry       = nullptr;
     const BlockRegistry*              blockRegistry      = nullptr;
     const std::vector<BlueprintInfo>* blueprints         = nullptr;
-    uint64_t                          iconAtlasTextureId = 0;
-    ItemId                            activeHotbarItem   = Item::None;
+    uint64_t                          iconAtlasTextureId   = 0;
+    ItemId                            activeHotbarItem     = Item::None;
+    BlockId                           activeEditBlockState = Block::Air;
     uint32_t                          undoCount          = 0;
     uint32_t                          redoCount          = 0;
     size_t                            historyMemoryBytes = 0;

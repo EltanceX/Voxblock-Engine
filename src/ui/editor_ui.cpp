@@ -39,6 +39,10 @@ const char* toolDescription(LandscapeTool tool, BrushSpaceMode spaceMode) noexce
 
 BlockId resolveActivePlaceableBlock(const EditorUiContext& ctx, BlockId fallback) noexcept {
     if (!ctx.itemRegistry || !ctx.blockRegistry) return fallback;
+    if (ctx.activeEditBlockState != Block::Air &&
+        ctx.blockRegistry->get(ctx.activeEditBlockState).renderLayer != BlockRenderLayer::None) {
+        return ctx.activeEditBlockState;
+    }
     const ItemDef& def = ctx.itemRegistry->get(ctx.activeHotbarItem);
     if (def.kind == ItemKind::Block && ctx.blockRegistry->get(def.blockId).renderLayer != BlockRenderLayer::None) {
         return def.blockId;
@@ -76,8 +80,10 @@ void drawActiveMaterialPreview(const EditorUiContext& ctx, const char* fallbackN
 
     ImGui::BeginGroup();
     if (hasBlock) {
+        const BlockId activeState = resolveActivePlaceableBlock(ctx, def.blockId);
+        const std::string stateStr = ctx.blockRegistry->formatStateString(activeState);
         ImGui::Text("%s", def.name.c_str());
-        ImGui::TextDisabled("%s", def.namespacedId.c_str());
+        ImGui::TextDisabled("%s", stateStr.c_str());
     } else {
         ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "Non-block item (%s)", def.name.c_str());
         ImGui::TextDisabled("Fallback: %s (pick a block in Hotbar / E)", fallbackNote);
@@ -470,6 +476,173 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
         ImGui::TextColored(lastRes.ok ? ImVec4(0.38f, 0.94f, 0.56f, 1.0f) : ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
                            "%s", lastRes.message.c_str());
     }
+}
+
+void drawBlockStatePickerSection(EditorSession& session, const EditorUiContext& ctx) {
+    if (!ctx.itemRegistry || !ctx.blockRegistry) return;
+
+    const ItemDef& itemDef = ctx.itemRegistry->get(ctx.activeHotbarItem);
+    if (itemDef.kind != ItemKind::Block) return;
+
+    const BlockRegistry& reg    = *ctx.blockRegistry;
+    const BlockId        baseId = reg.baseState(itemDef.blockId);
+    const BlockDef&      bdef   = reg.get(baseId);
+    if (bdef.stateKind == BlockStateKind::None) return;
+
+    const BlockId   curId  = session.resolveEditBlock(baseId, reg);
+    const BlockDef& curDef = reg.get(curId);
+    BlockStateProps props  = curDef.state;
+    const bool      overridden = session.hasEditStateOverride(baseId);
+
+    char headerLabel[128];
+    std::snprintf(headerLabel, sizeof(headerLabel), "Block State: %s%s###AxiomBlockStateSection",
+                  bdef.name.c_str(), overridden ? " *" : "");
+
+    if (overridden) {
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.18f, 0.48f, 0.62f, 0.88f));
+    }
+    const bool open = ImGui::CollapsingHeader(headerLabel, ImGuiTreeNodeFlags_DefaultOpen);
+    if (overridden) {
+        ImGui::PopStyleColor();
+    }
+    if (!open) return;
+
+    const std::string stateStr = reg.formatStateString(curId);
+    ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "%s", stateStr.c_str());
+
+    auto stateBtn = [&](const char* label, bool selected, float width = 0.0f) -> bool {
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              selected ? ImVec4(0.18f, 0.56f, 0.78f, 0.98f) : ImVec4(0.16f, 0.20f, 0.27f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              selected ? ImVec4(0.24f, 0.66f, 0.90f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.95f));
+        const bool clicked = ImGui::Button(label, ImVec2(width, 22.0f));
+        ImGui::PopStyleColor(2);
+        return clicked;
+    };
+
+    bool changed = false;
+    const float availW = ImGui::GetContentRegionAvail().x;
+
+    auto drawFacingRow = [&]() {
+        ImGui::TextDisabled("Facing:");
+        ImGui::SameLine();
+        const float w4 = std::max(38.0f, (ImGui::GetContentRegionAvail().x - 12.0f) * 0.25f);
+        const char* labels[4] = { "N##BSFN", "E##BSFE", "S##BSFS", "W##BSFW" };
+        for (int i = 0; i < 4; ++i) {
+            const auto f = static_cast<HorizontalFacing>(i);
+            if (stateBtn(labels[i], props.facing == f, w4)) {
+                props.facing = f;
+                changed      = true;
+            }
+            if (i < 3) ImGui::SameLine(0.0f, 4.0f);
+        }
+    };
+
+    auto drawHalfRow = [&]() {
+        ImGui::TextDisabled("Half:  ");
+        ImGui::SameLine();
+        const float w2 = std::max(60.0f, (ImGui::GetContentRegionAvail().x - 4.0f) * 0.5f);
+        if (stateBtn("Bottom##BSHB", props.half == BlockHalf::Bottom, w2)) {
+            props.half = BlockHalf::Bottom;
+            changed    = true;
+        }
+        ImGui::SameLine(0.0f, 4.0f);
+        if (stateBtn("Top (Inverted)##BSHT", props.half == BlockHalf::Top, w2)) {
+            props.half = BlockHalf::Top;
+            changed    = true;
+        }
+    };
+
+    auto drawOpenRow = [&]() {
+        ImGui::TextDisabled("Open:  ");
+        ImGui::SameLine();
+        const float w2 = std::max(60.0f, (ImGui::GetContentRegionAvail().x - 4.0f) * 0.5f);
+        if (stateBtn("Closed##BSOC", !props.open, w2)) {
+            props.open = false;
+            changed    = true;
+        }
+        ImGui::SameLine(0.0f, 4.0f);
+        if (stateBtn("Open##BSOO", props.open, w2)) {
+            props.open = true;
+            changed    = true;
+        }
+    };
+
+    switch (bdef.stateKind) {
+        case BlockStateKind::Axis: {
+            const float w3 = std::max(50.0f, (availW - 8.0f) / 3.0f);
+            if (stateBtn("Axis Y (Up)##BSAY", props.axis == BlockAxis::Y, w3)) { props.axis = BlockAxis::Y; changed = true; }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (stateBtn("Axis X (E-W)##BSAX", props.axis == BlockAxis::X, w3)) { props.axis = BlockAxis::X; changed = true; }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (stateBtn("Axis Z (N-S)##BSAZ", props.axis == BlockAxis::Z, w3)) { props.axis = BlockAxis::Z; changed = true; }
+            break;
+        }
+        case BlockStateKind::Torch: {
+            const float w5 = std::max(40.0f, (availW - 16.0f) / 5.0f);
+            if (stateBtn("Floor##BSTF", !props.wallMounted, w5)) {
+                props.wallMounted = false;
+                changed           = true;
+            }
+            const char* wLabels[4] = { "W-N##BSTN", "W-E##BSTE", "W-S##BSTS", "W-W##BSTW" };
+            for (int i = 0; i < 4; ++i) {
+                ImGui::SameLine(0.0f, 4.0f);
+                const auto f = static_cast<HorizontalFacing>(i);
+                if (stateBtn(wLabels[i], props.wallMounted && props.facing == f, w5)) {
+                    props.wallMounted = true;
+                    props.facing      = f;
+                    changed           = true;
+                }
+            }
+            break;
+        }
+        case BlockStateKind::Slab: {
+            const float w3 = std::max(50.0f, (availW - 8.0f) / 3.0f);
+            if (stateBtn("Bottom##BSSB", props.slabType == SlabType::Bottom, w3)) { props.slabType = SlabType::Bottom; changed = true; }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (stateBtn("Top##BSST", props.slabType == SlabType::Top, w3)) { props.slabType = SlabType::Top; changed = true; }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (stateBtn("Double##BSSD", props.slabType == SlabType::Double, w3)) { props.slabType = SlabType::Double; changed = true; }
+            break;
+        }
+        case BlockStateKind::Stairs:
+            drawFacingRow();
+            drawHalfRow();
+            break;
+        case BlockStateKind::FenceGate:
+            drawFacingRow();
+            drawOpenRow();
+            break;
+        case BlockStateKind::Trapdoor:
+            drawFacingRow();
+            drawHalfRow();
+            drawOpenRow();
+            break;
+        case BlockStateKind::Lantern: {
+            const float w2 = std::max(60.0f, (availW - 4.0f) * 0.5f);
+            if (stateBtn("Standing (Floor)##BSLS", !props.hanging, w2)) { props.hanging = false; changed = true; }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (stateBtn("Hanging (Ceiling)##BSLH", props.hanging, w2)) { props.hanging = true; changed = true; }
+            break;
+        }
+        case BlockStateKind::Ladder:
+            drawFacingRow();
+            break;
+        case BlockStateKind::None:
+            break;
+    }
+
+    if (changed) {
+        const BlockId targetId = reg.findStateVariant(baseId, props);
+        session.setEditStateOverride(baseId, targetId);
+    }
+
+    if (overridden) {
+        if (ImGui::SmallButton("Reset Default State##BSReset")) {
+            session.clearEditStateOverride(baseId);
+        }
+    }
+    ImGui::TextDisabled("Applies to Fill/Replace/Shape/Spline/Brush/Palette.");
 }
 
 void drawSymmetrySection(EditorSession& session, EditorUiActions& actions) {
@@ -1424,6 +1597,9 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
                 }
             }
         }
+
+        // Phase B1: Interactive BlockState Property Picker (when holding a stateful block)
+        drawBlockStatePickerSection(session, ctx);
 
         // Phase A1 / A4: Selection & Region Ops + Async Progress + Clipboard Row
         drawSelectionAndRegionOpsSection(session, ctx, actions);

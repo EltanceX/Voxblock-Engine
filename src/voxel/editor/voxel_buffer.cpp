@@ -361,8 +361,21 @@ GhostVoxelMesh VoxelBuffer::buildGhostMesh(const BlockRegistry& registry, uint32
                 const float fz = static_cast<float>(z);
 
                 if (def.shape != BlockShape::Cube) {
+                    BlockModelContext        ctx{};
+                    const BlockModelContext* ctxPtr = nullptr;
+                    if (BlockModel::needsNeighborContext(def.shape)) {
+                        BlockModelNeighbors nb{};
+                        nb.north = sampleNeighbor(x, y, z - 1);
+                        nb.east  = sampleNeighbor(x + 1, y, z);
+                        nb.south = sampleNeighbor(x, y, z + 1);
+                        nb.west  = sampleNeighbor(x - 1, y, z);
+                        nb.up    = sampleNeighbor(x, y + 1, z);
+                        nb.down  = sampleNeighbor(x, y - 1, z);
+                        ctx    = BlockModel::computeContext(def, nb, registry);
+                        ctxPtr = &ctx;
+                    }
                     std::vector<ModelQuad> quads;
-                    BlockModel::buildQuads(def, quads);
+                    BlockModel::buildQuads(def, quads, ctxPtr);
                     for (const ModelQuad& q : quads) {
                         if (emittedQuads >= maxQuads) break;
                         if (q.cullable) {

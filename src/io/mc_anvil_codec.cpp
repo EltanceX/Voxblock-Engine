@@ -307,6 +307,21 @@ void MinecraftAnvilCodec::toMinecraftBlockState(BlockId              id,
             outProperties["half"]   = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
             outProperties["shape"]  = NbtValue::makeString("straight");
             break;
+        case BlockStateKind::FenceGate:
+            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["open"]   = NbtValue::makeString(def.state.open ? "true" : "false");
+            break;
+        case BlockStateKind::Trapdoor:
+            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["half"]   = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
+            outProperties["open"]   = NbtValue::makeString(def.state.open ? "true" : "false");
+            break;
+        case BlockStateKind::Lantern:
+            outProperties["hanging"] = NbtValue::makeString(def.state.hanging ? "true" : "false");
+            break;
+        case BlockStateKind::Ladder:
+            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            break;
     }
 }
 
@@ -375,15 +390,39 @@ BlockId applyMcPropertiesToBase(BlockId              baseId,
         return registry.findStateVariant(def.baseStateId, props);
     }
 
-    if (def.stateKind == BlockStateKind::Stairs && properties) {
-        const std::string f = properties->getString("facing", "north");
-        if (f == "east") props.facing = HorizontalFacing::East;
-        else if (f == "south") props.facing = HorizontalFacing::South;
-        else if (f == "west") props.facing = HorizontalFacing::West;
-        else props.facing = HorizontalFacing::North;
+    auto parseFacing = [](const std::string& f) noexcept -> HorizontalFacing {
+        if (f == "east")  return HorizontalFacing::East;
+        if (f == "south") return HorizontalFacing::South;
+        if (f == "west")  return HorizontalFacing::West;
+        return HorizontalFacing::North;
+    };
 
-        const std::string h = properties->getString("half", "bottom");
-        props.half = (h == "top") ? BlockHalf::Top : BlockHalf::Bottom;
+    if (def.stateKind == BlockStateKind::Stairs && properties) {
+        props.facing = parseFacing(properties->getString("facing", "north"));
+        props.half   = (properties->getString("half", "bottom") == "top") ? BlockHalf::Top : BlockHalf::Bottom;
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::FenceGate && properties) {
+        props.facing = parseFacing(properties->getString("facing", "north"));
+        props.open   = (properties->getString("open", "false") == "true");
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Trapdoor && properties) {
+        props.facing = parseFacing(properties->getString("facing", "north"));
+        props.half   = (properties->getString("half", "bottom") == "top") ? BlockHalf::Top : BlockHalf::Bottom;
+        props.open   = (properties->getString("open", "false") == "true");
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Lantern && properties) {
+        props.hanging = (properties->getString("hanging", "false") == "true");
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Ladder && properties) {
+        props.facing = parseFacing(properties->getString("facing", "north"));
         return registry.findStateVariant(def.baseStateId, props);
     }
 
@@ -483,8 +522,7 @@ BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
     // Torches & lights
     if (mcName == "minecraft:wall_torch" || mcName == "minecraft:soul_torch" ||
         mcName == "minecraft:soul_wall_torch" || mcName == "minecraft:redstone_torch" ||
-        mcName == "minecraft:redstone_wall_torch" || mcName == "minecraft:lantern" ||
-        mcName == "minecraft:soul_lantern") {
+        mcName == "minecraft:redstone_wall_torch") {
         return ok(Block::Torch);
     }
     if (mcName == "minecraft:shroomlight" || mcName == "minecraft:sea_lantern" ||
@@ -541,6 +579,48 @@ BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
             return ok(Block::CobblestoneSlab);
         }
         return ok(Block::StoneBrickSlab);
+    }
+
+    // Phase B1: Connected Fences, Walls, Panes, Interactive FenceGates/Trapdoors & Carpets
+    if (endsWith(mcName, "_fence_gate")) {
+        if (containsSubstr(mcName, "spruce") || containsSubstr(mcName, "dark_oak") ||
+            containsSubstr(mcName, "mangrove") || containsSubstr(mcName, "crimson")) {
+            return ok(Block::SpruceFenceGate);
+        }
+        return ok(Block::OakFenceGate);
+    }
+    if (endsWith(mcName, "_fence")) {
+        if (containsSubstr(mcName, "spruce") || containsSubstr(mcName, "dark_oak") ||
+            containsSubstr(mcName, "mangrove") || containsSubstr(mcName, "nether") ||
+            containsSubstr(mcName, "crimson")) {
+            return ok(Block::SpruceFence);
+        }
+        return ok(Block::OakFence);
+    }
+    if (endsWith(mcName, "_wall")) {
+        if (containsSubstr(mcName, "cobble") || containsSubstr(mcName, "andesite") ||
+            containsSubstr(mcName, "diorite") || containsSubstr(mcName, "granite")) {
+            return ok(Block::CobblestoneWall);
+        }
+        return ok(Block::StoneBrickWall);
+    }
+    if (endsWith(mcName, "_trapdoor")) {
+        if (containsSubstr(mcName, "spruce") || containsSubstr(mcName, "dark_oak") ||
+            containsSubstr(mcName, "mangrove") || containsSubstr(mcName, "iron")) {
+            return ok(Block::SpruceTrapdoor);
+        }
+        return ok(Block::OakTrapdoor);
+    }
+    if (endsWith(mcName, "_glass_pane")) {
+        return ok(Block::GlassPane);
+    }
+    if (endsWith(mcName, "_carpet")) {
+        if (containsSubstr(mcName, "red") || containsSubstr(mcName, "orange") ||
+            containsSubstr(mcName, "pink") || containsSubstr(mcName, "magenta") ||
+            containsSubstr(mcName, "brown")) {
+            return ok(Block::RedCarpet);
+        }
+        return ok(Block::WhiteCarpet);
     }
 
     // Terracotta / Glass / Sandstone / Bricks / Masonry

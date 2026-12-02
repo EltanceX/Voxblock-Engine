@@ -136,6 +136,7 @@ void EditorSession::reset() {
         if (t) t->onReset();
     }
     m_selection.clear();
+    m_stateOverrides.clear();
     m_lastRegionOpResult = {};
     if (m_activeToolId == EditorToolId::PasteMove) {
         m_activeToolId = EditorToolId::SculptBrush;
@@ -414,6 +415,32 @@ bool EditorSession::cancelActivePreview(EditHistory& history) {
         return true;
     }
     return false;
+}
+
+BlockId EditorSession::resolveEditBlock(BlockId hotbarBlock, const BlockRegistry& registry) const noexcept {
+    if (hotbarBlock == Block::Air) return Block::Air;
+    const BlockId baseId = registry.baseState(hotbarBlock);
+    auto          it     = m_stateOverrides.find(baseId);
+    if (it != m_stateOverrides.end() && it->second < registry.count()) {
+        return it->second;
+    }
+    return hotbarBlock;
+}
+
+void EditorSession::setEditStateOverride(BlockId baseId, BlockId stateId) {
+    if (baseId == Block::Air || stateId == baseId) {
+        m_stateOverrides.erase(baseId);
+    } else {
+        m_stateOverrides[baseId] = stateId;
+    }
+}
+
+void EditorSession::clearEditStateOverride(BlockId baseId) {
+    m_stateOverrides.erase(baseId);
+}
+
+bool EditorSession::hasEditStateOverride(BlockId baseId) const noexcept {
+    return m_stateOverrides.find(baseId) != m_stateOverrides.end();
 }
 
 GhostPreviewInfo EditorSession::queryGhostPreview() const noexcept {

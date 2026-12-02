@@ -2,6 +2,7 @@
 #include "assets/block_registry.h"
 #include "render/icon_atlas.h"
 #include "ui/debug_ui.h"
+#include "voxel/block_model.h"
 
 #include <imgui.h>
 
@@ -41,6 +42,8 @@ const char* itemKindLabel(const ItemDef& def, const BlockRegistry* blocks) {
                 const BlockShape shp = blocks->get(def.blockId).shape;
                 if (shp == BlockShape::CrossQuad) return "Block (2D Flora)";
                 if (shp == BlockShape::Torch)     return "Block (3D Torch)";
+                if (shp == BlockShape::Pane)      return "Block (Connected Pane)";
+                if (shp == BlockShape::Ladder)    return "Block (Wall Ladder)";
             }
             return "Block (3D Model)";
     }
@@ -55,7 +58,7 @@ const char* itemKindShortTag(const ItemDef& def, const BlockRegistry* blocks) {
         case ItemKind::Block:
             if (blocks) {
                 const BlockShape shp = blocks->get(def.blockId).shape;
-                if (shp == BlockShape::CrossQuad || shp == BlockShape::Torch) {
+                if (shp != BlockShape::Cube && !BlockModel::usesIsometricModelIcon(shp)) {
                     return "2D";
                 }
             }

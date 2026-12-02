@@ -299,7 +299,7 @@ void bakeIsometricModel64(const BlockDef& bdef, const TexturePackData& packData,
         return { sx, sy, sz };
     };
 
-    const glm::vec3 viewDir = glm::normalize(glm::vec3(1.0f, 0.85f, 1.0f));
+    const glm::vec3 viewDir = glm::normalize(glm::vec3(1.0f, 0.85f, 1.03f));
     std::array<float, ICON_N * ICON_N> zbuf{};
     zbuf.fill(-1e9f);
 
@@ -448,7 +448,7 @@ bool IconAtlas::init(const VulkanContext&     ctx,
             if (bdef.shape == BlockShape::Cube) {
                 bakeIsometricCube64(bdef, packData, canvas);
                 ++baked3D;
-            } else if (bdef.shape == BlockShape::Slab || bdef.shape == BlockShape::Stairs) {
+            } else if (BlockModel::usesIsometricModelIcon(bdef.shape)) {
                 bakeIsometricModel64(bdef, packData, canvas);
                 ++baked3D;
             } else {

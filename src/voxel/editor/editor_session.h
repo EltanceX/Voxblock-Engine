@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace voxel {
@@ -123,6 +124,12 @@ public:
     uint32_t confirmActiveGhost(BlockId activeHotbarBlock, World& world, const BlockRegistry& registry, EditHistory& history);
     bool     cancelActivePreview(EditHistory& history);
 
+    // Phase B1: Per-block-family BlockState property override for Edit Mode tools
+    BlockId resolveEditBlock(BlockId hotbarBlock, const BlockRegistry& registry) const noexcept;
+    void    setEditStateOverride(BlockId baseId, BlockId stateId);
+    void    clearEditStateOverride(BlockId baseId);
+    bool    hasEditStateOverride(BlockId baseId) const noexcept;
+
     GhostPreviewInfo queryGhostPreview() const noexcept;
 
 private:
@@ -134,6 +141,7 @@ private:
     VoxelSelection                            m_selection;
     VoxelBuffer                               m_clipboard;
     SymmetryState                             m_symmetry;
+    std::unordered_map<BlockId, BlockId>      m_stateOverrides;
     std::shared_ptr<AsyncRegionOpJob>         m_activeAsyncJob;
     glm::vec3                                 m_lastCameraPos{ 0.0f };
     RegionOpParams                            m_regionOpParams{};

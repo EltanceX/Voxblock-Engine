@@ -689,6 +689,76 @@ std::vector<BlockSpec> buildDefaultBlockSpecs() {
     specs.push_back(makeStairsSpec(Block::StoneBrickStairs,  "Stone Brick Stairs", "engine:stone_brick_stairs", simpleFace("stone_bricks.png")));
     specs.push_back(makeSlabSpec(  Block::StoneBrickSlab,    "Stone Brick Slab",   "engine:stone_brick_slab",   simpleFace("stone_bricks.png")));
 
+    // Phase B1: Connected Fences, Walls, Panes, Interactive FenceGates/Trapdoors, Lanterns, Chain, Ladder & Carpets
+    auto makeNonCubeSpec = [](BlockId id, const char* name, const char* ns,
+                              BlockShape shape, BlockStateKind stateKind, BlockRenderLayer layer,
+                              std::array<FaceTexSpec, 6> faces, uint8_t emission = 0) {
+        BlockSpec s{};
+        s.id           = id;
+        s.name         = name;
+        s.namespacedId = ns;
+        s.renderLayer  = layer;
+        s.shape        = shape;
+        s.stateKind    = stateKind;
+        s.isSolid      = false;
+        s.castsAO      = false;
+        s.selectable   = true;
+        s.emission     = emission;
+        s.faces        = std::move(faces);
+        return s;
+    };
+
+    specs.push_back(makeNonCubeSpec(Block::OakFence,        "Oak Fence",         "engine:oak_fence",
+                                    BlockShape::Fence, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(fOakPlanks)));
+    specs.push_back(makeNonCubeSpec(Block::SpruceFence,     "Spruce Fence",      "engine:spruce_fence",
+                                    BlockShape::Fence, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("spruce_planks.png"))));
+    specs.push_back(makeNonCubeSpec(Block::CobblestoneWall, "Cobblestone Wall",  "engine:cobblestone_wall",
+                                    BlockShape::Wall, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("cobblestone.png"))));
+    specs.push_back(makeNonCubeSpec(Block::StoneBrickWall,  "Stone Brick Wall",  "engine:stone_brick_wall",
+                                    BlockShape::Wall, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("stone_bricks.png"))));
+    specs.push_back(makeNonCubeSpec(Block::GlassPane,       "Glass Pane",        "engine:glass_pane",
+                                    BlockShape::Pane, BlockStateKind::None, BlockRenderLayer::AlphaTest,
+                                    topBottomSides(simpleFace("glass_pane_top.png", true),
+                                                   simpleFace("glass_pane_top.png", true),
+                                                   simpleFace("glass.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::IronBars,        "Iron Bars",         "engine:iron_bars",
+                                    BlockShape::Pane, BlockStateKind::None, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("iron_bars.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::OakFenceGate,    "Oak Fence Gate",    "engine:oak_fence_gate",
+                                    BlockShape::FenceGate, BlockStateKind::FenceGate, BlockRenderLayer::Opaque,
+                                    allFaces(fOakPlanks)));
+    specs.push_back(makeNonCubeSpec(Block::SpruceFenceGate, "Spruce Fence Gate", "engine:spruce_fence_gate",
+                                    BlockShape::FenceGate, BlockStateKind::FenceGate, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("spruce_planks.png"))));
+    specs.push_back(makeNonCubeSpec(Block::OakTrapdoor,     "Oak Trapdoor",      "engine:oak_trapdoor",
+                                    BlockShape::Trapdoor, BlockStateKind::Trapdoor, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("oak_trapdoor.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::SpruceTrapdoor,  "Spruce Trapdoor",   "engine:spruce_trapdoor",
+                                    BlockShape::Trapdoor, BlockStateKind::Trapdoor, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("spruce_trapdoor.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::Lantern,         "Lantern",           "engine:lantern",
+                                    BlockShape::Lantern, BlockStateKind::Lantern, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("lantern.png", true)), 15));
+    specs.push_back(makeNonCubeSpec(Block::SoulLantern,     "Soul Lantern",      "engine:soul_lantern",
+                                    BlockShape::Lantern, BlockStateKind::Lantern, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("soul_lantern.png", true)), 10));
+    specs.push_back(makeNonCubeSpec(Block::Chain,           "Chain",             "engine:chain",
+                                    BlockShape::Chain, BlockStateKind::Axis, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("chain.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::Ladder,          "Ladder",            "engine:ladder",
+                                    BlockShape::Ladder, BlockStateKind::Ladder, BlockRenderLayer::AlphaTest,
+                                    allFaces(simpleFace("ladder.png", true))));
+    specs.push_back(makeNonCubeSpec(Block::WhiteCarpet,     "White Carpet",      "engine:white_carpet",
+                                    BlockShape::Carpet, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("white_wool.png"))));
+    specs.push_back(makeNonCubeSpec(Block::RedCarpet,       "Red Carpet",        "engine:red_carpet",
+                                    BlockShape::Carpet, BlockStateKind::None, BlockRenderLayer::Opaque,
+                                    allFaces(simpleFace("red_wool.png"))));
+
     return specs;
 }
 
@@ -943,24 +1013,34 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
         const BlockDef baseDef = outRegistry.get(s.id);
 
         if (s.stateKind == BlockStateKind::Axis) {
-            const uint16_t endLayer  = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosY)];
-            const uint16_t barkLayer = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosX)];
+            if (baseDef.shape == BlockShape::Cube) {
+                const uint16_t endLayer  = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosY)];
+                const uint16_t barkLayer = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosX)];
 
-            // axis = X: end-grain on +X/-X, bark running along X on +Y/-Y/+Z/-Z (rotated 90 deg CW)
-            BlockDef axX       = baseDef;
-            axX.stateString.clear();
-            axX.state.axis     = BlockAxis::X;
-            axX.faceLayers     = { endLayer, endLayer, barkLayer, barkLayer, barkLayer, barkLayer };
-            axX.faceUvRot      = { 0, 0, 1, 1, 1, 1 };
-            outRegistry.registerStateVariant(s.id, std::move(axX));
+                // axis = X: end-grain on +X/-X, bark running along X on +Y/-Y/+Z/-Z (rotated 90 deg CW)
+                BlockDef axX       = baseDef;
+                axX.stateString.clear();
+                axX.state.axis     = BlockAxis::X;
+                axX.faceLayers     = { endLayer, endLayer, barkLayer, barkLayer, barkLayer, barkLayer };
+                axX.faceUvRot      = { 0, 0, 1, 1, 1, 1 };
+                outRegistry.registerStateVariant(s.id, std::move(axX));
 
-            // axis = Z: end-grain on +Z/-Z, bark running along Z on +X/-X (rotated 90 deg CW) & +Y/-Y
-            BlockDef axZ       = baseDef;
-            axZ.stateString.clear();
-            axZ.state.axis     = BlockAxis::Z;
-            axZ.faceLayers     = { barkLayer, barkLayer, barkLayer, barkLayer, endLayer, endLayer };
-            axZ.faceUvRot      = { 1, 1, 0, 0, 0, 0 };
-            outRegistry.registerStateVariant(s.id, std::move(axZ));
+                // axis = Z: end-grain on +Z/-Z, bark running along Z on +X/-X (rotated 90 deg CW) & +Y/-Y
+                BlockDef axZ       = baseDef;
+                axZ.stateString.clear();
+                axZ.state.axis     = BlockAxis::Z;
+                axZ.faceLayers     = { barkLayer, barkLayer, barkLayer, barkLayer, endLayer, endLayer };
+                axZ.faceUvRot      = { 1, 1, 0, 0, 0, 0 };
+                outRegistry.registerStateVariant(s.id, std::move(axZ));
+            } else {
+                // Non-cube Axis blocks (e.g. Chain): BlockModel rotates geometry directly from state.axis
+                for (BlockAxis ax : { BlockAxis::X, BlockAxis::Z }) {
+                    BlockDef axDef   = baseDef;
+                    axDef.stateString.clear();
+                    axDef.state.axis = ax;
+                    outRegistry.registerStateVariant(s.id, std::move(axDef));
+                }
+            }
         } else if (s.stateKind == BlockStateKind::Torch) {
             for (HorizontalFacing f : { HorizontalFacing::North, HorizontalFacing::East,
                                         HorizontalFacing::South, HorizontalFacing::West }) {
@@ -997,6 +1077,45 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
                     st.state.half      = h;
                     outRegistry.registerStateVariant(s.id, std::move(st));
                 }
+            }
+        } else if (s.stateKind == BlockStateKind::FenceGate) {
+            for (bool open : { false, true }) {
+                for (HorizontalFacing f : { HorizontalFacing::North, HorizontalFacing::East,
+                                            HorizontalFacing::South, HorizontalFacing::West }) {
+                    if (!open && f == HorizontalFacing::North) continue;
+                    BlockDef fg        = baseDef;
+                    fg.stateString.clear();
+                    fg.state.facing    = f;
+                    fg.state.open      = open;
+                    outRegistry.registerStateVariant(s.id, std::move(fg));
+                }
+            }
+        } else if (s.stateKind == BlockStateKind::Trapdoor) {
+            for (bool open : { false, true }) {
+                for (BlockHalf h : { BlockHalf::Bottom, BlockHalf::Top }) {
+                    for (HorizontalFacing f : { HorizontalFacing::North, HorizontalFacing::East,
+                                                HorizontalFacing::South, HorizontalFacing::West }) {
+                        if (!open && h == BlockHalf::Bottom && f == HorizontalFacing::North) continue;
+                        BlockDef td        = baseDef;
+                        td.stateString.clear();
+                        td.state.facing    = f;
+                        td.state.half      = h;
+                        td.state.open      = open;
+                        outRegistry.registerStateVariant(s.id, std::move(td));
+                    }
+                }
+            }
+        } else if (s.stateKind == BlockStateKind::Lantern) {
+            BlockDef hang        = baseDef;
+            hang.stateString.clear();
+            hang.state.hanging   = true;
+            outRegistry.registerStateVariant(s.id, std::move(hang));
+        } else if (s.stateKind == BlockStateKind::Ladder) {
+            for (HorizontalFacing f : { HorizontalFacing::East, HorizontalFacing::South, HorizontalFacing::West }) {
+                BlockDef ld        = baseDef;
+                ld.stateString.clear();
+                ld.state.facing    = f;
+                outRegistry.registerStateVariant(s.id, std::move(ld));
             }
         }
     }

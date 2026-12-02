@@ -90,6 +90,15 @@ std::string BlockRegistry::buildCanonicalPropsSuffix(BlockStateKind kind, const 
             return std::string("[type=") + slabTypeName(props.slabType) + "]";
         case BlockStateKind::Stairs:
             return std::string("[facing=") + facingName(props.facing) + ",half=" + halfName(props.half) + "]";
+        case BlockStateKind::FenceGate:
+            return std::string("[facing=") + facingName(props.facing) + ",open=" + (props.open ? "true" : "false") + "]";
+        case BlockStateKind::Trapdoor:
+            return std::string("[facing=") + facingName(props.facing) + ",half=" + halfName(props.half) +
+                   ",open=" + (props.open ? "true" : "false") + "]";
+        case BlockStateKind::Lantern:
+            return std::string("[hanging=") + (props.hanging ? "true" : "false") + "]";
+        case BlockStateKind::Ladder:
+            return std::string("[facing=") + facingName(props.facing) + "]";
     }
     return {};
 }
@@ -108,6 +117,14 @@ bool BlockRegistry::propsMatchForKind(BlockStateKind         kind,
             return a.slabType == b.slabType;
         case BlockStateKind::Stairs:
             return a.facing == b.facing && a.half == b.half;
+        case BlockStateKind::FenceGate:
+            return a.facing == b.facing && a.open == b.open;
+        case BlockStateKind::Trapdoor:
+            return a.facing == b.facing && a.half == b.half && a.open == b.open;
+        case BlockStateKind::Lantern:
+            return a.hanging == b.hanging;
+        case BlockStateKind::Ladder:
+            return a.facing == b.facing;
     }
     return true;
 }
@@ -224,7 +241,9 @@ BlockId BlockRegistry::rotateStateY90(BlockId id, int quarterTurnsCW) const noex
     if (turns == 0 || id >= m_blocks.size()) return id;
 
     const BlockDef& def = m_blocks[id];
-    if (def.stateKind == BlockStateKind::None || def.stateKind == BlockStateKind::Slab) {
+    if (def.stateKind == BlockStateKind::None ||
+        def.stateKind == BlockStateKind::Slab ||
+        def.stateKind == BlockStateKind::Lantern) {
         return id;
     }
 
@@ -241,10 +260,14 @@ BlockId BlockRegistry::rotateStateY90(BlockId id, int quarterTurnsCW) const noex
             next.facing = rotateFacingCW(next.facing, turns);
             break;
         case BlockStateKind::Stairs:
+        case BlockStateKind::FenceGate:
+        case BlockStateKind::Trapdoor:
+        case BlockStateKind::Ladder:
             next.facing = rotateFacingCW(next.facing, turns);
             break;
         case BlockStateKind::None:
         case BlockStateKind::Slab:
+        case BlockStateKind::Lantern:
             return id;
     }
     return findStateVariant(def.baseStateId, next);
@@ -280,6 +303,19 @@ BlockId BlockRegistry::mirrorState(BlockId id, int mirrorAxis) const noexcept {
             } else if (mirrorAxis == 1) {
                 next.half = (next.half == BlockHalf::Bottom) ? BlockHalf::Top : BlockHalf::Bottom;
             }
+            break;
+        case BlockStateKind::FenceGate:
+        case BlockStateKind::Ladder:
+            if (mirrorAxis == 0) next.facing = mirrorFacingX(next.facing);
+            else if (mirrorAxis == 2) next.facing = mirrorFacingZ(next.facing);
+            break;
+        case BlockStateKind::Trapdoor:
+            if (mirrorAxis == 0) next.facing = mirrorFacingX(next.facing);
+            else if (mirrorAxis == 2) next.facing = mirrorFacingZ(next.facing);
+            else if (mirrorAxis == 1) next.half = (next.half == BlockHalf::Bottom) ? BlockHalf::Top : BlockHalf::Bottom;
+            break;
+        case BlockStateKind::Lantern:
+            if (mirrorAxis == 1) next.hanging = !next.hanging;
             break;
         case BlockStateKind::None:
         case BlockStateKind::Axis:

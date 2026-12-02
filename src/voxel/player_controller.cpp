@@ -1,20 +1,33 @@
 #include "voxel/player_controller.h"
+#include "voxel/block_model.h"
 
 #include <glm/gtc/constants.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace voxel {
 
 namespace {
 
-constexpr float kMaxFrameDt  = 0.05f;
-constexpr float kMaxSubstep  = 1.0f / 120.0f;
-constexpr float kCollideEps  = 1e-4f;
+constexpr float kMaxFrameDt = 0.05f;
+constexpr float kMaxSubstep = 1.0f / 120.0f;
+constexpr float kCollideEps = 1e-4f;
 
 inline int floorInt(float v) noexcept {
     return static_cast<int>(std::floor(v));
+}
+
+BlockModelNeighbors queryNeighbors(const glm::ivec3& p, const PlayerController::BlockQueryFn& getBlock) {
+    BlockModelNeighbors nb{};
+    nb.north = getBlock({ p.x, p.y, p.z - 1 });
+    nb.east  = getBlock({ p.x + 1, p.y, p.z });
+    nb.south = getBlock({ p.x, p.y, p.z + 1 });
+    nb.west  = getBlock({ p.x - 1, p.y, p.z });
+    nb.up    = getBlock({ p.x, p.y + 1, p.z });
+    nb.down  = getBlock({ p.x, p.y - 1, p.z });
+    return nb;
 }
 
 } // namespace
@@ -29,6 +42,41 @@ bool PlayerController::intersectsBlock(const glm::ivec3& blockPos) const noexcep
     return (pMin.x < bMax.x && pMax.x > bMin.x) &&
            (pMin.y < bMax.y && pMax.y > bMin.y) &&
            (pMin.z < bMax.z && pMax.z > bMin.z);
+}
+
+bool PlayerController::intersectsBlockDef(const glm::ivec3&    blockPos,
+                                          const BlockDef&      def,
+                                          const BlockRegistry& registry,
+                                          const BlockQueryFn&  getBlock) const {
+    BlockModelContext        ctx{};
+    const BlockModelContext* ctxPtr = nullptr;
+    if (getBlock && BlockModel::needsNeighborContext(def.shape)) {
+        const BlockModelNeighbors nb = queryNeighbors(blockPos, getBlock);
+        ctx    = BlockModel::computeContext(def, nb, registry);
+        ctxPtr = &ctx;
+    }
+
+    std::vector<ModelBox> boxes;
+    BlockModel::buildCollisionBoxes(def, boxes, ctxPtr);
+    if (boxes.empty()) {
+        return false;
+    }
+
+    constexpr float kTouchMargin = 1e-3f;
+    const glm::vec3 pMin  = aabbMin() + glm::vec3(kTouchMargin);
+    const glm::vec3 pMax  = aabbMax() - glm::vec3(kTouchMargin);
+    const glm::vec3 vBase = glm::vec3(blockPos);
+
+    for (const ModelBox& b : boxes) {
+        const glm::vec3 bMin = vBase + b.min;
+        const glm::vec3 bMax = vBase + b.max;
+        if ((pMin.x < bMax.x && pMax.x > bMin.x) &&
+            (pMin.y < bMax.y && pMax.y > bMin.y) &&
+            (pMin.z < bMax.z && pMax.z > bMin.z)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool PlayerController::queryFluidOverlap(const BlockQueryFn& getBlock, bool& outHeadSubmerged) const {
@@ -57,10 +105,18 @@ bool PlayerController::queryFluidOverlap(const BlockQueryFn& getBlock, bool& out
         }
     }
 
-    const glm::vec3 eye = eyePosition();
-    const BlockId eyeBlock = getBlock({ floorInt(eye.x), floorInt(eye.y), floorInt(eye.z) });
+    const glm::vec3 eye      = eyePosition();
+    const BlockId   eyeBlock = getBlock({ floorInt(eye.x), floorInt(eye.y), floorInt(eye.z) });
     outHeadSubmerged = (eyeBlock == Block::Water || eyeBlock == Block::Lava);
     return inFluid;
+}
+
+bool PlayerController::queryLadderOverlap(const BlockRegistry& registry, const BlockQueryFn& getBlock) const {
+    if (!getBlock) return false;
+    const glm::ivec3 feetCell(floorInt(m_feetPos.x), floorInt(m_feetPos.y + 0.1f), floorInt(m_feetPos.z));
+    const glm::ivec3 bodyCell(floorInt(m_feetPos.x), floorInt(m_feetPos.y + 0.9f), floorInt(m_feetPos.z));
+    return registry.get(getBlock(feetCell)).shape == BlockShape::Ladder ||
+           registry.get(getBlock(bodyCell)).shape == BlockShape::Ladder;
 }
 
 bool PlayerController::moveAxis(int                  axis,
@@ -92,7 +148,8 @@ bool PlayerController::moveAxis(int                  axis,
 
     const int minX = floorInt(sweepMin.x);
     const int maxX = floorInt(sweepMax.x);
-    const int minY = floorInt(sweepMin.y);
+    // Include y = minY - 1 so 1.5-block-tall Fences, Walls, and closed FenceGates block/support cleanly!
+    const int minY = floorInt(sweepMin.y) - 1;
     const int maxY = floorInt(sweepMax.y);
     const int minZ = floorInt(sweepMin.z);
     const int maxZ = floorInt(sweepMax.z);
@@ -103,70 +160,39 @@ bool PlayerController::moveAxis(int                  axis,
     const int a1 = (axis + 1) % 3;
     const int a2 = (axis + 2) % 3;
 
-    struct SubBox {
-        glm::vec3 bMin;
-        glm::vec3 bMax;
-    };
+    std::vector<ModelBox> boxes;
+    boxes.reserve(6);
 
     for (int y = minY; y <= maxY; ++y) {
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
-                const BlockId id = getBlock({ x, y, z });
+                const glm::ivec3 cell{ x, y, z };
+                const BlockId    id = getBlock(cell);
                 if (id == Block::Air) continue;
                 const BlockDef& def = registry.get(id);
 
-                const float fx = static_cast<float>(x);
-                const float fy = static_cast<float>(y);
-                const float fz = static_cast<float>(z);
-
-                SubBox boxes[2];
-                int    boxCount = 0;
-
-                if (def.isSolid) {
-                    boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
-                } else if (def.shape == BlockShape::Slab) {
-                    if (def.state.slabType == SlabType::Top) {
-                        boxes[boxCount++] = { { fx, fy + 0.5f, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
-                    } else if (def.state.slabType == SlabType::Double) {
-                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
-                    } else {
-                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 0.5f, fz + 1.0f } };
-                    }
-                } else if (def.shape == BlockShape::Stairs) {
-                    const bool isTop = (def.state.half == BlockHalf::Top);
-                    if (isTop) {
-                        boxes[boxCount++] = { { fx, fy + 0.5f, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
-                    } else {
-                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 0.5f, fz + 1.0f } };
-                    }
-                    const float sy0 = isTop ? fy : (fy + 0.5f);
-                    const float sy1 = isTop ? (fy + 0.5f) : (fy + 1.0f);
-                    switch (def.state.facing) {
-                        case HorizontalFacing::North:
-                            boxes[boxCount++] = { { fx, sy0, fz }, { fx + 1.0f, sy1, fz + 0.5f } };
-                            break;
-                        case HorizontalFacing::South:
-                            boxes[boxCount++] = { { fx, sy0, fz + 0.5f }, { fx + 1.0f, sy1, fz + 1.0f } };
-                            break;
-                        case HorizontalFacing::East:
-                            boxes[boxCount++] = { { fx + 0.5f, sy0, fz }, { fx + 1.0f, sy1, fz + 1.0f } };
-                            break;
-                        case HorizontalFacing::West:
-                            boxes[boxCount++] = { { fx, sy0, fz }, { fx + 0.5f, sy1, fz + 1.0f } };
-                            break;
-                    }
-                } else {
-                    continue;
+                BlockModelContext        ctx{};
+                const BlockModelContext* ctxPtr = nullptr;
+                if (BlockModel::needsNeighborContext(def.shape)) {
+                    const BlockModelNeighbors nb = queryNeighbors(cell, getBlock);
+                    ctx    = BlockModel::computeContext(def, nb, registry);
+                    ctxPtr = &ctx;
                 }
 
-                for (int bi = 0; bi < boxCount; ++bi) {
-                    const SubBox& b = boxes[bi];
-                    if (sweepMax[a1] <= b.bMin[a1] || sweepMin[a1] >= b.bMax[a1]) continue;
-                    if (sweepMax[a2] <= b.bMin[a2] || sweepMin[a2] >= b.bMax[a2]) continue;
+                BlockModel::buildCollisionBoxes(def, boxes, ctxPtr);
+                if (boxes.empty()) continue;
+
+                const glm::vec3 vBase(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+                for (const ModelBox& lb : boxes) {
+                    const glm::vec3 bMin = vBase + lb.min;
+                    const glm::vec3 bMax = vBase + lb.max;
+
+                    if (sweepMax[a1] <= bMin[a1] || sweepMin[a1] >= bMax[a1]) continue;
+                    if (sweepMax[a2] <= bMin[a2] || sweepMin[a2] >= bMax[a2]) continue;
 
                     if (delta > 0.0f) {
-                        if (curMax[axis] <= b.bMin[axis] + 0.01f && curMax[axis] + delta > b.bMin[axis]) {
-                            const float maxAllowed = b.bMin[axis] - curMax[axis] - kCollideEps;
+                        if (curMax[axis] <= bMin[axis] + 0.01f && curMax[axis] + delta > bMin[axis]) {
+                            const float maxAllowed = bMin[axis] - curMax[axis] - kCollideEps;
                             if (maxAllowed < resolvedDelta) {
                                 resolvedDelta = std::max(0.0f, maxAllowed);
                                 collided      = true;
@@ -174,8 +200,8 @@ bool PlayerController::moveAxis(int                  axis,
                             }
                         }
                     } else {
-                        if (curMin[axis] >= b.bMax[axis] - 0.01f && curMin[axis] + delta < b.bMax[axis]) {
-                            const float minAllowed = b.bMax[axis] - curMin[axis] + kCollideEps;
+                        if (curMin[axis] >= bMax[axis] - 0.01f && curMin[axis] + delta < bMax[axis]) {
+                            const float minAllowed = bMax[axis] - curMin[axis] + kCollideEps;
                             if (minAllowed > resolvedDelta) {
                                 resolvedDelta = std::min(0.0f, minAllowed);
                                 collided      = true;
@@ -204,6 +230,14 @@ void PlayerController::update(float                dt,
 
     const float clampedDt = std::clamp(dt, 0.0f, kMaxFrameDt);
 
+    // Smooth camera eye glide after auto step-up over 0.5m slabs/stairs
+    if (std::abs(m_stepVisualOffsetY) > 1e-4f && clampedDt > 0.0f) {
+        m_stepVisualOffsetY *= std::exp(-18.0f * clampedDt);
+        if (std::abs(m_stepVisualOffsetY) < 1e-3f) {
+            m_stepVisualOffsetY = 0.0f;
+        }
+    }
+
     // 1. Track double-tap Space for Minecraft Creative flight toggle
     if (m_hasPendingSpaceTap) {
         m_spaceTapTimer += clampedDt;
@@ -218,8 +252,9 @@ void PlayerController::update(float                dt,
             m_hasPendingSpaceTap   = false;
             toggledFlightThisFrame = true;
             if (m_flying) {
-                m_velocity.y = 0.0f;
-                m_onGround   = false;
+                m_velocity.y        = 0.0f;
+                m_onGround          = false;
+                m_stepVisualOffsetY = 0.0f;
             }
         } else {
             m_hasPendingSpaceTap = true;
@@ -260,13 +295,14 @@ void PlayerController::update(float                dt,
         wishDir = glm::vec3(0.0f);
     }
 
-    // 4. Substepped physics + swept Y -> X -> Z collision
+    // 4. Substepped physics + swept Y -> X -> Z collision + smooth 0.6m auto step-up
     const int   steps  = std::max(1, static_cast<int>(std::ceil(clampedDt / kMaxSubstep)));
     const float stepDt = clampedDt / static_cast<float>(steps);
 
     for (int s = 0; s < steps; ++s) {
         bool headSubmerged = false;
-        m_inWater = queryFluidOverlap(getBlock, headSubmerged);
+        m_inWater  = queryFluidOverlap(getBlock, headSubmerged);
+        m_onLadder = !m_flying && queryLadderOverlap(registry, getBlock);
 
         if (m_flying) {
             const float targetHoriz = input.sprint ? m_config.flySprintSpeed : m_config.flySpeed;
@@ -283,6 +319,19 @@ void PlayerController::update(float                dt,
             m_velocity.y += (wishVy - m_velocity.y) * vBlend;
             if (std::abs(wishVy) < 1e-4f && std::abs(m_velocity.y) < 0.02f) {
                 m_velocity.y = 0.0f;
+            }
+        } else if (m_onLadder) {
+            const float targetHoriz = m_config.sneakSpeed;
+            const float hBlend      = 1.0f - std::exp(-14.0f * stepDt);
+            m_velocity.x += (wishDir.x * targetHoriz - m_velocity.x) * hBlend;
+            m_velocity.z += (wishDir.z * targetHoriz - m_velocity.z) * hBlend;
+
+            if (input.jump || input.forward > 0.1f) {
+                m_velocity.y = m_config.ladderClimbSpeed;
+            } else if (input.sneak) {
+                m_velocity.y = 0.0f;
+            } else {
+                m_velocity.y = std::max(m_velocity.y + m_config.gravity * 0.35f * stepDt, -3.0f);
             }
         } else if (m_inWater) {
             const float targetHoriz = m_config.waterMoveSpeed * (input.sprint ? 1.3f : 1.0f);
@@ -328,10 +377,10 @@ void PlayerController::update(float                dt,
             m_velocity.y = std::max(m_config.terminalFallSpeed, m_velocity.y + m_config.gravity * stepDt);
         }
 
-        // Axis-separated swept resolution: Y -> X -> Z
-        bool hitPosY = false, hitNegY = false;
-        const float dy = m_velocity.y * stepDt;
-        const bool hitY = moveAxis(1, dy, registry, getBlock, hitPosY, hitNegY);
+        // 4a. Vertical resolution first
+        bool        hitPosY = false, hitNegY = false;
+        const float dy      = m_velocity.y * stepDt;
+        const bool  hitY    = moveAxis(1, dy, registry, getBlock, hitPosY, hitNegY);
         if (hitY) {
             if (hitNegY) {
                 m_onGround   = true;
@@ -346,18 +395,67 @@ void PlayerController::update(float                dt,
             m_onGround = false;
         }
 
+        // 4b. Horizontal resolution with Minecraft-style smooth 0.6m Auto Step-Up over slabs & stairs
+        const bool      wasOnGround = m_onGround;
+        const glm::vec3 preHorizPos = m_feetPos;
+        const float     reqDx       = m_velocity.x * stepDt;
+        const float     reqDz       = m_velocity.z * stepDt;
+
         bool hitPosX = false, hitNegX = false;
-        if (moveAxis(0, m_velocity.x * stepDt, registry, getBlock, hitPosX, hitNegX)) {
-            m_velocity.x = 0.0f;
-        }
+        const bool hitX = moveAxis(0, reqDx, registry, getBlock, hitPosX, hitNegX);
 
         bool hitPosZ = false, hitNegZ = false;
-        if (moveAxis(2, m_velocity.z * stepDt, registry, getBlock, hitPosZ, hitNegZ)) {
-            m_velocity.z = 0.0f;
+        const bool hitZ = moveAxis(2, reqDz, registry, getBlock, hitPosZ, hitNegZ);
+
+        if (!m_flying && wasOnGround && !m_inWater && (hitX || hitZ) &&
+            (reqDx * reqDx + reqDz * reqDz > 1e-10f)) {
+            const glm::vec3 unsteppedPos = m_feetPos;
+            const float     unsteppedDistSq =
+                (unsteppedPos.x - preHorizPos.x) * (unsteppedPos.x - preHorizPos.x) +
+                (unsteppedPos.z - preHorizPos.z) * (unsteppedPos.z - preHorizPos.z);
+
+            // Try lifting by up to stepHeight (0.60m), advancing full XZ, and settling onto supporting step
+            m_feetPos = preHorizPos;
+            bool upHitPos = false, upHitNeg = false;
+            moveAxis(1, m_config.stepHeight, registry, getBlock, upHitPos, upHitNeg);
+            const float liftedY = m_feetPos.y - preHorizPos.y;
+
+            bool stepped = false;
+            if (liftedY > 0.05f) {
+                bool sxPos = false, sxNeg = false;
+                bool szPos = false, szNeg = false;
+                moveAxis(0, reqDx, registry, getBlock, sxPos, sxNeg);
+                moveAxis(2, reqDz, registry, getBlock, szPos, szNeg);
+
+                bool dnPos = false, dnNeg = false;
+                moveAxis(1, -liftedY - 0.02f, registry, getBlock, dnPos, dnNeg);
+
+                const float steppedDistSq =
+                    (m_feetPos.x - preHorizPos.x) * (m_feetPos.x - preHorizPos.x) +
+                    (m_feetPos.z - preHorizPos.z) * (m_feetPos.z - preHorizPos.z);
+                const float netRise = m_feetPos.y - preHorizPos.y;
+
+                if (dnNeg && netRise > 0.01f && netRise <= m_config.stepHeight + 0.02f &&
+                    steppedDistSq > unsteppedDistSq + 1e-8f) {
+                    stepped             = true;
+                    m_onGround          = true;
+                    m_stepVisualOffsetY = std::clamp(m_stepVisualOffsetY - netRise, -0.55f, 0.0f);
+                    if (sxPos || sxNeg) m_velocity.x = 0.0f;
+                    if (szPos || szNeg) m_velocity.z = 0.0f;
+                }
+            }
+
+            if (!stepped) {
+                m_feetPos = unsteppedPos;
+                if (hitX) m_velocity.x = 0.0f;
+                if (hitZ) m_velocity.z = 0.0f;
+            }
+        } else {
+            if (hitX) m_velocity.x = 0.0f;
+            if (hitZ) m_velocity.z = 0.0f;
         }
 
-        // Shoreline hop assist: if swimming at water surface and pressing into a wall with Space held,
-        // give a gentle boost to step cleanly onto the 1-block bank.
+        // 4c. Shoreline hop assist
         if (!m_flying && m_inWater && !headSubmerged && input.jump &&
             (hitPosX || hitNegX || hitPosZ || hitNegZ)) {
             m_velocity.y = std::max(m_velocity.y, 6.4f);

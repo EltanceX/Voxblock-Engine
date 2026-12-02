@@ -260,11 +260,13 @@ HeldItemMesh buildHeldItemMesh(ItemId                 itemId,
             buildCubeMesh(bdef, mesh);
             return mesh;
         }
-        if (bdef.shape == BlockShape::Slab || bdef.shape == BlockShape::Stairs) {
+        if (BlockModel::usesIsometricModelIcon(bdef.shape)) {
             BlockDef previewDef = bdef;
             if (previewDef.shape == BlockShape::Stairs) {
                 previewDef.state.facing = HorizontalFacing::East;
                 previewDef.state.half   = BlockHalf::Bottom;
+            } else if (previewDef.shape == BlockShape::Lantern) {
+                previewDef.state.hanging = false;
             }
             std::vector<ModelQuad> quads;
             BlockModel::buildQuads(previewDef, quads);
