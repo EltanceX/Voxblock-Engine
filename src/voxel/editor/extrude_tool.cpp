@@ -233,7 +233,7 @@ uint32_t ExtrudeTool::applyExtrudeCells(const std::vector<ExtrudeSeedCell>& cell
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries, &registry);
     if (modified > 0 && !undoEntries.empty()) {
         const std::string label = (signedSteps > 0)
                                       ? ("Extrude +" + std::to_string(signedSteps))

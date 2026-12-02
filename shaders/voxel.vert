@@ -2,6 +2,8 @@
 
 layout(location = 0) in uint inWord0;
 layout(location = 1) in uint inWord1;
+layout(location = 2) in uint inWord2;
+layout(location = 3) in uint inWord3;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
@@ -46,26 +48,21 @@ const vec3 NORMALS[6] = vec3[6](
 const float FACE_SHADE[6] = float[6](0.82, 0.78, 1.00, 0.56, 0.88, 0.84);
 const float AO_CURVE[4]   = float[4](0.46, 0.68, 0.85, 1.00);
 
-// 0=BL, 1=BR, 2=TR, 3=TL (Vulkan texture V=0 is image top)
-const vec2 CORNER_UV[4] = vec2[4](
-    vec2(0.0, 1.0),
-    vec2(1.0, 1.0),
-    vec2(1.0, 0.0),
-    vec2(0.0, 0.0)
-);
-
 void main() {
-    float lx = float(bitfieldExtract(inWord0,  0, 6));
-    float ly = float(bitfieldExtract(inWord0,  6, 6));
-    float lz = float(bitfieldExtract(inWord0, 12, 6));
-    uint faceDir  = bitfieldExtract(inWord0, 18, 3);
-    uint aoLevel  = bitfieldExtract(inWord0, 21, 2);
-    uint uvCorner = bitfieldExtract(inWord0, 23, 2);
+    float lx = (float(bitfieldExtract(inWord0,  0, 16)) - 64.0) / 64.0;
+    float ly = (float(bitfieldExtract(inWord0, 16, 16)) - 64.0) / 64.0;
+    float lz = (float(bitfieldExtract(inWord1,  0, 16)) - 64.0) / 64.0;
 
-    outTexLayer = bitfieldExtract(inWord1,  0, 12);
-    outFlags    = bitfieldExtract(inWord1, 12, 4);
-    float quadW = float(max(1u, bitfieldExtract(inWord1, 16, 6)));
-    float quadH = float(max(1u, bitfieldExtract(inWord1, 22, 6)));
+    uint faceDir = bitfieldExtract(inWord1, 16, 3);
+    uint aoLevel = bitfieldExtract(inWord1, 19, 2);
+    outFlags     = bitfieldExtract(inWord1, 21, 4);
+
+    float u = float(bitfieldExtract(inWord2,  0, 16)) / 256.0;
+    float v = float(bitfieldExtract(inWord2, 16, 16)) / 256.0;
+
+    outTexLayer = bitfieldExtract(inWord3,  0, 12);
+    float quadW = float(max(1u, bitfieldExtract(inWord3, 12, 6)));
+    float quadH = float(max(1u, bitfieldExtract(inWord3, 18, 6)));
 
     ivec3 chunkOrigin = chunks[gl_BaseInstance].chunkOrigin.xyz;
     vec3  worldPos    = vec3(chunkOrigin) + vec3(lx, ly, lz);
@@ -73,21 +70,21 @@ void main() {
     gl_Position   = ubo.viewProj * vec4(worldPos, 1.0);
 
     outQuadSize = vec2(quadW, quadH);
-    outUV       = CORNER_UV[uvCorner] * outQuadSize;
+    outUV       = vec2(u, v);
 
     if ((outFlags & 4u) != 0u) {
-        // Fullbright emissive blocks (lava, glowstone, torch)
+        // Fullbright emissive blocks (lava, glowstone, torch, wall torch)
         outShade = 1.0;
     } else {
-        vec3 N = NORMALS[faceDir];
-        float ndotl = max(dot(N, normalize(ubo.sunDir.xyz)), 0.0);
-        float lambert = ubo.sunDir.w + (1.0 - ubo.sunDir.w) * ndotl;
-        float dirLight = mix(FACE_SHADE[faceDir], lambert, 0.55);
-        float ao = mix(1.0, AO_CURVE[aoLevel], ubo.fogParams.y);
-        outShade = dirLight * ao;
+        vec3  N        = NORMALS[min(faceDir, 5u)];
+        float ndotl    = max(dot(N, normalize(ubo.sunDir.xyz)), 0.0);
+        float lambert  = ubo.sunDir.w + (1.0 - ubo.sunDir.w) * ndotl;
+        float dirLight = mix(FACE_SHADE[min(faceDir, 5u)], lambert, 0.55);
+        float ao       = mix(1.0, AO_CURVE[aoLevel], ubo.fogParams.y);
+        outShade       = dirLight * ao;
     }
 
-    float dist = length(worldPos - ubo.cameraPos.xyz);
-    float fogT = clamp((dist - ubo.fogColor.w) / max(1.0, ubo.fogParams.x - ubo.fogColor.w), 0.0, 1.0);
+    float dist   = length(worldPos - ubo.cameraPos.xyz);
+    float fogT   = clamp((dist - ubo.fogColor.w) / max(1.0, ubo.fogParams.x - ubo.fogColor.w), 0.0, 1.0);
     outFogFactor = fogT * fogT * ubo.fogParams.z;
 }

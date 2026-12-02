@@ -252,7 +252,12 @@ std::string MinecraftAnvilCodec::toMinecraftBlockName(BlockId id, const BlockReg
         return "minecraft:grass_block"; // Paired with Properties.snowy="true"
     }
 
-    const std::string& ns = registry.get(id).namespacedId;
+    const BlockDef& def = registry.get(id);
+    if (def.stateKind == BlockStateKind::Torch && def.state.wallMounted) {
+        return "minecraft:wall_torch";
+    }
+
+    const std::string& ns = def.namespacedId;
     if (ns.empty()) {
         return "minecraft:air";
     }
@@ -270,13 +275,130 @@ std::string MinecraftAnvilCodec::toMinecraftBlockName(BlockId id, const BlockReg
     return ns;
 }
 
+void MinecraftAnvilCodec::toMinecraftBlockState(BlockId              id,
+                                                const BlockRegistry& registry,
+                                                std::string&         outMcName,
+                                                NbtCompound&         outProperties) {
+    outProperties.clear();
+    outMcName = toMinecraftBlockName(id, registry);
+
+    if (id == Block::SnowGrass) {
+        outProperties["snowy"] = NbtValue::makeString("true");
+        return;
+    }
+
+    const BlockDef& def = registry.get(id);
+    switch (def.stateKind) {
+        case BlockStateKind::None:
+            break;
+        case BlockStateKind::Axis:
+            outProperties["axis"] = NbtValue::makeString(BlockRegistry::axisName(def.state.axis));
+            break;
+        case BlockStateKind::Torch:
+            if (def.state.wallMounted) {
+                outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            }
+            break;
+        case BlockStateKind::Slab:
+            outProperties["type"] = NbtValue::makeString(BlockRegistry::slabTypeName(def.state.slabType));
+            break;
+        case BlockStateKind::Stairs:
+            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["half"]   = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
+            outProperties["shape"]  = NbtValue::makeString("straight");
+            break;
+    }
+}
+
+std::string MinecraftAnvilCodec::toMinecraftBlockStateString(BlockId id, const BlockRegistry& registry) {
+    std::string mcName;
+    NbtCompound props;
+    toMinecraftBlockState(id, registry, mcName, props);
+    if (props.empty()) return mcName;
+
+    std::string out = mcName;
+    out.push_back('[');
+    bool first = true;
+    for (const auto& [k, v] : props) {
+        if (!first) out.push_back(',');
+        first = false;
+        out.append(k);
+        out.push_back('=');
+        if (const auto* s = v.asString()) {
+            out.append(*s);
+        }
+    }
+    out.push_back(']');
+    return out;
+}
+
+namespace {
+
+BlockId applyMcPropertiesToBase(BlockId              baseId,
+                                std::string_view     mcName,
+                                const NbtValue*      properties,
+                                const BlockRegistry& registry) {
+    const BlockDef& def = registry.get(registry.baseState(baseId));
+    if (def.stateKind == BlockStateKind::None) {
+        return baseId;
+    }
+
+    BlockStateProps props = def.state;
+    if (def.stateKind == BlockStateKind::Axis && properties) {
+        const std::string ax = properties->getString("axis", "y");
+        if (ax == "x") props.axis = BlockAxis::X;
+        else if (ax == "z") props.axis = BlockAxis::Z;
+        else props.axis = BlockAxis::Y;
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Torch) {
+        const bool isWall = (mcName == "minecraft:wall_torch" ||
+                             mcName == "minecraft:soul_wall_torch" ||
+                             mcName == "minecraft:redstone_wall_torch");
+        props.wallMounted = isWall;
+        if (isWall && properties) {
+            const std::string f = properties->getString("facing", "north");
+            if (f == "east") props.facing = HorizontalFacing::East;
+            else if (f == "south") props.facing = HorizontalFacing::South;
+            else if (f == "west") props.facing = HorizontalFacing::West;
+            else props.facing = HorizontalFacing::North;
+        }
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Slab && properties) {
+        const std::string t = properties->getString("type", "bottom");
+        if (t == "top") props.slabType = SlabType::Top;
+        else if (t == "double") props.slabType = SlabType::Double;
+        else props.slabType = SlabType::Bottom;
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    if (def.stateKind == BlockStateKind::Stairs && properties) {
+        const std::string f = properties->getString("facing", "north");
+        if (f == "east") props.facing = HorizontalFacing::East;
+        else if (f == "south") props.facing = HorizontalFacing::South;
+        else if (f == "west") props.facing = HorizontalFacing::West;
+        else props.facing = HorizontalFacing::North;
+
+        const std::string h = properties->getString("half", "bottom");
+        props.half = (h == "top") ? BlockHalf::Top : BlockHalf::Bottom;
+        return registry.findStateVariant(def.baseStateId, props);
+    }
+
+    return baseId;
+}
+
+} // namespace
+
 BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
                                                     const NbtValue*      properties,
                                                     const BlockRegistry& registry,
                                                     bool*                outMapped) {
     auto ok = [&](BlockId id) -> BlockId {
         if (outMapped) *outMapped = true;
-        return id;
+        return applyMcPropertiesToBase(id, mcName, properties, registry);
     };
 
     // 1. Air variants & invisible technical blocks
@@ -387,6 +509,38 @@ BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
         if (containsSubstr(mcName, "acacia")) return ok(Block::AcaciaLog);
         if (containsSubstr(mcName, "dark_oak")) return ok(Block::DarkOakLog);
         return ok(Block::OakLog);
+    }
+
+    // Phase B0: Map any Minecraft *_stairs / *_slab to stateful Stairs / Slab families preserving facing/half/type!
+    if (endsWith(mcName, "_stairs")) {
+        if (containsSubstr(mcName, "spruce") || containsSubstr(mcName, "dark_oak") ||
+            containsSubstr(mcName, "mangrove") || containsSubstr(mcName, "jungle")) {
+            return ok(Block::SpruceStairs);
+        }
+        if (containsSubstr(mcName, "oak") || containsSubstr(mcName, "birch") ||
+            containsSubstr(mcName, "acacia") || containsSubstr(mcName, "cherry") ||
+            containsSubstr(mcName, "bamboo")) {
+            return ok(Block::OakStairs);
+        }
+        if (containsSubstr(mcName, "cobble")) {
+            return ok(Block::CobblestoneStairs);
+        }
+        return ok(Block::StoneBrickStairs);
+    }
+    if (endsWith(mcName, "_slab")) {
+        if (containsSubstr(mcName, "spruce") || containsSubstr(mcName, "dark_oak") ||
+            containsSubstr(mcName, "mangrove") || containsSubstr(mcName, "jungle")) {
+            return ok(Block::SpruceSlab);
+        }
+        if (containsSubstr(mcName, "oak") || containsSubstr(mcName, "birch") ||
+            containsSubstr(mcName, "acacia") || containsSubstr(mcName, "cherry") ||
+            containsSubstr(mcName, "bamboo")) {
+            return ok(Block::OakSlab);
+        }
+        if (containsSubstr(mcName, "cobble")) {
+            return ok(Block::CobblestoneSlab);
+        }
+        return ok(Block::StoneBrickSlab);
     }
 
     // Terracotta / Glass / Sandstone / Bricks / Masonry
@@ -993,22 +1147,19 @@ std::vector<int64_t> packMc116LongArray(const uint32_t* values, size_t count, in
 
 NbtValue makeMcBlockStateNbt(BlockId id, const BlockRegistry& registry) {
     NbtCompound state;
+    std::string mcName;
     NbtCompound props;
 
-    // MC 1.20.1 (DataVersion 3465) canonical blockstate names & essential default properties
-    state["Name"] = NbtValue::makeString(MinecraftAnvilCodec::toMinecraftBlockName(id, registry));
+    // MC 1.20.1 (DataVersion 3465) canonical blockstate names & full B0 properties
+    MinecraftAnvilCodec::toMinecraftBlockState(id, registry, mcName, props);
+    state["Name"] = NbtValue::makeString(std::move(mcName));
 
-    if (id == Block::SnowGrass) {
-        props["snowy"] = NbtValue::makeString("true");
-    } else if (id == Block::Water || id == Block::Lava) {
+    if (id == Block::Water || id == Block::Lava) {
         props["level"] = NbtValue::makeString("0");
     } else if (id == Block::OakLeaves || id == Block::BirchLeaves || id == Block::SpruceLeaves ||
                id == Block::JungleLeaves || id == Block::AcaciaLeaves || id == Block::DarkOakLeaves) {
         props["persistent"] = NbtValue::makeString("true");
         props["distance"]   = NbtValue::makeString("1");
-    } else if (id == Block::OakLog || id == Block::BirchLog || id == Block::SpruceLog ||
-               id == Block::JungleLog || id == Block::AcaciaLog || id == Block::DarkOakLog) {
-        props["axis"] = NbtValue::makeString("y");
     }
 
     if (!props.empty()) {

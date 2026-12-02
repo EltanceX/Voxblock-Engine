@@ -1,4 +1,5 @@
 #include "voxel/editor/voxel_buffer.h"
+#include "voxel/block_model.h"
 #include "voxel/editor/symmetry.h"
 
 #include <glm/common.hpp>
@@ -28,11 +29,19 @@ void pushGhostQuad(std::vector<GhostVoxelVertex>& out,
                    const glm::vec3&               p3,
                    const glm::vec3&               normal,
                    uint32_t                       texLayer,
-                   uint32_t                       flags) {
-    const GhostVoxelVertex v0{ p0, normal, { 0.0f, 1.0f }, texLayer, flags };
-    const GhostVoxelVertex v1{ p1, normal, { 1.0f, 1.0f }, texLayer, flags };
-    const GhostVoxelVertex v2{ p2, normal, { 1.0f, 0.0f }, texLayer, flags };
-    const GhostVoxelVertex v3{ p3, normal, { 0.0f, 0.0f }, texLayer, flags };
+                   uint32_t                       flags,
+                   uint8_t                        uvRotCW = 0u) {
+    static constexpr glm::vec2 kBaseUvs[4] = {
+        { 0.0f, 1.0f },
+        { 1.0f, 1.0f },
+        { 1.0f, 0.0f },
+        { 0.0f, 0.0f }
+    };
+    const uint8_t r = uvRotCW & 3u;
+    const GhostVoxelVertex v0{ p0, normal, kBaseUvs[(0u + 4u - r) & 3u], texLayer, flags };
+    const GhostVoxelVertex v1{ p1, normal, kBaseUvs[(1u + 4u - r) & 3u], texLayer, flags };
+    const GhostVoxelVertex v2{ p2, normal, kBaseUvs[(2u + 4u - r) & 3u], texLayer, flags };
+    const GhostVoxelVertex v3{ p3, normal, kBaseUvs[(3u + 4u - r) & 3u], texLayer, flags };
     out.push_back(v0);
     out.push_back(v1);
     out.push_back(v2);
@@ -200,7 +209,7 @@ void VoxelBuffer::cropToNonAir() {
     m_revision++;
 }
 
-void VoxelBuffer::rotateY90(int quarterTurnsCW) {
+void VoxelBuffer::rotateY90(int quarterTurnsCW, const BlockRegistry* optRegistry) {
     if (empty()) return;
     const int turns = ((quarterTurnsCW % 4) + 4) % 4;
     if (turns == 0) return;
@@ -219,7 +228,8 @@ void VoxelBuffer::rotateY90(int quarterTurnsCW) {
                     const int    nx = (m_size.z - 1) - z;
                     const int    nz = x;
                     const size_t di = static_cast<size_t>((y * newSz.z + nz) * newSz.x + nx);
-                    nextVox[di]     = m_voxels[si];
+                    const BlockId srcId = m_voxels[si];
+                    nextVox[di]     = (optRegistry && m_present[si] != 0u) ? optRegistry->rotateStateY90(srcId, 1) : srcId;
                     nextPres[di]    = m_present[si];
                 }
             }
@@ -231,7 +241,7 @@ void VoxelBuffer::rotateY90(int quarterTurnsCW) {
     m_revision++;
 }
 
-void VoxelBuffer::flipAxis(int axis) {
+void VoxelBuffer::flipAxis(int axis, const BlockRegistry* optRegistry) {
     if (empty() || axis < 0 || axis > 2) return;
 
     const size_t         vol = m_voxels.size();
@@ -246,7 +256,8 @@ void VoxelBuffer::flipAxis(int axis) {
                 const int    nz = (axis == 2) ? (m_size.z - 1 - z) : z;
                 const size_t si = flatIndex(x, y, z);
                 const size_t di = flatIndex(nx, ny, nz);
-                nextVox[di]     = m_voxels[si];
+                const BlockId srcId = m_voxels[si];
+                nextVox[di]     = (optRegistry && m_present[si] != 0u) ? optRegistry->mirrorState(srcId, axis) : srcId;
                 nextPres[di]    = m_present[si];
             }
         }
@@ -304,7 +315,7 @@ uint32_t VoxelBuffer::commitToWorld(World&                world,
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries, &registry);
     if (modified > 0 && !undoEntries.empty()) {
         history.pushEdits(txLabel, undoEntries);
     }
@@ -349,77 +360,96 @@ GhostVoxelMesh VoxelBuffer::buildGhostMesh(const BlockRegistry& registry, uint32
                 const float fy = static_cast<float>(y);
                 const float fz = static_cast<float>(z);
 
-                if (def.shape == BlockShape::CrossQuad) {
-                    const uint32_t layer  = def.faceLayers[static_cast<size_t>(FaceDir::PosX)];
-                    const uint32_t qFlags = flags | 1u;
-                    if (emittedQuads + 4u > maxQuads) break;
-                    // Emit both sides of each diagonal cross-quad so flora/torches remain visible under back-face culling.
-                    pushGhostQuad(mesh.vertices,
-                                  { fx + 0.15f, fy, fz + 0.15f }, { fx + 0.85f, fy, fz + 0.85f },
-                                  { fx + 0.85f, fy + 1.0f, fz + 0.85f }, { fx + 0.15f, fy + 1.0f, fz + 0.15f },
-                                  { -0.707f, 0.0f, 0.707f }, layer, qFlags);
-                    pushGhostQuad(mesh.vertices,
-                                  { fx + 0.85f, fy, fz + 0.85f }, { fx + 0.15f, fy, fz + 0.15f },
-                                  { fx + 0.15f, fy + 1.0f, fz + 0.15f }, { fx + 0.85f, fy + 1.0f, fz + 0.85f },
-                                  { 0.707f, 0.0f, -0.707f }, layer, qFlags);
-                    pushGhostQuad(mesh.vertices,
-                                  { fx + 0.85f, fy, fz + 0.15f }, { fx + 0.15f, fy, fz + 0.85f },
-                                  { fx + 0.15f, fy + 1.0f, fz + 0.85f }, { fx + 0.85f, fy + 1.0f, fz + 0.15f },
-                                  { -0.707f, 0.0f, -0.707f }, layer, qFlags);
-                    pushGhostQuad(mesh.vertices,
-                                  { fx + 0.15f, fy, fz + 0.85f }, { fx + 0.85f, fy, fz + 0.15f },
-                                  { fx + 0.85f, fy + 1.0f, fz + 0.15f }, { fx + 0.15f, fy + 1.0f, fz + 0.85f },
-                                  { 0.707f, 0.0f, 0.707f }, layer, qFlags);
-                    emittedQuads += 4u;
+                if (def.shape != BlockShape::Cube) {
+                    std::vector<ModelQuad> quads;
+                    BlockModel::buildQuads(def, quads);
+                    for (const ModelQuad& q : quads) {
+                        if (emittedQuads >= maxQuads) break;
+                        if (q.cullable) {
+                            int dx = 0, dy = 0, dz = 0;
+                            switch (q.cullFace) {
+                                case FaceDir::PosX: dx =  1; break;
+                                case FaceDir::NegX: dx = -1; break;
+                                case FaceDir::PosY: dy =  1; break;
+                                case FaceDir::NegY: dy = -1; break;
+                                case FaceDir::PosZ: dz =  1; break;
+                                case FaceDir::NegZ: dz = -1; break;
+                            }
+                            if (registry.get(sampleNeighbor(x + dx, y + dy, z + dz)).isSolid) {
+                                continue;
+                            }
+                        }
+                        uint32_t gFlags = 0u;
+                        if ((q.flags & VERTEX_FLAG_ALPHA_TEST) != 0u) gFlags |= 1u;
+                        if ((q.flags & VERTEX_FLAG_EMISSIVE) != 0u)   gFlags |= 2u;
+
+                        const GhostVoxelVertex v0{ glm::vec3(fx, fy, fz) + q.pos[0], q.normal, q.uv[0], q.texLayer, gFlags };
+                        const GhostVoxelVertex v1{ glm::vec3(fx, fy, fz) + q.pos[1], q.normal, q.uv[1], q.texLayer, gFlags };
+                        const GhostVoxelVertex v2{ glm::vec3(fx, fy, fz) + q.pos[2], q.normal, q.uv[2], q.texLayer, gFlags };
+                        const GhostVoxelVertex v3{ glm::vec3(fx, fy, fz) + q.pos[3], q.normal, q.uv[3], q.texLayer, gFlags };
+                        mesh.vertices.push_back(v0);
+                        mesh.vertices.push_back(v1);
+                        mesh.vertices.push_back(v2);
+                        mesh.vertices.push_back(v0);
+                        mesh.vertices.push_back(v2);
+                        mesh.vertices.push_back(v3);
+                        emittedQuads++;
+                    }
                     continue;
                 }
 
                 // +X
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x + 1, y, z))) {
+                    const size_t f = static_cast<size_t>(FaceDir::PosX);
                     pushGhostQuad(mesh.vertices,
                                   { fx + 1, fy, fz + 1 }, { fx + 1, fy, fz },
                                   { fx + 1, fy + 1, fz }, { fx + 1, fy + 1, fz + 1 },
-                                  { 1, 0, 0 }, def.faceLayers[static_cast<size_t>(FaceDir::PosX)], flags);
+                                  { 1, 0, 0 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
                 // -X
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x - 1, y, z))) {
+                    const size_t f = static_cast<size_t>(FaceDir::NegX);
                     pushGhostQuad(mesh.vertices,
                                   { fx, fy, fz }, { fx, fy, fz + 1 },
                                   { fx, fy + 1, fz + 1 }, { fx, fy + 1, fz },
-                                  { -1, 0, 0 }, def.faceLayers[static_cast<size_t>(FaceDir::NegX)], flags);
+                                  { -1, 0, 0 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
                 // +Y
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x, y + 1, z))) {
+                    const size_t f = static_cast<size_t>(FaceDir::PosY);
                     pushGhostQuad(mesh.vertices,
                                   { fx, fy + 1, fz + 1 }, { fx + 1, fy + 1, fz + 1 },
                                   { fx + 1, fy + 1, fz }, { fx, fy + 1, fz },
-                                  { 0, 1, 0 }, def.faceLayers[static_cast<size_t>(FaceDir::PosY)], flags);
+                                  { 0, 1, 0 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
                 // -Y
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x, y - 1, z))) {
+                    const size_t f = static_cast<size_t>(FaceDir::NegY);
                     pushGhostQuad(mesh.vertices,
                                   { fx, fy, fz }, { fx + 1, fy, fz },
                                   { fx + 1, fy, fz + 1 }, { fx, fy, fz + 1 },
-                                  { 0, -1, 0 }, def.faceLayers[static_cast<size_t>(FaceDir::NegY)], flags);
+                                  { 0, -1, 0 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
                 // +Z
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x, y, z + 1))) {
+                    const size_t f = static_cast<size_t>(FaceDir::PosZ);
                     pushGhostQuad(mesh.vertices,
                                   { fx, fy, fz + 1 }, { fx + 1, fy, fz + 1 },
                                   { fx + 1, fy + 1, fz + 1 }, { fx, fy + 1, fz + 1 },
-                                  { 0, 0, 1 }, def.faceLayers[static_cast<size_t>(FaceDir::PosZ)], flags);
+                                  { 0, 0, 1 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
                 // -Z
                 if (emittedQuads < maxQuads && registry.shouldRenderFace(id, sampleNeighbor(x, y, z - 1))) {
+                    const size_t f = static_cast<size_t>(FaceDir::NegZ);
                     pushGhostQuad(mesh.vertices,
                                   { fx + 1, fy, fz }, { fx, fy, fz },
                                   { fx, fy + 1, fz }, { fx + 1, fy + 1, fz },
-                                  { 0, 0, -1 }, def.faceLayers[static_cast<size_t>(FaceDir::NegZ)], flags);
+                                  { 0, 0, -1 }, def.faceLayers[f], flags, def.faceUvRot[f]);
                     emittedQuads++;
                 }
             }

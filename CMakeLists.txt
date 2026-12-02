@@ -80,6 +80,7 @@ add_executable(voxel_engine
     src/assets/item_registry.cpp
     src/assets/texture_pack.cpp
     src/assets/resource_pack_manager.cpp
+    src/voxel/block_model.cpp
     src/voxel/chunk.cpp
     src/voxel/chunk_mesher.cpp
     src/voxel/edit_history.cpp

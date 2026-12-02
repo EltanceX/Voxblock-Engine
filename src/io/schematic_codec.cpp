@@ -296,7 +296,7 @@ bool SchematicCodec::saveSchem(const std::filesystem::path& filePath,
                 if (buffer.isPresent({ x, y, z })) {
                     const BlockId bid = buffer.getVoxel({ x, y, z });
                     if (bid != Block::Air) {
-                        palIdx = internMcName(MinecraftAnvilCodec::toMinecraftBlockName(bid, registry));
+                        palIdx = internMcName(MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry));
                     }
                 }
                 encodeVarInt(palIdx, blockData);
@@ -523,20 +523,34 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
     const glm::ivec3 sz  = buffer.size();
     const uint64_t   vol = static_cast<uint64_t>(sz.x) * static_cast<uint64_t>(sz.y) * static_cast<uint64_t>(sz.z);
 
-    std::unordered_map<std::string, uint32_t> nameToPalIdx;
+    std::unordered_map<std::string, uint32_t> stateKeyToPalIdx;
     std::vector<NbtValue>                     palEntries;
-    auto internMcName = [&](const std::string& mcName) -> uint32_t {
-        auto it = nameToPalIdx.find(mcName);
-        if (it != nameToPalIdx.end()) return it->second;
-        const uint32_t idx = static_cast<uint32_t>(palEntries.size());
-        nameToPalIdx[mcName] = idx;
+    auto internBlockState = [&](BlockId bid) -> uint32_t {
+        std::string mcName;
+        NbtCompound props;
+        if (bid == Block::Air) {
+            mcName = "minecraft:air";
+        } else {
+            MinecraftAnvilCodec::toMinecraftBlockState(bid, registry, mcName, props);
+        }
+        const std::string key = (bid == Block::Air)
+                                    ? std::string("minecraft:air")
+                                    : MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry);
+        auto it = stateKeyToPalIdx.find(key);
+        if (it != stateKeyToPalIdx.end()) return it->second;
+
+        const uint32_t idx    = static_cast<uint32_t>(palEntries.size());
+        stateKeyToPalIdx[key] = idx;
         NbtCompound entry;
         entry["Name"] = NbtValue::makeString(mcName);
+        if (!props.empty()) {
+            entry["Properties"] = NbtValue::makeCompound(std::move(props));
+        }
         palEntries.push_back(NbtValue::makeCompound(std::move(entry)));
         return idx;
     };
 
-    const uint32_t airIdx = internMcName("minecraft:air");
+    const uint32_t airIdx = internBlockState(Block::Air);
 
     // Pre-pass to discover full palette so bitsPerEntry is exact
     std::vector<uint32_t> voxelPalIndices(static_cast<size_t>(vol), airIdx);
@@ -550,8 +564,7 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
                 const uint64_t idx = (static_cast<uint64_t>(y) * static_cast<uint64_t>(sz.z) +
                                       static_cast<uint64_t>(z)) * static_cast<uint64_t>(sz.x) +
                                      static_cast<uint64_t>(x);
-                voxelPalIndices[static_cast<size_t>(idx)] =
-                    internMcName(MinecraftAnvilCodec::toMinecraftBlockName(bid, registry));
+                voxelPalIndices[static_cast<size_t>(idx)] = internBlockState(bid);
                 ++totalBlocks;
             }
         }

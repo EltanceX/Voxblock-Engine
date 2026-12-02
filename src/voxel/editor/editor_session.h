@@ -116,8 +116,8 @@ public:
     bool     beginPastePreview(const glm::ivec3& suggestedOrigin, EditHistory& history);
     uint32_t confirmPaste(World& world, const BlockRegistry& registry, EditHistory& history);
     void     cancelPastePreview(EditHistory& history);
-    void     rotateClipboardY90(int quarterTurnsCW = 1);
-    void     flipClipboardAxis(int axis);
+    void     rotateClipboardY90(int quarterTurnsCW = 1, const BlockRegistry* optRegistry = nullptr);
+    void     flipClipboardAxis(int axis, const BlockRegistry* optRegistry = nullptr);
 
     // Phase A3: Unified Confirm / Cancel / Rotate for Shape, Spline, and Paste Ghost Previews
     uint32_t confirmActiveGhost(BlockId activeHotbarBlock, World& world, const BlockRegistry& registry, EditHistory& history);

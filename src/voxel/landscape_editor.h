@@ -250,6 +250,7 @@ private:
 
     const VoxelSelection* m_activeSelection = nullptr;
     const SymmetryState*  m_activeSymmetry  = nullptr;
+    const BlockRegistry*  m_activeRegistry  = nullptr;
     std::unordered_map<int64_t, ColumnHeightState>      m_strokeColumns;
     std::unordered_map<glm::ivec3, float, ChunkCoordHash> m_strokeDensity;
     std::vector<uint8_t>                                m_solidGridScratch;

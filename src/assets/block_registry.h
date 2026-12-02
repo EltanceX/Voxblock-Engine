@@ -108,7 +108,18 @@ constexpr BlockId OxeyeDaisy         = 78;
 constexpr BlockId SugarCane          = 79;
 constexpr BlockId Torch              = 80;
 
-constexpr BlockId Count              = 81;
+// Phase B0: First batch of architectural stateful blocks (Stairs & Slabs)
+constexpr BlockId OakStairs          = 81;
+constexpr BlockId OakSlab            = 82;
+constexpr BlockId SpruceStairs       = 83;
+constexpr BlockId SpruceSlab         = 84;
+constexpr BlockId CobblestoneStairs  = 85;
+constexpr BlockId CobblestoneSlab    = 86;
+constexpr BlockId StoneBrickStairs   = 87;
+constexpr BlockId StoneBrickSlab     = 88;
+
+// Number of fixed canonical base IDs; dynamic BlockState variants and Phase B2 catalog entries allocate >= Count.
+constexpr BlockId Count              = 89;
 } // namespace Block
 
 enum class BlockRenderLayer : uint8_t {
@@ -120,36 +131,122 @@ enum class BlockRenderLayer : uint8_t {
 
 enum class BlockShape : uint8_t {
     Cube = 0,
-    CrossQuad
+    CrossQuad,
+    Slab,
+    Stairs,
+    Torch
+};
+
+enum class BlockStateKind : uint8_t {
+    None = 0,
+    Axis,   // Logs / pillars: axis = y | x | z
+    Torch,  // Torch: standing OR wall_torch with facing = north | east | south | west
+    Slab,   // Slab: type = bottom | top | double
+    Stairs  // Stairs: facing = north | east | south | west, half = bottom | top
+};
+
+enum class BlockAxis : uint8_t {
+    Y = 0,
+    X = 1,
+    Z = 2
+};
+
+enum class HorizontalFacing : uint8_t {
+    North = 0, // -Z
+    East  = 1, // +X
+    South = 2, // +Z
+    West  = 3  // -X
+};
+
+enum class BlockHalf : uint8_t {
+    Bottom = 0,
+    Top    = 1
+};
+
+enum class SlabType : uint8_t {
+    Bottom = 0,
+    Top    = 1,
+    Double = 2
+};
+
+enum class StairShape : uint8_t {
+    Straight   = 0,
+    InnerLeft  = 1,
+    InnerRight = 2,
+    OuterLeft  = 3,
+    OuterRight = 4
+};
+
+struct BlockStateProps {
+    BlockAxis        axis        = BlockAxis::Y;
+    HorizontalFacing facing      = HorizontalFacing::North;
+    BlockHalf        half        = BlockHalf::Bottom;
+    SlabType         slabType    = SlabType::Bottom;
+    StairShape       stairShape  = StairShape::Straight;
+    bool             wallMounted = false;
+    bool             open        = false;
+    bool             hanging     = false;
 };
 
 struct BlockDef {
     BlockId                 id           = Block::Air;
+    BlockId                 baseStateId  = Block::Air; // Default state ID of this block family
     std::string             name;
-    std::string             namespacedId; // e.g. "engine:stone"
+    std::string             namespacedId; // Base family ID, e.g. "engine:oak_stairs"
+    std::string             stateString;  // Canonical state string, e.g. "engine:oak_stairs[facing=east,half=top]"
     BlockRenderLayer        renderLayer  = BlockRenderLayer::None;
     BlockShape              shape        = BlockShape::Cube;
-    bool                    isSolid      = false; // Culls adjacent solid faces
+    BlockStateKind          stateKind    = BlockStateKind::None;
+    BlockStateProps         state{};
+    bool                    isSolid      = false; // Culls adjacent solid full-cube faces
     bool                    castsAO      = false; // Contributes to vertex AO
     bool                    selectable   = true;  // Hit by default DDA raycast
     bool                    cullSameType = false; // True for Water, Ice, Lava, Glass
     uint8_t                 emission     = 0;     // >0 renders fullbright emissive
     std::array<uint16_t, 6> faceLayers{};         // indexed by FaceDir
+    std::array<uint8_t, 6>  faceUvRot{};          // Quarter turns CW (0..3) per FaceDir for rotated full cubes
+
+    bool isDefaultState() const noexcept { return id == baseStateId; }
 };
 
+// Flattened BlockState registry (Phase B0): stores both default block types and state variants
+// inside the existing uint16_t BlockId space (0..65535) with zero per-chunk RAM overhead.
 class BlockRegistry {
 public:
     BlockRegistry();
 
-    void registerBlock(BlockDef def);
-    void registerAlias(const std::string& namespacedId, BlockId id);
+    void    registerBlock(BlockDef def);
+    BlockId registerStateVariant(BlockId baseId, BlockDef variantDef);
+    void    registerAlias(const std::string& namespacedId, BlockId id);
 
     const BlockDef& get(BlockId id) const {
         return (id < m_blocks.size()) ? m_blocks[id] : m_blocks[Block::Air];
     }
 
+    BlockId baseState(BlockId id) const noexcept {
+        return (id < m_blocks.size()) ? m_blocks[id].baseStateId : Block::Air;
+    }
+
+    bool isDefaultState(BlockId id) const noexcept {
+        return (id < m_blocks.size()) && m_blocks[id].isDefaultState();
+    }
+
+    // Finds a registered variant of `baseId` matching `desired` properties (or returns `baseId` if none).
+    BlockId findStateVariant(BlockId baseId, const BlockStateProps& desired) const noexcept;
+
+    // Lossless 90-degree CW rotation around +Y for any stateful block (facing / axis).
+    BlockId rotateStateY90(BlockId id, int quarterTurnsCW = 1) const noexcept;
+
+    // Lossless mirror across axis (0 = X, 1 = Y, 2 = Z) for any stateful block (facing / half / slabType / stairShape).
+    BlockId mirrorState(BlockId id, int mirrorAxis) const noexcept;
+
+    // Canonical state serialization & order-independent parsing (e.g. "engine:oak_stairs[facing=east,half=top]").
+    std::string            formatStateString(BlockId id) const;
+    std::optional<BlockId> findByStateString(std::string_view stateStr) const;
     std::optional<BlockId> findByNamespace(std::string_view namespacedId) const;
-    size_t                 count() const { return m_blocks.size(); }
+
+    const std::vector<BlockId>& stateFamily(BlockId baseId) const noexcept;
+    size_t                      count() const noexcept { return m_blocks.size(); }
 
     bool shouldRenderFace(BlockId selfId, BlockId neighborId) const {
         if (selfId == Block::Air) return false;
@@ -177,9 +274,19 @@ public:
         return get(id).faceLayers[static_cast<size_t>(dir)];
     }
 
+    static const char* axisName(BlockAxis axis) noexcept;
+    static const char* facingName(HorizontalFacing facing) noexcept;
+    static const char* halfName(BlockHalf half) noexcept;
+    static const char* slabTypeName(SlabType type) noexcept;
+
 private:
-    std::vector<BlockDef>                      m_blocks;
-    std::unordered_map<std::string, BlockId>   m_idByNamespace;
+    static std::string buildCanonicalPropsSuffix(BlockStateKind kind, const BlockStateProps& props);
+    static bool        propsMatchForKind(BlockStateKind kind, const BlockStateProps& a, const BlockStateProps& b) noexcept;
+    void               indexNamespaceAndAliases(const std::string& key, BlockId id);
+
+    std::vector<BlockDef>                           m_blocks;
+    std::unordered_map<std::string, BlockId>        m_idByNamespace;
+    std::unordered_map<BlockId, std::vector<BlockId>> m_stateFamilies;
 };
 
 } // namespace voxel

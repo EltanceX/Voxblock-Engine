@@ -739,7 +739,7 @@ uint32_t AdvancedBrushTool::runClutterDab(const glm::ivec3&            center,
                 VoxelBuffer rotated = *stampSource;
                 if (m_settings.clutterRandYaw90) {
                     const int turns = static_cast<int>(hash3D(wx, surfY, wz, dabSeed ^ 0x55AA55AAu) & 3u);
-                    if (turns > 0) rotated.rotateY90(turns);
+                    if (turns > 0) rotated.rotateY90(turns, &registry);
                 }
                 const glm::ivec3 sz     = rotated.size();
                 const glm::ivec3 origin = { wx - sz.x / 2, surfY + 1, wz - sz.z / 2 };
@@ -844,7 +844,7 @@ uint32_t AdvancedBrushTool::applyDabAt(const glm::ivec3&     center,
     if (edits.empty()) return 0;
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries, &registry);
     if (modified > 0 && !undoEntries.empty()) {
         if (insideActiveStroke) {
             history.recordEdits(undoEntries);

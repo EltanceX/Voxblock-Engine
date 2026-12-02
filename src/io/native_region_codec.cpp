@@ -423,7 +423,7 @@ bool NativeRegionCodec::encodeChunkPayload(const ChunkVoxelData& chunk, std::vec
     const uint16_t palCount = static_cast<uint16_t>(palette.size());
     appendPOD(outRaw, palCount);
     for (BlockId bid : palette) {
-        const std::string& nsId = m_registry->get(bid).namespacedId;
+        const std::string nsId = m_registry->formatStateString(bid);
         const uint16_t len = static_cast<uint16_t>(nsId.size());
         appendPOD(outRaw, len);
         outRaw.insert(outRaw.end(), nsId.begin(), nsId.end());

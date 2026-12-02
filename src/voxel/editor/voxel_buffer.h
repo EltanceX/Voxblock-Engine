@@ -67,11 +67,11 @@ public:
     // Tightens bounding box around present non-Air voxels (useful before saving blueprints).
     void cropToNonAir();
 
-    // Lossless 90-degree clockwise rotations around +Y (quarterTurnsCW can be any integer).
-    void rotateY90(int quarterTurnsCW = 1);
+    // Lossless 90-degree clockwise rotations around +Y (optionally rotating BlockStates via registry).
+    void rotateY90(int quarterTurnsCW = 1, const BlockRegistry* optRegistry = nullptr);
 
-    // Mirrors along axis (0 = X, 1 = Y, 2 = Z).
-    void flipAxis(int axis);
+    // Mirrors along axis (0 = X, 1 = Y, 2 = Z), optionally mirroring BlockStates via registry.
+    void flipAxis(int axis, const BlockRegistry* optRegistry = nullptr);
 
     // Stamps the buffer (optionally stacked `stackCount` times by `stackStep`) atomically into World + EditHistory.
     uint32_t commitToWorld(World&                world,

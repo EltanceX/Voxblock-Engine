@@ -1,4 +1,5 @@
 #include "voxel/chunk_mesher.h"
+#include "voxel/block_model.h"
 #include "voxel/chunk.h"
 #include "assets/block_registry.h"
 
@@ -105,6 +106,7 @@ struct GreedyCell {
     uint16_t texLayer = 0;
     uint8_t  flags    = 0;
     uint8_t  aoPacked = 0;
+    uint8_t  uvRot    = 0;
     bool     visible  = false;
     bool     isWater  = false;
 
@@ -113,7 +115,8 @@ struct GreedyCell {
                isWater == o.isWater &&
                texLayer == o.texLayer &&
                flags == o.flags &&
-               aoPacked == o.aoPacked;
+               aoPacked == o.aoPacked &&
+               uvRot == o.uvRot;
     }
 };
 
@@ -137,7 +140,8 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
               int                             quadH,
               uint16_t                        texLayer,
               uint32_t                        vFlags,
-              const uint32_t                  ao[4]) {
+              const uint32_t                  ao[4],
+              uint8_t                         uvRot = 0) {
     const int bx = x0 + face.corners[0][0];
     const int by = y0 + face.corners[0][1];
     const int bz = z0 + face.corners[0][2];
@@ -174,7 +178,8 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
             vFlags,
             static_cast<uint32_t>(quadW),
             static_cast<uint32_t>(quadH),
-            15u);
+            15u,
+            uvRot);
     }
 
     if (ao[0] + ao[2] > ao[1] + ao[3]) {
@@ -190,52 +195,84 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
     }
 }
 
-// Emits 2 crossed diagonals (double-sided = 4 quads) for vegetation/flowers/torches
-void emitCrossQuadBlock(std::vector<PackedVoxelVertex>& outVerts,
-                        int                             x,
-                        int                             y,
-                        int                             z,
-                        uint16_t                        texLayer,
-                        uint32_t                        vFlags) {
-    const uint32_t ux0 = static_cast<uint32_t>(x);
-    const uint32_t ux1 = static_cast<uint32_t>(x + 1);
-    const uint32_t uy0 = static_cast<uint32_t>(y);
-    const uint32_t uy1 = static_cast<uint32_t>(y + 1);
-    const uint32_t uz0 = static_cast<uint32_t>(z);
-    const uint32_t uz1 = static_cast<uint32_t>(z + 1);
-
-    const uint32_t flags = vFlags | VERTEX_FLAG_ALPHA_TEST;
-
-    auto pushPlane = [&](uint32_t ax, uint32_t az, uint32_t bx, uint32_t bz) {
-        // Front side
-        outVerts.push_back(PackedVoxelVertex::pack(ax, uy0, az, FaceDir::PosY, 3u, 0u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(bx, uy0, bz, FaceDir::PosY, 3u, 1u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(bx, uy1, bz, FaceDir::PosY, 3u, 2u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(ax, uy1, az, FaceDir::PosY, 3u, 3u, texLayer, flags));
-        // Back side
-        outVerts.push_back(PackedVoxelVertex::pack(bx, uy0, bz, FaceDir::PosY, 3u, 0u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(ax, uy0, az, FaceDir::PosY, 3u, 1u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(ax, uy1, az, FaceDir::PosY, 3u, 2u, texLayer, flags));
-        outVerts.push_back(PackedVoxelVertex::pack(bx, uy1, bz, FaceDir::PosY, 3u, 3u, texLayer, flags));
-    };
-
-    pushPlane(ux0, uz0, ux1, uz1);
-    pushPlane(ux1, uz0, ux0, uz1);
+void faceDirStep(FaceDir dir, int& dx, int& dy, int& dz) noexcept {
+    switch (dir) {
+        case FaceDir::PosX: dx =  1; dy =  0; dz =  0; break;
+        case FaceDir::NegX: dx = -1; dy =  0; dz =  0; break;
+        case FaceDir::PosY: dx =  0; dy =  1; dz =  0; break;
+        case FaceDir::NegY: dx =  0; dy = -1; dz =  0; break;
+        case FaceDir::PosZ: dx =  0; dy =  0; dz =  1; break;
+        case FaceDir::NegZ: dx =  0; dy =  0; dz = -1; break;
+    }
 }
 
-void emitAllCrossQuads(const ChunkVoxelData& center,
-                       const BlockRegistry&  registry,
-                       ChunkMeshData&        out) {
-    for (int y = 0; y < CHUNK_SIZE; ++y) {
-        for (int z = 0; z < CHUNK_SIZE; ++z) {
-            for (int x = 0; x < CHUNK_SIZE; ++x) {
-                const BlockId id = center.blocks[ChunkVoxelData::indexOf(x, y, z)];
-                if (id == Block::Air) continue;
-                const BlockDef& def = registry.get(id);
-                if (def.shape != BlockShape::CrossQuad) continue;
+// Emits all non-full-cube models (CrossQuad flora, Slabs, Stairs, 3D Torches & tilted Wall Torches)
+// via the unified BlockModel Box-Element generator into 16B PackedVoxelVertex quads.
+void emitAllNonCubeModels(const std::array<BlockId, PAD_VOLUME>& padded,
+                          const BlockRegistry&                   registry,
+                          ChunkMeshData&                         out) {
+    std::vector<ModelQuad> quads;
+    quads.reserve(24);
 
-                emitCrossQuadBlock(out.opaqueVertices, x, y, z,
-                                   def.faceLayers[0], blockVertexFlags(def));
+    for (int y = 0; y < CHUNK_SIZE; ++y) {
+        const int py = y + 1;
+        for (int z = 0; z < CHUNK_SIZE; ++z) {
+            const int pz = z + 1;
+            for (int x = 0; x < CHUNK_SIZE; ++x) {
+                const int     px = x + 1;
+                const BlockId id = padded[padIndex(px, py, pz)];
+                if (id == Block::Air) continue;
+
+                const BlockDef& def = registry.get(id);
+                if (def.shape == BlockShape::Cube || def.renderLayer == BlockRenderLayer::None) continue;
+
+                BlockModel::buildQuads(def, quads);
+                auto& target = (def.renderLayer == BlockRenderLayer::Transparent)
+                                   ? out.waterVertices
+                                   : out.opaqueVertices;
+
+                const float fx = static_cast<float>(x);
+                const float fy = static_cast<float>(y);
+                const float fz = static_cast<float>(z);
+
+                for (const ModelQuad& q : quads) {
+                    if (q.cullable) {
+                        int dx = 0, dy = 0, dz = 0;
+                        faceDirStep(q.cullFace, dx, dy, dz);
+                        const BlockId nbId = padded[padIndex(px + dx, py + dy, pz + dz)];
+                        if (registry.get(nbId).isSolid) {
+                            continue;
+                        }
+                    }
+
+                    // Mild grounded AO for solid architectural models (slabs/stairs), fullbright for flora/emissive
+                    uint32_t aoLevel = 3u;
+                    if (def.emission == 0 && def.shape != BlockShape::CrossQuad && def.shape != BlockShape::Torch) {
+                        int dx = 0, dy = 0, dz = 0;
+                        faceDirStep(q.shadeDir, dx, dy, dz);
+                        const BlockId adj = padded[padIndex(px + dx, py + dy, pz + dz)];
+                        if (registry.get(adj).castsAO) {
+                            aoLevel = 2u;
+                        }
+                    }
+
+                    for (int c = 0; c < 4; ++c) {
+                        target.push_back(PackedVoxelVertex::packSubVoxel(
+                            fx + q.pos[c].x,
+                            fy + q.pos[c].y,
+                            fz + q.pos[c].z,
+                            q.uv[c].x,
+                            q.uv[c].y,
+                            q.shadeDir,
+                            aoLevel,
+                            q.texLayer,
+                            q.flags,
+                            1u,
+                            1u,
+                            15u,
+                            0u));
+                    }
+                }
             }
         }
     }
@@ -287,7 +324,8 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     }
 
                     const uint16_t texLayer = selfDef.faceLayers[static_cast<size_t>(face.dir)];
-                    emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao);
+                    const uint8_t  uvRot    = selfDef.faceUvRot[static_cast<size_t>(face.dir)];
+                    emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao, uvRot);
                 }
             }
         }
@@ -352,6 +390,7 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     cell.texLayer = selfDef.faceLayers[static_cast<size_t>(face.dir)];
                     cell.flags    = vFlags;
                     cell.aoPacked = static_cast<uint8_t>(ao[0] | (ao[1] << 2) | (ao[2] << 4) | (ao[3] << 6));
+                    cell.uvRot    = selfDef.faceUvRot[static_cast<size_t>(face.dir)];
                     sliceHasVisible = true;
                 }
             }
@@ -409,7 +448,7 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     sliceUVToVoxel(face.dir, s, u, v, x0, y0, z0);
 
                     auto& targetVerts = start.isWater ? out.waterVertices : out.opaqueVertices;
-                    emitQuad(targetVerts, face, x0, y0, z0, w, h, start.texLayer, start.flags, ao);
+                    emitQuad(targetVerts, face, x0, y0, z0, w, h, start.texLayer, start.flags, ao, start.uvRot);
 
                     u += w;
                 }
@@ -442,7 +481,7 @@ ChunkMeshData buildChunkMesh(const ChunkVoxelData&        center,
         buildNaiveMesh(padded, registry, out);
     }
 
-    emitAllCrossQuads(center, registry, out);
+    emitAllNonCubeModels(padded, registry, out);
     return out;
 }
 

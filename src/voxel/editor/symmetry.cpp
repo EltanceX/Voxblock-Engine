@@ -105,7 +105,8 @@ int SymmetryState::expandPosition(const glm::ivec3& pos, std::array<glm::ivec3, 
 }
 
 void SymmetryState::expandEdits(std::span<const VoxelBlockEdit> src,
-                                std::vector<VoxelBlockEdit>&    outExpanded) const {
+                                std::vector<VoxelBlockEdit>&    outExpanded,
+                                const BlockRegistry*            optRegistry) const {
     outExpanded.clear();
     if (src.empty()) return;
 
@@ -118,16 +119,60 @@ void SymmetryState::expandEdits(std::span<const VoxelBlockEdit> src,
     std::unordered_map<glm::ivec3, size_t, ChunkCoordHash> posToIdx;
     posToIdx.reserve(src.size() * static_cast<size_t>(multiplier()));
 
-    std::array<glm::ivec3, 4> pts{};
+    const int px2 = halfBlockCenter ? (2 * origin.x + 1) : (2 * origin.x);
+    const int pz2 = halfBlockCenter ? (2 * origin.z + 1) : (2 * origin.z);
+
+    auto emit = [&](const glm::ivec3& p, BlockId bid) {
+        auto [it, inserted] = posToIdx.emplace(p, outExpanded.size());
+        if (inserted) {
+            outExpanded.push_back(VoxelBlockEdit{ p, bid });
+        } else {
+            outExpanded[it->second].newId = bid;
+        }
+    };
+
     for (const VoxelBlockEdit& e : src) {
-        const int n = expandPosition(e.pos, pts);
-        for (int i = 0; i < n; ++i) {
-            const glm::ivec3& p = pts[static_cast<size_t>(i)];
-            auto [it, inserted] = posToIdx.emplace(p, outExpanded.size());
-            if (inserted) {
-                outExpanded.push_back(VoxelBlockEdit{ p, e.newId });
-            } else {
-                outExpanded[it->second].newId = e.newId;
+        const glm::ivec3& pos = e.pos;
+        const int         mx  = px2 - pos.x;
+        const int         mz  = pz2 - pos.z;
+
+        emit(pos, e.newId);
+        switch (mode) {
+            case SymmetryMode::Off:
+                break;
+            case SymmetryMode::MirrorX: {
+                const BlockId mId = optRegistry ? optRegistry->mirrorState(e.newId, 0) : e.newId;
+                emit({ mx, pos.y, pos.z }, mId);
+                break;
+            }
+            case SymmetryMode::MirrorZ: {
+                const BlockId mId = optRegistry ? optRegistry->mirrorState(e.newId, 2) : e.newId;
+                emit({ pos.x, pos.y, mz }, mId);
+                break;
+            }
+            case SymmetryMode::MirrorXZ: {
+                const BlockId mX  = optRegistry ? optRegistry->mirrorState(e.newId, 0) : e.newId;
+                const BlockId mZ  = optRegistry ? optRegistry->mirrorState(e.newId, 2) : e.newId;
+                const BlockId mXZ = optRegistry ? optRegistry->mirrorState(mX, 2) : e.newId;
+                emit({ mx, pos.y, pos.z }, mX);
+                emit({ pos.x, pos.y, mz }, mZ);
+                emit({ mx, pos.y, mz }, mXZ);
+                break;
+            }
+            case SymmetryMode::Radial4x: {
+                const int dx2  = 2 * pos.x - px2;
+                const int dz2  = 2 * pos.z - pz2;
+                const int x90  = (px2 - dz2) / 2;
+                const int z90  = (pz2 + dx2) / 2;
+                const int x270 = (px2 + dz2) / 2;
+                const int z270 = (pz2 - dx2) / 2;
+                const BlockId r90  = optRegistry ? optRegistry->rotateStateY90(e.newId, 1) : e.newId;
+                const BlockId r180 = optRegistry ? optRegistry->rotateStateY90(e.newId, 2) : e.newId;
+                const BlockId r270 = optRegistry ? optRegistry->rotateStateY90(e.newId, 3) : e.newId;
+                emit({ x90, pos.y, z90 }, r90);
+                emit({ mx, pos.y, mz }, r180);
+                emit({ x270, pos.y, z270 }, r270);
+                break;
             }
         }
     }
@@ -135,22 +180,24 @@ void SymmetryState::expandEdits(std::span<const VoxelBlockEdit> src,
 
 uint32_t SymmetryState::applyEdits(World&                            world,
                                    std::span<const VoxelBlockEdit>   edits,
-                                   std::vector<VoxelBlockUndoEntry>* outUndoEntries) const {
+                                   std::vector<VoxelBlockUndoEntry>* outUndoEntries,
+                                   const BlockRegistry*              optRegistry) const {
     if (edits.empty()) return 0;
     if (!isActive()) {
         return world.applyBlockEditsBatch(edits, outUndoEntries);
     }
     std::vector<VoxelBlockEdit> expanded;
-    expandEdits(edits, expanded);
+    expandEdits(edits, expanded, optRegistry);
     return world.applyBlockEditsBatch(expanded, outUndoEntries);
 }
 
 uint32_t SymmetryState::applyEditsOptional(const SymmetryState*              symmetry,
                                            World&                            world,
                                            std::span<const VoxelBlockEdit>   edits,
-                                           std::vector<VoxelBlockUndoEntry>* outUndoEntries) {
+                                           std::vector<VoxelBlockUndoEntry>* outUndoEntries,
+                                           const BlockRegistry*              optRegistry) {
     if (symmetry && symmetry->isActive()) {
-        return symmetry->applyEdits(world, edits, outUndoEntries);
+        return symmetry->applyEdits(world, edits, outUndoEntries, optRegistry);
     }
     return world.applyBlockEditsBatch(edits, outUndoEntries);
 }

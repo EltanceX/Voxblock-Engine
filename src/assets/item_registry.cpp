@@ -251,10 +251,11 @@ void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
         m_idByNamespace["minecraft:air"] = Item::None;
     }
 
-    // 1. Auto-register all placeable blocks from BlockRegistry (1..count-1)
+    // 1. Register only default states as inventory items; map all state variants back to their base item (for Pick Block)
     m_blockToItem.assign(blocks.count(), Item::None);
     for (BlockId bid = 1; bid < blocks.count(); ++bid) {
         const BlockDef& bdef = blocks.get(bid);
+        if (!bdef.isDefaultState() || bdef.renderLayer == BlockRenderLayer::None) continue;
         ItemDef idef{};
         idef.kind         = ItemKind::Block;
         idef.category     = classifyBlockCategory(bid);
@@ -263,6 +264,14 @@ void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
         idef.namespacedId = bdef.namespacedId;
         const ItemId iid  = registerItem(std::move(idef));
         m_blockToItem[bid] = iid;
+    }
+    for (BlockId bid = 1; bid < blocks.count(); ++bid) {
+        if (m_blockToItem[bid] == Item::None) {
+            const BlockId baseId = blocks.baseState(bid);
+            if (baseId < m_blockToItem.size()) {
+                m_blockToItem[bid] = m_blockToItem[baseId];
+            }
+        }
     }
 
     // 2. Register classic 2D Tools & Materials
@@ -331,9 +340,12 @@ void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
         m_itemIconSizes.emplace(iid, iconSize);
     }
 
+    const size_t blockItemCount = (m_items.size() > 1 + std::size(specs))
+                                      ? (m_items.size() - 1 - std::size(specs))
+                                      : 0u;
     log::info("ItemRegistry built: %zu total items (%zu blocks + %u/%zu 2D pack icons)",
               m_items.size() - 1,
-              blocks.count() > 0 ? blocks.count() - 1 : 0,
+              blockItemCount,
               m_loaded2DIconCount,
               std::size(specs));
 }

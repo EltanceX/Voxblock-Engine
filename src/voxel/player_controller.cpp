@@ -100,28 +100,88 @@ bool PlayerController::moveAxis(int                  axis,
     float resolvedDelta = delta;
     bool  collided      = false;
 
+    const int a1 = (axis + 1) % 3;
+    const int a2 = (axis + 2) % 3;
+
+    struct SubBox {
+        glm::vec3 bMin;
+        glm::vec3 bMax;
+    };
+
     for (int y = minY; y <= maxY; ++y) {
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
                 const BlockId id = getBlock({ x, y, z });
-                if (id == Block::Air || !registry.get(id).isSolid) {
+                if (id == Block::Air) continue;
+                const BlockDef& def = registry.get(id);
+
+                const float fx = static_cast<float>(x);
+                const float fy = static_cast<float>(y);
+                const float fz = static_cast<float>(z);
+
+                SubBox boxes[2];
+                int    boxCount = 0;
+
+                if (def.isSolid) {
+                    boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
+                } else if (def.shape == BlockShape::Slab) {
+                    if (def.state.slabType == SlabType::Top) {
+                        boxes[boxCount++] = { { fx, fy + 0.5f, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
+                    } else if (def.state.slabType == SlabType::Double) {
+                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
+                    } else {
+                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 0.5f, fz + 1.0f } };
+                    }
+                } else if (def.shape == BlockShape::Stairs) {
+                    const bool isTop = (def.state.half == BlockHalf::Top);
+                    if (isTop) {
+                        boxes[boxCount++] = { { fx, fy + 0.5f, fz }, { fx + 1.0f, fy + 1.0f, fz + 1.0f } };
+                    } else {
+                        boxes[boxCount++] = { { fx, fy, fz }, { fx + 1.0f, fy + 0.5f, fz + 1.0f } };
+                    }
+                    const float sy0 = isTop ? fy : (fy + 0.5f);
+                    const float sy1 = isTop ? (fy + 0.5f) : (fy + 1.0f);
+                    switch (def.state.facing) {
+                        case HorizontalFacing::North:
+                            boxes[boxCount++] = { { fx, sy0, fz }, { fx + 1.0f, sy1, fz + 0.5f } };
+                            break;
+                        case HorizontalFacing::South:
+                            boxes[boxCount++] = { { fx, sy0, fz + 0.5f }, { fx + 1.0f, sy1, fz + 1.0f } };
+                            break;
+                        case HorizontalFacing::East:
+                            boxes[boxCount++] = { { fx + 0.5f, sy0, fz }, { fx + 1.0f, sy1, fz + 1.0f } };
+                            break;
+                        case HorizontalFacing::West:
+                            boxes[boxCount++] = { { fx, sy0, fz }, { fx + 0.5f, sy1, fz + 1.0f } };
+                            break;
+                    }
+                } else {
                     continue;
                 }
 
-                const int vCoord = (axis == 0) ? x : ((axis == 1) ? y : z);
-                if (delta > 0.0f) {
-                    const float maxAllowed = static_cast<float>(vCoord) - curMax[axis] - kCollideEps;
-                    if (maxAllowed < resolvedDelta) {
-                        resolvedDelta = std::max(0.0f, maxAllowed);
-                        collided      = true;
-                        hitPositive   = true;
-                    }
-                } else {
-                    const float minAllowed = static_cast<float>(vCoord + 1) - curMin[axis] + kCollideEps;
-                    if (minAllowed > resolvedDelta) {
-                        resolvedDelta = std::min(0.0f, minAllowed);
-                        collided      = true;
-                        hitNegative   = true;
+                for (int bi = 0; bi < boxCount; ++bi) {
+                    const SubBox& b = boxes[bi];
+                    if (sweepMax[a1] <= b.bMin[a1] || sweepMin[a1] >= b.bMax[a1]) continue;
+                    if (sweepMax[a2] <= b.bMin[a2] || sweepMin[a2] >= b.bMax[a2]) continue;
+
+                    if (delta > 0.0f) {
+                        if (curMax[axis] <= b.bMin[axis] + 0.01f && curMax[axis] + delta > b.bMin[axis]) {
+                            const float maxAllowed = b.bMin[axis] - curMax[axis] - kCollideEps;
+                            if (maxAllowed < resolvedDelta) {
+                                resolvedDelta = std::max(0.0f, maxAllowed);
+                                collided      = true;
+                                hitPositive   = true;
+                            }
+                        }
+                    } else {
+                        if (curMin[axis] >= b.bMax[axis] - 0.01f && curMin[axis] + delta < b.bMax[axis]) {
+                            const float minAllowed = b.bMax[axis] - curMin[axis] + kCollideEps;
+                            if (minAllowed > resolvedDelta) {
+                                resolvedDelta = std::min(0.0f, minAllowed);
+                                collided      = true;
+                                hitNegative   = true;
+                            }
+                        }
                     }
                 }
             }

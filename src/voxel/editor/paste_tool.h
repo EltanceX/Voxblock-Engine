@@ -53,8 +53,8 @@ public:
     void snapToHit(const RaycastHit& hit, const glm::ivec3& bufSize) noexcept;
 
     // Rotates clipboard 90 deg CW around Y while preserving XZ center position in world
-    void rotateClipboardY90(VoxelBuffer& clipboard, int quarterTurnsCW = 1);
-    void flipClipboardAxis(VoxelBuffer& clipboard, int axis);
+    void rotateClipboardY90(VoxelBuffer& clipboard, int quarterTurnsCW = 1, const BlockRegistry* optRegistry = nullptr);
+    void flipClipboardAxis(VoxelBuffer& clipboard, int axis, const BlockRegistry* optRegistry = nullptr);
 
     glm::ivec3 computeStackStep(const VoxelBuffer& clipboard) const noexcept;
 

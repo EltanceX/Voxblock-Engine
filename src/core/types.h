@@ -66,10 +66,64 @@ constexpr uint32_t VERTEX_FLAG_ALPHA_TEST = 1u << 0;
 constexpr uint32_t VERTEX_FLAG_WATER      = 1u << 1;
 constexpr uint32_t VERTEX_FLAG_EMISSIVE   = 1u << 2;
 
-// 8-byte tightly packed voxel vertex (see docs/02-rendering-vulkan.md)
+// 16-byte naturally aligned sub-voxel vertex (Phase B0, see docs/v3/05-blockstates-and-mc-catalog.md).
+// Supports 1/64-voxel fixed-point coordinates (1/16 MC pixel = 4 units, plus smooth 22.5-deg tilted wall torches)
+// and 1/256-tile fixed-point UVs (arbitrary sub-tile cropping, 90-deg UV rotation, and 32x32 Greedy tiling).
 struct PackedVoxelVertex {
-    uint32_t word0 = 0; // [0..5] lx, [6..11] ly, [12..17] lz, [18..20] faceDir, [21..22] ao, [23..24] uvCorner
-    uint32_t word1 = 0; // [0..11] texLayer, [12..15] flags, [16..21] quadW, [22..27] quadH, [28..31] light
+    static constexpr int32_t POS_SCALE = 64;
+    static constexpr int32_t POS_BIAS  = 64;  // raw = round(pos * 64) + 64 -> supports [-1.0 .. +1022.98]
+    static constexpr int32_t UV_SCALE  = 256; // raw = round(uv * 256)      -> supports [0.0 .. 255.99]
+
+    uint32_t word0 = 0; // [0..15] posX (u16), [16..31] posY (u16)
+    uint32_t word1 = 0; // [0..15] posZ (u16), [16..18] faceDir(3b), [19..20] ao(2b), [21..24] flags(4b), [25..28] light(4b)
+    uint32_t word2 = 0; // [0..15] uvU (u16),  [16..31] uvV (u16)
+    uint32_t word3 = 0; // [0..11] texLayer(12b), [12..17] quadW(6b), [18..23] quadH(6b), [24..31] tintIdx(8b)
+
+    static constexpr uint32_t encodePos(float coord) noexcept {
+        const float scaled = coord * static_cast<float>(POS_SCALE) + static_cast<float>(POS_BIAS);
+        const int32_t q    = static_cast<int32_t>(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+        return static_cast<uint32_t>(q < 0 ? 0 : (q > 65535 ? 65535 : q));
+    }
+
+    static constexpr uint32_t encodeUv(float uv) noexcept {
+        const float scaled = uv * static_cast<float>(UV_SCALE);
+        const int32_t q    = static_cast<int32_t>(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+        return static_cast<uint32_t>(q < 0 ? 0 : (q > 65535 ? 65535 : q));
+    }
+
+    static constexpr PackedVoxelVertex packSubVoxel(float    x,
+                                                    float    y,
+                                                    float    z,
+                                                    float    u,
+                                                    float    v,
+                                                    FaceDir  faceDir,
+                                                    uint32_t aoLevel,
+                                                    uint32_t texLayer,
+                                                    uint32_t flags    = 0,
+                                                    uint32_t quadW    = 1,
+                                                    uint32_t quadH    = 1,
+                                                    uint32_t lightLvl = 15,
+                                                    uint32_t tintIdx  = 0) noexcept {
+        PackedVoxelVertex out{};
+        const uint32_t px = encodePos(x);
+        const uint32_t py = encodePos(y);
+        const uint32_t pz = encodePos(z);
+        const uint32_t pu = encodeUv(u);
+        const uint32_t pv = encodeUv(v);
+
+        out.word0 = (px & 0xFFFFu) | ((py & 0xFFFFu) << 16u);
+        out.word1 = (pz & 0xFFFFu)
+                  | ((static_cast<uint32_t>(faceDir) & 0x7u) << 16u)
+                  | ((aoLevel & 0x3u) << 19u)
+                  | ((flags & 0xFu) << 21u)
+                  | ((lightLvl & 0xFu) << 25u);
+        out.word2 = (pu & 0xFFFFu) | ((pv & 0xFFFFu) << 16u);
+        out.word3 = (texLayer & 0xFFFu)
+                  | ((quadW & 0x3Fu) << 12u)
+                  | ((quadH & 0x3Fu) << 18u)
+                  | ((tintIdx & 0xFFu) << 24u);
+        return out;
+    }
 
     static constexpr PackedVoxelVertex pack(uint32_t lx,
                                             uint32_t ly,
@@ -81,22 +135,37 @@ struct PackedVoxelVertex {
                                             uint32_t flags    = 0,
                                             uint32_t quadW    = 1,
                                             uint32_t quadH    = 1,
-                                            uint32_t lightLvl = 15) noexcept {
-        PackedVoxelVertex v{};
-        v.word0 = (lx & 0x3Fu)
-                | ((ly & 0x3Fu) << 6)
-                | ((lz & 0x3Fu) << 12)
-                | ((static_cast<uint32_t>(faceDir) & 0x7u) << 18)
-                | ((aoLevel & 0x3u) << 21)
-                | ((uvCorner & 0x3u) << 23);
-        v.word1 = (texLayer & 0xFFFu)
-                | ((flags & 0xFu) << 12)
-                | ((quadW & 0x3Fu) << 16)
-                | ((quadH & 0x3Fu) << 22)
-                | ((lightLvl & 0xFu) << 28);
-        return v;
+                                            uint32_t lightLvl = 15,
+                                            uint32_t uvRotCW  = 0) noexcept {
+        const float w = static_cast<float>(quadW > 0u ? quadW : 1u);
+        const float h = static_cast<float>(quadH > 0u ? quadH : 1u);
+        float       u = 0.0f;
+        float       v = 0.0f;
+        const uint32_t c   = uvCorner & 3u;
+        const uint32_t rot = uvRotCW & 3u;
+        if (rot == 0u) {
+            // 0=BL(0,h), 1=BR(w,h), 2=TR(w,0), 3=TL(0,0)
+            u = (c == 1u || c == 2u) ? w : 0.0f;
+            v = (c == 0u || c == 1u) ? h : 0.0f;
+        } else if (rot == 1u) {
+            // 90 deg CW: tile u along quadH, v along quadW
+            u = (c == 2u || c == 3u) ? h : 0.0f;
+            v = (c == 1u || c == 2u) ? w : 0.0f;
+        } else if (rot == 2u) {
+            u = (c == 0u || c == 3u) ? w : 0.0f;
+            v = (c == 2u || c == 3u) ? h : 0.0f;
+        } else {
+            u = (c == 0u || c == 1u) ? h : 0.0f;
+            v = (c == 0u || c == 3u) ? w : 0.0f;
+        }
+        const uint32_t dbgW = ((rot & 1u) != 0u) ? quadH : quadW;
+        const uint32_t dbgH = ((rot & 1u) != 0u) ? quadW : quadH;
+        return packSubVoxel(static_cast<float>(lx),
+                            static_cast<float>(ly),
+                            static_cast<float>(lz),
+                            u, v, faceDir, aoLevel, texLayer, flags, dbgW, dbgH, lightLvl, 0u);
     }
 };
-static_assert(sizeof(PackedVoxelVertex) == 8);
+static_assert(sizeof(PackedVoxelVertex) == 16);
 
 } // namespace voxel

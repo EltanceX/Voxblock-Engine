@@ -75,9 +75,9 @@ bool BlueprintCodec::saveFile(const std::filesystem::path& filePath,
     auto internBlock = [&](BlockId id) -> uint16_t {
         auto it = idToPalIdx.find(id);
         if (it != idToPalIdx.end()) return it->second;
-        const uint16_t idx = static_cast<uint16_t>(paletteNames.size());
-        const BlockDef& def = registry.get(id);
-        paletteNames.push_back(def.namespacedId.empty() ? "engine:air" : def.namespacedId);
+        const uint16_t    idx   = static_cast<uint16_t>(paletteNames.size());
+        const std::string state = registry.formatStateString(id);
+        paletteNames.push_back(state.empty() ? "engine:air" : state);
         idToPalIdx.emplace(id, idx);
         return idx;
     };
@@ -265,7 +265,7 @@ bool BlueprintCodec::loadFile(const std::filesystem::path& filePath,
         }
         const std::string_view sv(reinterpret_cast<const char*>(rawPayload.data() + cursor), slen);
         cursor += slen;
-        const auto found = registry.findByNamespace(sv);
+        const auto found = registry.findByStateString(sv);
         palIds[i] = found.value_or(Block::Stone);
     }
 

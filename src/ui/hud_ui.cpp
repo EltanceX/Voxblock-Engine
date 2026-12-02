@@ -37,8 +37,10 @@ const char* itemKindLabel(const ItemDef& def, const BlockRegistry* blocks) {
         case ItemKind::Tool:     return "Tool (2D Icon)";
         case ItemKind::Material: return "Material (2D Icon)";
         case ItemKind::Block:
-            if (blocks && blocks->get(def.blockId).shape == BlockShape::CrossQuad) {
-                return "Block (2D Flora)";
+            if (blocks) {
+                const BlockShape shp = blocks->get(def.blockId).shape;
+                if (shp == BlockShape::CrossQuad) return "Block (2D Flora)";
+                if (shp == BlockShape::Torch)     return "Block (3D Torch)";
             }
             return "Block (3D Model)";
     }
@@ -51,8 +53,11 @@ const char* itemKindShortTag(const ItemDef& def, const BlockRegistry* blocks) {
         case ItemKind::Tool:     return "TOOL";
         case ItemKind::Material: return "ITEM";
         case ItemKind::Block:
-            if (blocks && blocks->get(def.blockId).shape == BlockShape::CrossQuad) {
-                return "2D";
+            if (blocks) {
+                const BlockShape shp = blocks->get(def.blockId).shape;
+                if (shp == BlockShape::CrossQuad || shp == BlockShape::Torch) {
+                    return "2D";
+                }
             }
             return "3D";
     }

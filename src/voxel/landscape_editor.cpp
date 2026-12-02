@@ -389,7 +389,7 @@ void LandscapeEditor::commitBatch(World& world, EditHistory& history) {
 
     m_undoScratch.clear();
     const uint32_t modified = SymmetryState::applyEditsOptional(
-        m_activeSymmetry, world, m_editScratch, &m_undoScratch);
+        m_activeSymmetry, world, m_editScratch, &m_undoScratch, m_activeRegistry);
     if (modified > 0) {
         history.recordEdits(m_undoScratch);
         m_activeStrokeVoxelCount += modified;
@@ -1179,6 +1179,7 @@ void LandscapeEditor::update(float                 dt,
     m_lastShiftDown   = shiftDown;
     m_activeSelection = selection;
     m_activeSymmetry  = symmetry;
+    m_activeRegistry  = &registry;
 
     if (hoverHit.hit && m_settings.spaceMode == BrushSpaceMode::Surface3D) {
         const glm::vec3 rawNormal = estimateSurfaceNormal(

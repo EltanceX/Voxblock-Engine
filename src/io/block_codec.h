@@ -51,9 +51,9 @@ public:
             }
         }
 
-        // 2. Fallback to engine BlockRegistry canonical names & aliases
+        // 2. Fallback to engine BlockRegistry canonical state strings, names & aliases
         if (m_registry) {
-            if (auto found = m_registry->findByNamespace(externalName)) {
+            if (auto found = m_registry->findByStateString(externalName)) {
                 if (outWasMapped) *outWasMapped = true;
                 return *found;
             }
@@ -69,7 +69,8 @@ public:
             return it->second;
         }
         if (m_registry) {
-            return m_registry->get(engineId).namespacedId;
+            const BlockDef& def = m_registry->get(engineId);
+            return def.stateString.empty() ? def.namespacedId : def.stateString;
         }
         static const std::string kAir = "engine:air";
         return kAir;

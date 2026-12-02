@@ -362,14 +362,14 @@ void EditorSession::cancelPastePreview(EditHistory& history) {
     }
 }
 
-void EditorSession::rotateClipboardY90(int quarterTurnsCW) {
+void EditorSession::rotateClipboardY90(int quarterTurnsCW, const BlockRegistry* optRegistry) {
     if (m_clipboard.empty() || !m_pasteMoveTool) return;
-    m_pasteMoveTool->rotateClipboardY90(m_clipboard, quarterTurnsCW);
+    m_pasteMoveTool->rotateClipboardY90(m_clipboard, quarterTurnsCW, optRegistry);
 }
 
-void EditorSession::flipClipboardAxis(int axis) {
+void EditorSession::flipClipboardAxis(int axis, const BlockRegistry* optRegistry) {
     if (m_clipboard.empty() || !m_pasteMoveTool) return;
-    m_pasteMoveTool->flipClipboardAxis(m_clipboard, axis);
+    m_pasteMoveTool->flipClipboardAxis(m_clipboard, axis, optRegistry);
 }
 
 uint32_t EditorSession::confirmActiveGhost(BlockId              activeHotbarBlock,

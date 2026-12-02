@@ -492,17 +492,90 @@ void Application::processPendingBlockActions() {
             m_editHistory.pushSingleEdit("Break Block", m_interaction.currentHit.blockPos, oldId, Block::Air);
         }
     } else if (doPlace) {
-        const glm::ivec3 placePos = m_interaction.currentHit.blockPos + m_interaction.currentHit.faceNormal;
-        const BlockId    placeId  = m_interaction.activeBlock(m_itemRegistry);
-        if (placeId == Block::Air) return;
+        const RaycastHit& hit    = m_interaction.currentHit;
+        const BlockId     heldId = m_interaction.activeBlock(m_itemRegistry);
+        if (heldId == Block::Air) return;
 
-        // Prevent placing a solid block overlapping the full 0.6 x 1.8 player AABB
-        const bool isSolid        = m_blockRegistry.get(placeId).isSolid;
-        const bool overlapsPlayer = m_player.intersectsBlock(placePos);
-        if (!isSolid || !overlapsPlayer) {
+        const BlockDef& heldDef = m_blockRegistry.get(heldId);
+        const BlockId   baseId  = heldDef.baseStateId;
+
+        glm::ivec3 targetPos = hit.blockPos + hit.faceNormal;
+        BlockId    placeId   = heldId;
+
+        const glm::vec3 hitPoint = m_camera.position() + m_camera.forward() * hit.distance;
+        const float     hitFracY = hitPoint.y - static_cast<float>(hit.blockPos.y);
+
+        auto horizontalFacingFromVec = [](const glm::vec3& v) noexcept -> HorizontalFacing {
+            if (std::abs(v.x) >= std::abs(v.z)) {
+                return (v.x >= 0.0f) ? HorizontalFacing::East : HorizontalFacing::West;
+            }
+            return (v.z >= 0.0f) ? HorizontalFacing::South : HorizontalFacing::North;
+        };
+
+        if (heldDef.stateKind == BlockStateKind::Axis) {
+            BlockStateProps props{};
+            if (hit.faceNormal.x != 0)      props.axis = BlockAxis::X;
+            else if (hit.faceNormal.z != 0) props.axis = BlockAxis::Z;
+            else                            props.axis = BlockAxis::Y;
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Torch) {
+            if (hit.faceNormal.y < 0) {
+                return; // Cannot stick a torch onto a ceiling underside
+            }
+            BlockStateProps props{};
+            if (hit.faceNormal.y == 0) {
+                props.wallMounted = true;
+                if (hit.faceNormal.x > 0)      props.facing = HorizontalFacing::East;
+                else if (hit.faceNormal.x < 0) props.facing = HorizontalFacing::West;
+                else if (hit.faceNormal.z > 0) props.facing = HorizontalFacing::South;
+                else                           props.facing = HorizontalFacing::North;
+            } else {
+                props.wallMounted = false;
+            }
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Slab) {
+            const BlockDef& hitDef = m_blockRegistry.get(hit.blockId);
+            const bool mergeClickedHalf =
+                (hitDef.stateKind == BlockStateKind::Slab && hitDef.baseStateId == baseId) &&
+                ((hitDef.state.slabType == SlabType::Bottom && hit.faceNormal.y > 0) ||
+                 (hitDef.state.slabType == SlabType::Top && hit.faceNormal.y < 0));
+
+            BlockStateProps props{};
+            if (mergeClickedHalf) {
+                targetPos      = hit.blockPos;
+                props.slabType = SlabType::Double;
+            } else {
+                const SlabType desired =
+                    (hit.faceNormal.y < 0 || (hit.faceNormal.y == 0 && hitFracY >= 0.5f))
+                        ? SlabType::Top
+                        : SlabType::Bottom;
+                const BlockDef& existingDef = m_blockRegistry.get(m_world.getBlock(targetPos));
+                const bool mergeNeighborHalf =
+                    (existingDef.stateKind == BlockStateKind::Slab && existingDef.baseStateId == baseId) &&
+                    ((existingDef.state.slabType == SlabType::Bottom && desired == SlabType::Top) ||
+                     (existingDef.state.slabType == SlabType::Top && desired == SlabType::Bottom));
+                props.slabType = mergeNeighborHalf ? SlabType::Double : desired;
+            }
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        } else if (heldDef.stateKind == BlockStateKind::Stairs) {
+            BlockStateProps props{};
+            props.facing = horizontalFacingFromVec(m_camera.forward());
+            props.half   = (hit.faceNormal.y < 0 || (hit.faceNormal.y == 0 && hitFracY >= 0.5f))
+                               ? BlockHalf::Top
+                               : BlockHalf::Bottom;
+            placeId = m_blockRegistry.findStateVariant(baseId, props);
+        }
+
+        // Prevent placing a collidable block overlapping the full 0.6 x 1.8 player AABB
+        const BlockDef& placeDef = m_blockRegistry.get(placeId);
+        const bool blocksPlayer = placeDef.isSolid ||
+                                  placeDef.shape == BlockShape::Slab ||
+                                  placeDef.shape == BlockShape::Stairs;
+        const bool overlapsPlayer = m_player.intersectsBlock(targetPos);
+        if (!blocksPlayer || !overlapsPlayer) {
             BlockId oldId = Block::Air;
-            if (m_world.setBlock(placePos, placeId, &oldId)) {
-                m_editHistory.pushSingleEdit("Place Block", placePos, oldId, placeId);
+            if (m_world.setBlock(targetPos, placeId, &oldId)) {
+                m_editHistory.pushSingleEdit("Place Block", targetPos, oldId, placeId);
             }
         }
     } else if (doPick) {
@@ -1264,12 +1337,12 @@ int Application::run() {
                 if (m_editorSession.activeToolId() == EditorToolId::Shape) {
                     m_editorSession.shapeTool().rotateYaw(15.0f);
                 } else {
-                    m_editorSession.rotateClipboardY90(1);
+                    m_editorSession.rotateClipboardY90(1, &m_blockRegistry);
                 }
             }
             if (m_pendingFlipPasteX) {
                 m_pendingFlipPasteX = false;
-                m_editorSession.flipClipboardAxis(0);
+                m_editorSession.flipClipboardAxis(0, &m_blockRegistry);
             }
             if (m_pendingConfirmPaste) {
                 m_pendingConfirmPaste = false;
@@ -1535,10 +1608,10 @@ int Application::run() {
                 m_editorSession.cancelPastePreview(m_editHistory);
             }
             if (editorActions.rotatePasteCW) {
-                m_editorSession.rotateClipboardY90(1);
+                m_editorSession.rotateClipboardY90(1, &m_blockRegistry);
             }
             if (editorActions.flipPaste) {
-                m_editorSession.flipClipboardAxis(editorActions.flipPasteAxis);
+                m_editorSession.flipClipboardAxis(editorActions.flipPasteAxis, &m_blockRegistry);
             }
             if (editorActions.cropClipboard) {
                 m_editorSession.clipboard().cropToNonAir();

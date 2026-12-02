@@ -569,7 +569,7 @@ RegionOpResult RegionOps::execute(RegionOpKind          kind,
     }
 
     std::vector<VoxelBlockUndoEntry> undoEntries;
-    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries);
+    const uint32_t modified = SymmetryState::applyEditsOptional(optSymmetry, world, edits, &undoEntries, &registry);
     if (modified > 0 && !undoEntries.empty()) {
         std::string txLabel = std::string("Region ") + opName(kind);
         if (mask.isActive()) txLabel += " [Mask]";
@@ -653,7 +653,7 @@ std::shared_ptr<AsyncRegionOpJob> RegionOps::startAsync(RegionOpKind          ki
             job->readyEdits.clear();
         } else {
             if (symCopy.isActive() && !rawEdits.empty()) {
-                symCopy.expandEdits(rawEdits, job->readyEdits);
+                symCopy.expandEdits(rawEdits, job->readyEdits, regPtr);
             } else {
                 job->readyEdits = std::move(rawEdits);
             }

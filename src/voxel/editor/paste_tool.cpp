@@ -50,10 +50,10 @@ void PasteMoveTool::snapToHit(const RaycastHit& hit, const glm::ivec3& bufSize) 
     m_hasOrigin = true;
 }
 
-void PasteMoveTool::rotateClipboardY90(VoxelBuffer& clipboard, int quarterTurnsCW) {
+void PasteMoveTool::rotateClipboardY90(VoxelBuffer& clipboard, int quarterTurnsCW, const BlockRegistry* optRegistry) {
     if (clipboard.empty()) return;
     const glm::ivec3 oldSz = clipboard.size();
-    clipboard.rotateY90(quarterTurnsCW);
+    clipboard.rotateY90(quarterTurnsCW, optRegistry);
     const glm::ivec3 newSz = clipboard.size();
     if (m_hasOrigin) {
         // Keep XZ center stationary while rotating in place
@@ -62,9 +62,9 @@ void PasteMoveTool::rotateClipboardY90(VoxelBuffer& clipboard, int quarterTurnsC
     }
 }
 
-void PasteMoveTool::flipClipboardAxis(VoxelBuffer& clipboard, int axis) {
+void PasteMoveTool::flipClipboardAxis(VoxelBuffer& clipboard, int axis, const BlockRegistry* optRegistry) {
     if (clipboard.empty()) return;
-    clipboard.flipAxis(axis);
+    clipboard.flipAxis(axis, optRegistry);
 }
 
 glm::ivec3 PasteMoveTool::computeStackStep(const VoxelBuffer& clipboard) const noexcept {

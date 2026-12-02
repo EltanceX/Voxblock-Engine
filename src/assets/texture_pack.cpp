@@ -47,6 +47,7 @@ struct BlockSpec {
     std::string                 namespacedId;
     BlockRenderLayer            renderLayer  = BlockRenderLayer::Opaque;
     BlockShape                  shape        = BlockShape::Cube;
+    BlockStateKind              stateKind    = BlockStateKind::None;
     bool                        isSolid      = true;
     bool                        castsAO      = true;
     bool                        selectable   = true;
@@ -627,14 +628,66 @@ std::vector<BlockSpec> buildDefaultBlockSpecs() {
     specs.push_back(makeCubeSpec(Block::Cactus,        "Cactus",         "engine:cactus",
                                  topBottomSides(simpleFace("cactus_top.png"), simpleFace("cactus_bottom.png"), simpleFace("cactus_side.png"))));
 
-    // CrossQuad flora & lights
+    // CrossQuad flora & 3D Torch
     specs.push_back(makeCrossSpec(Block::ShortGrass, "Short Grass", "engine:short_grass", mcTintedFace("short_grass.png", GRASS_TINT, false, true)));
     specs.push_back(makeCrossSpec(Block::Poppy,      "Poppy",       "engine:poppy",       simpleFace("poppy.png", true)));
     specs.push_back(makeCrossSpec(Block::Dandelion,  "Dandelion",   "engine:dandelion",   simpleFace("dandelion.png", true)));
     specs.push_back(makeCrossSpec(Block::BlueOrchid, "Blue Orchid", "engine:blue_orchid", simpleFace("blue_orchid.png", true)));
     specs.push_back(makeCrossSpec(Block::OxeyeDaisy, "Oxeye Daisy", "engine:oxeye_daisy", simpleFace("oxeye_daisy.png", true)));
     specs.push_back(makeCrossSpec(Block::SugarCane,  "Sugar Cane",  "engine:sugar_cane",  mcTintedFace("sugar_cane.png", GRASS_TINT, false, true)));
-    specs.push_back(makeCrossSpec(Block::Torch,      "Torch",       "engine:torch",       simpleFace("torch.png", true), 15));
+    {
+        BlockSpec torch = makeCrossSpec(Block::Torch, "Torch", "engine:torch", simpleFace("torch.png", true), 15);
+        torch.shape     = BlockShape::Torch;
+        torch.stateKind = BlockStateKind::Torch;
+        specs.push_back(std::move(torch));
+    }
+
+    // Mark all 6 wood logs as Axis-rotatable (Y / X / Z)
+    for (BlockSpec& s : specs) {
+        if (s.id == Block::OakLog || s.id == Block::BirchLog || s.id == Block::SpruceLog ||
+            s.id == Block::JungleLog || s.id == Block::AcaciaLog || s.id == Block::DarkOakLog) {
+            s.stateKind = BlockStateKind::Axis;
+        }
+    }
+
+    // Phase B0: First architectural stateful Stairs & Slabs (reusing Quadral textures)
+    auto makeStairsSpec = [](BlockId id, const char* name, const char* ns, const FaceTexSpec& tex) {
+        BlockSpec s{};
+        s.id           = id;
+        s.name         = name;
+        s.namespacedId = ns;
+        s.renderLayer  = BlockRenderLayer::Opaque;
+        s.shape        = BlockShape::Stairs;
+        s.stateKind    = BlockStateKind::Stairs;
+        s.isSolid      = false;
+        s.castsAO      = false;
+        s.selectable   = true;
+        s.faces        = allFaces(tex);
+        return s;
+    };
+    auto makeSlabSpec = [](BlockId id, const char* name, const char* ns, const FaceTexSpec& tex) {
+        BlockSpec s{};
+        s.id           = id;
+        s.name         = name;
+        s.namespacedId = ns;
+        s.renderLayer  = BlockRenderLayer::Opaque;
+        s.shape        = BlockShape::Slab;
+        s.stateKind    = BlockStateKind::Slab;
+        s.isSolid      = false;
+        s.castsAO      = false;
+        s.selectable   = true;
+        s.faces        = allFaces(tex);
+        return s;
+    };
+
+    specs.push_back(makeStairsSpec(Block::OakStairs,         "Oak Stairs",         "engine:oak_stairs",         fOakPlanks));
+    specs.push_back(makeSlabSpec(  Block::OakSlab,           "Oak Slab",           "engine:oak_slab",           fOakPlanks));
+    specs.push_back(makeStairsSpec(Block::SpruceStairs,      "Spruce Stairs",      "engine:spruce_stairs",      simpleFace("spruce_planks.png")));
+    specs.push_back(makeSlabSpec(  Block::SpruceSlab,        "Spruce Slab",        "engine:spruce_slab",        simpleFace("spruce_planks.png")));
+    specs.push_back(makeStairsSpec(Block::CobblestoneStairs, "Cobblestone Stairs", "engine:cobblestone_stairs", simpleFace("cobblestone.png")));
+    specs.push_back(makeSlabSpec(  Block::CobblestoneSlab,   "Cobblestone Slab",   "engine:cobblestone_slab",   simpleFace("cobblestone.png")));
+    specs.push_back(makeStairsSpec(Block::StoneBrickStairs,  "Stone Brick Stairs", "engine:stone_brick_stairs", simpleFace("stone_bricks.png")));
+    specs.push_back(makeSlabSpec(  Block::StoneBrickSlab,    "Stone Brick Slab",   "engine:stone_brick_slab",   simpleFace("stone_bricks.png")));
 
     return specs;
 }
@@ -867,10 +920,12 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
     for (const BlockSpec& s : specs) {
         BlockDef def{};
         def.id           = s.id;
+        def.baseStateId  = s.id;
         def.name         = s.name;
         def.namespacedId = s.namespacedId;
         def.renderLayer  = s.renderLayer;
         def.shape        = s.shape;
+        def.stateKind    = s.stateKind;
         def.isSolid      = s.isSolid;
         def.castsAO      = s.castsAO;
         def.selectable   = s.selectable;
@@ -880,6 +935,70 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
             def.faceLayers[f] = builder.buildFaceLayer(s.faces[f]);
         }
         outRegistry.registerBlock(std::move(def));
+    }
+
+    // Phase B0: Expand flattened BlockState variants from registered base specs
+    for (const BlockSpec& s : specs) {
+        if (s.stateKind == BlockStateKind::None) continue;
+        const BlockDef baseDef = outRegistry.get(s.id);
+
+        if (s.stateKind == BlockStateKind::Axis) {
+            const uint16_t endLayer  = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosY)];
+            const uint16_t barkLayer = baseDef.faceLayers[static_cast<size_t>(FaceDir::PosX)];
+
+            // axis = X: end-grain on +X/-X, bark running along X on +Y/-Y/+Z/-Z (rotated 90 deg CW)
+            BlockDef axX       = baseDef;
+            axX.stateString.clear();
+            axX.state.axis     = BlockAxis::X;
+            axX.faceLayers     = { endLayer, endLayer, barkLayer, barkLayer, barkLayer, barkLayer };
+            axX.faceUvRot      = { 0, 0, 1, 1, 1, 1 };
+            outRegistry.registerStateVariant(s.id, std::move(axX));
+
+            // axis = Z: end-grain on +Z/-Z, bark running along Z on +X/-X (rotated 90 deg CW) & +Y/-Y
+            BlockDef axZ       = baseDef;
+            axZ.stateString.clear();
+            axZ.state.axis     = BlockAxis::Z;
+            axZ.faceLayers     = { barkLayer, barkLayer, barkLayer, barkLayer, endLayer, endLayer };
+            axZ.faceUvRot      = { 1, 1, 0, 0, 0, 0 };
+            outRegistry.registerStateVariant(s.id, std::move(axZ));
+        } else if (s.stateKind == BlockStateKind::Torch) {
+            for (HorizontalFacing f : { HorizontalFacing::North, HorizontalFacing::East,
+                                        HorizontalFacing::South, HorizontalFacing::West }) {
+                BlockDef wt          = baseDef;
+                wt.stateString.clear();
+                wt.state.wallMounted = true;
+                wt.state.facing      = f;
+                const BlockId wid    = outRegistry.registerStateVariant(s.id, std::move(wt));
+                const std::string fStr = BlockRegistry::facingName(f);
+                outRegistry.registerAlias("engine:wall_torch[facing=" + fStr + "]", wid);
+                outRegistry.registerAlias("minecraft:wall_torch[facing=" + fStr + "]", wid);
+            }
+        } else if (s.stateKind == BlockStateKind::Slab) {
+            BlockDef topDef          = baseDef;
+            topDef.stateString.clear();
+            topDef.state.slabType    = SlabType::Top;
+            outRegistry.registerStateVariant(s.id, std::move(topDef));
+
+            BlockDef dblDef          = baseDef;
+            dblDef.stateString.clear();
+            dblDef.state.slabType    = SlabType::Double;
+            dblDef.shape             = BlockShape::Cube;
+            dblDef.isSolid           = true;
+            dblDef.castsAO           = true;
+            outRegistry.registerStateVariant(s.id, std::move(dblDef));
+        } else if (s.stateKind == BlockStateKind::Stairs) {
+            for (BlockHalf h : { BlockHalf::Bottom, BlockHalf::Top }) {
+                for (HorizontalFacing f : { HorizontalFacing::North, HorizontalFacing::East,
+                                            HorizontalFacing::South, HorizontalFacing::West }) {
+                    if (h == BlockHalf::Bottom && f == HorizontalFacing::North) continue; // Default state already registered
+                    BlockDef st        = baseDef;
+                    st.stateString.clear();
+                    st.state.facing    = f;
+                    st.state.half      = h;
+                    outRegistry.registerStateVariant(s.id, std::move(st));
+                }
+            }
+        }
     }
 
     // Aliases for engine & Minecraft 1.20.1 compatibility
@@ -892,11 +1011,11 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
     const bool anyLoaded = (desc.primaryArchive && desc.primaryArchive->isOpen()) ||
                            (desc.fallbackArchive && desc.fallbackArchive->isOpen());
 
-    log::info("Loaded texture pack: %u layers (%ux%u, filter=%s, format=%s), %zu block types",
+    log::info("Loaded texture pack: %u layers (%ux%u, filter=%s, format=%s), %zu block states (%zu base types)",
               outTextures.layerCount, outTextures.tileSize, outTextures.tileSize,
               (outTextures.filter == TextureFilterMode::Linear) ? "linear" : "nearest",
               (desc.primaryFormat == ResourcePackFormat::EngineNativeV1) ? "EngineV1" : "MC",
-              outRegistry.count());
+              outRegistry.count(), specs.size() + 1u);
     return anyLoaded;
 }
 

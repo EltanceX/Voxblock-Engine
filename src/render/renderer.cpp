@@ -886,7 +886,7 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
     binding.stride    = sizeof(PackedVoxelVertex);
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    std::vector<VkVertexInputAttributeDescription> attrs(2);
+    std::vector<VkVertexInputAttributeDescription> attrs(4);
     attrs[0].location = 0;
     attrs[0].binding  = 0;
     attrs[0].format   = VK_FORMAT_R32_UINT;
@@ -896,6 +896,16 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
     attrs[1].binding  = 0;
     attrs[1].format   = VK_FORMAT_R32_UINT;
     attrs[1].offset   = offsetof(PackedVoxelVertex, word1);
+
+    attrs[2].location = 2;
+    attrs[2].binding  = 0;
+    attrs[2].format   = VK_FORMAT_R32_UINT;
+    attrs[2].offset   = offsetof(PackedVoxelVertex, word2);
+
+    attrs[3].location = 3;
+    attrs[3].binding  = 0;
+    attrs[3].format   = VK_FORMAT_R32_UINT;
+    attrs[3].offset   = offsetof(PackedVoxelVertex, word3);
 
     {
         GraphicsPipelineBuilder builder;

@@ -23,16 +23,16 @@ struct IconUvRect {
     float v1 = 1.0f;
 };
 
-// Offline CPU-baked 1024x1024 RGBA8_SRGB icon atlas (16x16 grid of 64x64 slots).
-// - Cube blocks -> 3D isometric models (top/left/right faces shaded cleanly)
-// - CrossQuad blocks & 2D Tools/Materials -> crisp nearest-scaled 2D icons
+// Offline CPU-baked 2048x2048 RGBA8_SRGB icon atlas (32x32 grid of 64x64 slots = 1024 icons).
+// - Cube, Slab & Stairs blocks -> 3D isometric models (top/left/right faces shaded cleanly)
+// - Torch, CrossQuad blocks & 2D Tools/Materials -> crisp nearest-scaled 2D icons
 class IconAtlas {
 public:
-    static constexpr uint32_t ATLAS_DIM = 1024u;
+    static constexpr uint32_t ATLAS_DIM = 2048u;
     static constexpr uint32_t ICON_SIZE = 64u;
-    static constexpr uint32_t GRID_COLS = ATLAS_DIM / ICON_SIZE; // 16
-    static constexpr uint32_t GRID_ROWS = ATLAS_DIM / ICON_SIZE; // 16
-    static constexpr uint32_t MAX_SLOTS = GRID_COLS * GRID_ROWS; // 256
+    static constexpr uint32_t GRID_COLS = ATLAS_DIM / ICON_SIZE; // 32
+    static constexpr uint32_t GRID_ROWS = ATLAS_DIM / ICON_SIZE; // 32
+    static constexpr uint32_t MAX_SLOTS = GRID_COLS * GRID_ROWS; // 1024
 
     IconAtlas() = default;
     ~IconAtlas();

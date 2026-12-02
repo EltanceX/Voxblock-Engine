@@ -76,6 +76,13 @@ public:
     // Translates an engine BlockId (engine:*) to a canonical Minecraft 1.20.1 (DV 3465) blockstate name (minecraft:*).
     static std::string toMinecraftBlockName(BlockId id, const BlockRegistry& registry);
 
+    // Phase B0: Full MC 1.20.1 blockstate export (base name + NBT Properties compound, or bracketed string for .schem).
+    static void        toMinecraftBlockState(BlockId              id,
+                                             const BlockRegistry& registry,
+                                             std::string&         outMcName,
+                                             NbtCompound&         outProperties);
+    static std::string toMinecraftBlockStateString(BlockId id, const BlockRegistry& registry);
+
     // Fast multithreaded bulk importer: converts all region/*.mca into engine native .vxr save,
     // preserving sourceArchiveDir in world.meta for M9 non-destructive patch export.
     static bool importSaveToNative(const std::filesystem::path& mcSaveDir,

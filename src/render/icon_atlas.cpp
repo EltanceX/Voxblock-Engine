@@ -5,6 +5,9 @@
 #include "core/log.h"
 #include "render/vk_buffer.h"
 #include "render/vk_context.h"
+#include "voxel/block_model.h"
+
+#include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
@@ -264,6 +267,111 @@ void bakeIsometricCube64(const BlockDef&        def,
     applySubtleOutline(outCanvas, isTransparent ? 95u : 135u);
 }
 
+// Offline Z-buffered 64x64 isometric rasterizer for arbitrary Box-Element BlockModels (Stairs, Slabs, etc.).
+void bakeIsometricModel64(const BlockDef& bdef, const TexturePackData& packData, IconCanvas& outCanvas) {
+    outCanvas.fill(0u);
+
+    BlockDef previewDef = bdef;
+    if (previewDef.shape == BlockShape::Stairs) {
+        // Orient step ascending toward -X/+Z so both stair treads and risers read crisply in 3/4 isometric view
+        previewDef.state.facing = HorizontalFacing::West;
+        previewDef.state.half   = BlockHalf::Bottom;
+    }
+
+    std::vector<ModelQuad> quads;
+    BlockModel::buildQuads(previewDef, quads);
+    if (quads.empty()) return;
+
+    const bool     isAlphaTest   = (bdef.renderLayer == BlockRenderLayer::AlphaTest);
+    const bool     isTransparent = (bdef.renderLayer == BlockRenderLayer::Transparent);
+    const bool     smoothSample  = (packData.filter == TextureFilterMode::Linear);
+    const uint32_t tileSize      = packData.tileSize;
+
+    // Exact isometric projection matching bakeIsometricCube64:
+    // Camera looks from (+X, +Y, +Z) -> (-1, -1, -1):
+    //   screenX = 32 + (x - z) * 24
+    //   screenY = 32 - (y - 0.5) * 28 + (x + z - 1.0) * 12
+    //   depth   = x + y + z (larger = closer to camera)
+    auto project = [](const glm::vec3& p) noexcept -> glm::vec3 {
+        const float sx = 32.0f + (p.x - p.z) * 24.0f;
+        const float sy = 32.0f - (p.y - 0.5f) * 27.0f + ((p.x + p.z) - 1.0f) * 12.0f;
+        const float sz = p.x + p.y + p.z;
+        return { sx, sy, sz };
+    };
+
+    const glm::vec3 viewDir = glm::normalize(glm::vec3(1.0f, 0.85f, 1.0f));
+    std::array<float, ICON_N * ICON_N> zbuf{};
+    zbuf.fill(-1e9f);
+
+    auto shadeForDir = [&](FaceDir dir) noexcept -> float {
+        if (bdef.emission > 0) return 1.0f;
+        switch (dir) {
+            case FaceDir::PosY: return 1.00f;
+            case FaceDir::PosZ: return 0.82f;
+            case FaceDir::PosX: return 0.68f;
+            case FaceDir::NegZ: return 0.78f;
+            case FaceDir::NegX: return 0.74f;
+            case FaceDir::NegY: return 0.56f;
+        }
+        return 0.85f;
+    };
+
+    auto rasterTri = [&](const glm::vec3& a, const glm::vec2& uva,
+                         const glm::vec3& b, const glm::vec2& uvb,
+                         const glm::vec3& c, const glm::vec2& uvc,
+                         const uint8_t* tilePx, float shade) {
+        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (std::abs(area) < 1e-4f) return;
+        const float invArea = 1.0f / area;
+
+        const int minX = std::clamp(static_cast<int>(std::floor(std::min({ a.x, b.x, c.x }))), 0, static_cast<int>(ICON_N) - 1);
+        const int maxX = std::clamp(static_cast<int>(std::ceil(std::max({ a.x, b.x, c.x }))),  0, static_cast<int>(ICON_N) - 1);
+        const int minY = std::clamp(static_cast<int>(std::floor(std::min({ a.y, b.y, c.y }))), 0, static_cast<int>(ICON_N) - 1);
+        const int maxY = std::clamp(static_cast<int>(std::ceil(std::max({ a.y, b.y, c.y }))),  0, static_cast<int>(ICON_N) - 1);
+
+        for (int py = minY; py <= maxY; ++py) {
+            const float fy = static_cast<float>(py) + 0.5f;
+            for (int px = minX; px <= maxX; ++px) {
+                const float fx = static_cast<float>(px) + 0.5f;
+                const float w0 = ((b.x - fx) * (c.y - fy) - (b.y - fy) * (c.x - fx)) * invArea;
+                const float w1 = ((c.x - fx) * (a.y - fy) - (c.y - fy) * (a.x - fx)) * invArea;
+                const float w2 = 1.0f - w0 - w1;
+                if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+
+                const float z = w0 * a.z + w1 * b.z + w2 * c.z;
+                const size_t zi = static_cast<size_t>(py) * ICON_N + static_cast<size_t>(px);
+                if (z < zbuf[zi] - 1e-4f) continue;
+
+                const float u = std::clamp(w0 * uva.x + w1 * uvb.x + w2 * uvc.x, 0.0f, 0.9999f);
+                const float v = std::clamp(w0 * uva.y + w1 * uvb.y + w2 * uvc.y, 0.0f, 0.9999f);
+                const Rgba8 col = shadeRgba(sampleTile(tilePx, tileSize, u, v, smoothSample), shade, isAlphaTest);
+                if (col.a == 0u) continue;
+
+                zbuf[zi] = z;
+                const size_t di = zi * 4u;
+                outCanvas[di + 0] = col.r;
+                outCanvas[di + 1] = col.g;
+                outCanvas[di + 2] = col.b;
+                outCanvas[di + 3] = col.a;
+            }
+        }
+    };
+
+    for (const ModelQuad& q : quads) {
+        if (glm::dot(q.normal, viewDir) <= 0.0f) continue;
+        const uint8_t* tilePx = getPackLayerPixels(packData, q.texLayer);
+        const float    shade  = shadeForDir(q.shadeDir);
+        const glm::vec3 p0 = project(q.pos[0]);
+        const glm::vec3 p1 = project(q.pos[1]);
+        const glm::vec3 p2 = project(q.pos[2]);
+        const glm::vec3 p3 = project(q.pos[3]);
+        rasterTri(p0, q.uv[0], p1, q.uv[1], p2, q.uv[2], tilePx, shade);
+        rasterTri(p0, q.uv[0], p2, q.uv[2], p3, q.uv[3], tilePx, shade);
+    }
+
+    applySubtleOutline(outCanvas, isTransparent ? 95u : 135u);
+}
+
 // Bake a 64x64 2D flat icon (48x48 centered at offset 8,8) with subtle shadow.
 void bakeFlatIcon64(const uint8_t* srcRgba, uint32_t srcSize, bool smoothSample, IconCanvas& outCanvas) {
     outCanvas.fill(0u);
@@ -339,6 +447,9 @@ bool IconAtlas::init(const VulkanContext&     ctx,
             const BlockDef& bdef = blocks.get(def.blockId);
             if (bdef.shape == BlockShape::Cube) {
                 bakeIsometricCube64(bdef, packData, canvas);
+                ++baked3D;
+            } else if (bdef.shape == BlockShape::Slab || bdef.shape == BlockShape::Stairs) {
+                bakeIsometricModel64(bdef, packData, canvas);
                 ++baked3D;
             } else {
                 const uint8_t* flatPx = getPackLayerPixels(packData, bdef.faceLayers[static_cast<size_t>(FaceDir::PosX)]);

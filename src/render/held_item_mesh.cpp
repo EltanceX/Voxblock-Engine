@@ -1,4 +1,5 @@
 #include "render/held_item_mesh.h"
+#include "voxel/block_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -257,6 +258,36 @@ HeldItemMesh buildHeldItemMesh(ItemId                 itemId,
         }
         if (bdef.shape == BlockShape::Cube) {
             buildCubeMesh(bdef, mesh);
+            return mesh;
+        }
+        if (bdef.shape == BlockShape::Slab || bdef.shape == BlockShape::Stairs) {
+            BlockDef previewDef = bdef;
+            if (previewDef.shape == BlockShape::Stairs) {
+                previewDef.state.facing = HorizontalFacing::East;
+                previewDef.state.half   = BlockHalf::Bottom;
+            }
+            std::vector<ModelQuad> quads;
+            BlockModel::buildQuads(previewDef, quads);
+            mesh.poseKind      = HeldItemPoseKind::CubeBlock;
+            mesh.isTransparent = (bdef.renderLayer == BlockRenderLayer::Transparent);
+            mesh.vertices.reserve(quads.size() * 6u);
+            const glm::vec4 white{ 1.0f, 1.0f, 1.0f, 1.0f };
+            for (const ModelQuad& q : quads) {
+                uint32_t hFlags = 0u;
+                if ((q.flags & VERTEX_FLAG_ALPHA_TEST) != 0u) hFlags |= FLAG_ALPHA_TEST;
+                if ((q.flags & VERTEX_FLAG_EMISSIVE) != 0u)   hFlags |= FLAG_EMISSIVE;
+                const glm::vec3 o{ 0.5f, 0.5f, 0.5f };
+                const HeldItemVertex v0{ q.pos[0] - o, q.normal, q.uv[0], white, q.texLayer, hFlags };
+                const HeldItemVertex v1{ q.pos[1] - o, q.normal, q.uv[1], white, q.texLayer, hFlags };
+                const HeldItemVertex v2{ q.pos[2] - o, q.normal, q.uv[2], white, q.texLayer, hFlags };
+                const HeldItemVertex v3{ q.pos[3] - o, q.normal, q.uv[3], white, q.texLayer, hFlags };
+                mesh.vertices.push_back(v0);
+                mesh.vertices.push_back(v1);
+                mesh.vertices.push_back(v2);
+                mesh.vertices.push_back(v0);
+                mesh.vertices.push_back(v2);
+                mesh.vertices.push_back(v3);
+            }
             return mesh;
         }
 
