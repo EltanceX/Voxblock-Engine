@@ -7,6 +7,7 @@
 #include "assets/resource_pack_manager.h"
 #include "assets/texture_pack.h"
 #include "core/config.h"
+#include "io/blueprint_codec.h"
 #include "io/codec_registry.h"
 #include "io/mc_anvil_codec.h"
 #include "io/sc_world_codec.h"
@@ -70,6 +71,8 @@ private:
     void          refreshResourcePacksList();
     bool          switchResourcePack(const std::filesystem::path& packPath, bool initialStartup = false);
     bool          reloadCurrentResourcePack();
+    void          refreshBlueprintsList();
+    glm::ivec3    suggestedPasteOrigin() const;
 
     EngineConfig                m_config;
     Window                      m_window;
@@ -128,14 +131,26 @@ private:
     EditorSession                m_editorSession;
     DebugLineBatch               m_debugLines;
     bool                         m_editLmbWasDown = false;
+    std::filesystem::path        m_blueprintsRootDir;
+    std::vector<BlueprintInfo>   m_availableBlueprints;
+    std::string                  m_lastBlueprintStatus;
+    bool                         m_lastBlueprintOk        = true;
+    uint64_t                     m_cachedGhostRev         = 0;
+    uint64_t                     m_cachedGhostPackEpoch   = 0;
 
-    float             m_autoSaveAccumSec      = 0.0f;
-    bool              m_pendingBreakBlock     = false;
-    bool              m_pendingPlaceBlock     = false;
-    bool              m_pendingPickBlock      = false;
+    float             m_autoSaveAccumSec       = 0.0f;
+    bool              m_pendingBreakBlock      = false;
+    bool              m_pendingPlaceBlock      = false;
+    bool              m_pendingPickBlock       = false;
     bool              m_pendingUndo            = false;
     bool              m_pendingRedo            = false;
     bool              m_pendingDeleteSelection = false;
+    bool              m_pendingCopySelection   = false;
+    bool              m_pendingCutSelection    = false;
+    bool              m_pendingBeginPaste      = false;
+    bool              m_pendingConfirmPaste    = false;
+    bool              m_pendingRotatePaste     = false;
+    bool              m_pendingFlipPasteX      = false;
     bool              m_spacePressedThisFrame = false;
     int               m_lastRenderDistance    = -1;
     uint64_t          m_resourcePackEpoch     = 0;

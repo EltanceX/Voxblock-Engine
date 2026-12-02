@@ -635,6 +635,24 @@ void Application::refreshResourcePacksList() {
               pathToUtf8(m_packsRootDir).c_str(), m_availablePacks.size());
 }
 
+void Application::refreshBlueprintsList() {
+    m_availableBlueprints = BlueprintCodec::scanDirectory(m_blueprintsRootDir);
+}
+
+glm::ivec3 Application::suggestedPasteOrigin() const {
+    const glm::ivec3 sz = m_editorSession.clipboard().size();
+    if (m_interaction.currentHit.hit) {
+        const glm::ivec3 anchor = m_interaction.currentHit.blockPos + m_interaction.currentHit.faceNormal;
+        return { anchor.x - sz.x / 2, anchor.y, anchor.z - sz.z / 2 };
+    }
+    const glm::vec3 ahead = m_camera.position() + m_camera.forward() * 14.0f;
+    return {
+        static_cast<int>(std::floor(ahead.x)) - sz.x / 2,
+        static_cast<int>(std::floor(ahead.y)) - sz.y / 2,
+        static_cast<int>(std::floor(ahead.z)) - sz.z / 2
+    };
+}
+
 bool Application::switchResourcePack(const std::filesystem::path& packPath, bool initialStartup) {
     if (!initialStartup) {
         m_editorSession.finishActiveAction(m_editHistory);
@@ -730,6 +748,20 @@ bool Application::init(const EngineConfig& config) {
                     m_pendingRedo = true;
                     return;
                 }
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
+                    if (key == GLFW_KEY_C) {
+                        m_pendingCopySelection = true;
+                        return;
+                    }
+                    if (key == GLFW_KEY_X) {
+                        m_pendingCutSelection = true;
+                        return;
+                    }
+                    if (key == GLFW_KEY_V) {
+                        m_pendingBeginPaste = true;
+                        return;
+                    }
+                }
             }
 
             if (key == GLFW_KEY_F1) {
@@ -767,8 +799,24 @@ bool Application::init(const EngineConfig& config) {
                 }
             } else if (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) {
                 if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() &&
-                    !m_debugUi.wantsTextInput() && !m_editorSession.selection().empty()) {
+                    !m_debugUi.wantsTextInput() && !m_editorSession.selection().empty() &&
+                    m_editorSession.activeToolId() != EditorToolId::PasteMove) {
                     m_pendingDeleteSelection = true;
+                }
+            } else if (key == GLFW_KEY_R) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
+                    m_editorSession.activeToolId() == EditorToolId::PasteMove) {
+                    m_pendingRotatePaste = true;
+                }
+            } else if (key == GLFW_KEY_F) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
+                    m_editorSession.activeToolId() == EditorToolId::PasteMove) {
+                    m_pendingFlipPasteX = true;
+                }
+            } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen() && !m_debugUi.wantsTextInput() &&
+                    m_editorSession.activeToolId() == EditorToolId::PasteMove) {
+                    m_pendingConfirmPaste = true;
                 }
             } else if (key == GLFW_KEY_ESCAPE) {
                 if (m_hudUi.isInventoryOpen()) {
@@ -777,6 +825,8 @@ bool Application::init(const EngineConfig& config) {
                     }
                 } else if (m_camera.isCursorLocked()) {
                     m_camera.setCursorLocked(m_window.handle(), false);
+                } else if (m_mode == EngineMode::Edit && m_editorSession.activeToolId() == EditorToolId::PasteMove) {
+                    m_editorSession.cancelPastePreview(m_editHistory);
                 } else if (m_mode == EngineMode::Edit && !m_editorSession.selection().empty()) {
                     m_editorSession.clearSelection();
                 } else {
@@ -886,11 +936,13 @@ bool Application::init(const EngineConfig& config) {
     refreshResourcePacksList();
 
     registerBuiltinWorldCodecs(m_codecRegistry);
-    m_savesRootDir   = pathFromUtf8(m_config.savesRootDir);
-    m_mcSavesRootDir = pathFromUtf8(m_config.mcSavesRootDir);
-    m_scSavesRootDir = pathFromUtf8(m_config.scSavesRootDir);
+    m_savesRootDir      = pathFromUtf8(m_config.savesRootDir);
+    m_mcSavesRootDir    = pathFromUtf8(m_config.mcSavesRootDir);
+    m_scSavesRootDir    = pathFromUtf8(m_config.scSavesRootDir);
+    m_blueprintsRootDir = pathFromUtf8("blueprints");
     refreshMinecraftSavesList();
     refreshSurvivalcraftSavesList();
+    refreshBlueprintsList();
 
     if (m_config.renderDistance > 0) {
         m_streamingSettings.renderDistance = std::clamp(m_config.renderDistance, 3, 24);
@@ -1176,6 +1228,33 @@ int Application::run() {
                     log::info("RegionOp: %s", delRes.message.c_str());
                 }
             }
+            if (m_pendingCopySelection) {
+                m_pendingCopySelection = false;
+                m_editorSession.copySelection(m_world, m_blockRegistry, false);
+            }
+            if (m_pendingCutSelection) {
+                m_pendingCutSelection = false;
+                m_editorSession.cutSelection(m_world, m_blockRegistry, m_editHistory, false, true);
+            }
+            if (m_pendingBeginPaste) {
+                m_pendingBeginPaste = false;
+                m_editorSession.beginPastePreview(suggestedPasteOrigin(), m_editHistory);
+            }
+            if (m_pendingRotatePaste) {
+                m_pendingRotatePaste = false;
+                m_editorSession.rotateClipboardY90(1);
+            }
+            if (m_pendingFlipPasteX) {
+                m_pendingFlipPasteX = false;
+                m_editorSession.flipClipboardAxis(0);
+            }
+            if (m_pendingConfirmPaste) {
+                m_pendingConfirmPaste = false;
+                const uint32_t stamped = m_editorSession.confirmPaste(m_world, m_blockRegistry, m_editHistory);
+                if (stamped > 0) {
+                    log::info("Paste stamped %u voxel(s)", stamped);
+                }
+            }
         }
 
         if (m_pendingUndo) {
@@ -1361,15 +1440,18 @@ int Application::run() {
 
         if (m_mode == EngineMode::Edit) {
             EditorUiContext editorCtx{};
-            editorCtx.itemRegistry       = &m_itemRegistry;
-            editorCtx.blockRegistry      = &m_blockRegistry;
-            editorCtx.iconAtlasTextureId = m_debugUi.iconAtlasTextureId();
-            editorCtx.activeHotbarItem   = m_interaction.activeItem();
-            editorCtx.undoCount          = static_cast<uint32_t>(m_editHistory.undoCount());
-            editorCtx.redoCount          = static_cast<uint32_t>(m_editHistory.redoCount());
-            editorCtx.historyMemoryBytes = m_editHistory.estimatedMemoryBytes();
-            editorCtx.nextUndoLabel      = m_editHistory.nextUndoLabel();
-            editorCtx.nextRedoLabel      = m_editHistory.nextRedoLabel();
+            editorCtx.itemRegistry        = &m_itemRegistry;
+            editorCtx.blockRegistry       = &m_blockRegistry;
+            editorCtx.blueprints          = &m_availableBlueprints;
+            editorCtx.iconAtlasTextureId  = m_debugUi.iconAtlasTextureId();
+            editorCtx.activeHotbarItem    = m_interaction.activeItem();
+            editorCtx.undoCount           = static_cast<uint32_t>(m_editHistory.undoCount());
+            editorCtx.redoCount           = static_cast<uint32_t>(m_editHistory.redoCount());
+            editorCtx.historyMemoryBytes  = m_editHistory.estimatedMemoryBytes();
+            editorCtx.nextUndoLabel       = m_editHistory.nextUndoLabel();
+            editorCtx.nextRedoLabel       = m_editHistory.nextRedoLabel();
+            editorCtx.lastBlueprintStatus = m_lastBlueprintStatus;
+            editorCtx.lastBlueprintOk     = m_lastBlueprintOk;
 
             const EditorUiActions editorActions = m_editorUi.buildWidgets(m_editorSession, editorCtx);
             if (editorActions.switchTool) {
@@ -1403,6 +1485,80 @@ int Application::run() {
                     m_editHistory);
                 if (!opRes.message.empty()) {
                     log::info("RegionOp: %s", opRes.message.c_str());
+                }
+            }
+            if (editorActions.copySelection) {
+                m_editorSession.copySelection(m_world, m_blockRegistry, false);
+            }
+            if (editorActions.cutSelection) {
+                m_editorSession.cutSelection(m_world, m_blockRegistry, m_editHistory, false, true);
+            }
+            if (editorActions.beginPaste) {
+                m_editorSession.beginPastePreview(suggestedPasteOrigin(), m_editHistory);
+            }
+            if (editorActions.confirmPaste) {
+                const uint32_t stamped = m_editorSession.confirmPaste(m_world, m_blockRegistry, m_editHistory);
+                if (stamped > 0) {
+                    log::info("Paste stamped %u voxel(s)", stamped);
+                }
+            }
+            if (editorActions.cancelPaste) {
+                m_editorSession.cancelPastePreview(m_editHistory);
+            }
+            if (editorActions.rotatePasteCW) {
+                m_editorSession.rotateClipboardY90(1);
+            }
+            if (editorActions.flipPaste) {
+                m_editorSession.flipClipboardAxis(editorActions.flipPasteAxis);
+            }
+            if (editorActions.cropClipboard) {
+                m_editorSession.clipboard().cropToNonAir();
+            }
+            if ((editorActions.saveBlueprintFromSelection || editorActions.saveBlueprintFromClipboard) &&
+                !editorActions.blueprintName.empty()) {
+                VoxelBuffer tempBuf;
+                const VoxelBuffer* srcBuf = nullptr;
+                if (editorActions.saveBlueprintFromSelection) {
+                    if (tempBuf.captureFromWorld(m_world, m_editorSession.selection(), m_blockRegistry, true)) {
+                        tempBuf.cropToNonAir();
+                        srcBuf = &tempBuf;
+                    }
+                } else {
+                    tempBuf = m_editorSession.clipboard();
+                    tempBuf.cropToNonAir();
+                    srcBuf = &tempBuf;
+                }
+                if (!srcBuf || srcBuf->empty()) {
+                    m_lastBlueprintOk     = false;
+                    m_lastBlueprintStatus = "Save failed: no non-air blocks to save";
+                } else {
+                    const std::string safeStem = sanitizeWorldFolderName(editorActions.blueprintName);
+                    const std::filesystem::path dstFile = m_blueprintsRootDir / pathFromUtf8(safeStem + ".vxstruct");
+                    std::string errMsg;
+                    m_lastBlueprintOk = BlueprintCodec::saveFile(
+                        dstFile, *srcBuf, m_blockRegistry, editorActions.blueprintName, "Player", &errMsg);
+                    if (m_lastBlueprintOk) {
+                        m_lastBlueprintStatus = "Saved: " + safeStem + ".vxstruct";
+                        refreshBlueprintsList();
+                    } else {
+                        m_lastBlueprintStatus = "Save failed: " + errMsg;
+                    }
+                }
+            }
+            if (editorActions.refreshBlueprints) {
+                refreshBlueprintsList();
+            }
+            if (editorActions.loadBlueprint && !editorActions.targetBlueprintPath.empty()) {
+                BlueprintInfo loadedInfo{};
+                std::string   errMsg;
+                if (BlueprintCodec::loadFile(editorActions.targetBlueprintPath, m_blockRegistry,
+                                             m_editorSession.clipboard(), &loadedInfo, &errMsg)) {
+                    m_lastBlueprintOk     = true;
+                    m_lastBlueprintStatus = "Loaded: " + loadedInfo.name;
+                    m_editorSession.beginPastePreview(suggestedPasteOrigin(), m_editHistory);
+                } else {
+                    m_lastBlueprintOk     = false;
+                    m_lastBlueprintStatus = "Load failed: " + errMsg;
                 }
             }
             if (editorActions.undoEdit) {
@@ -1535,9 +1691,28 @@ int Application::run() {
         HeldItemRenderParams heldItemParams{};
         updateHeldItemViewmodel(dt, elapsed, heldItemParams);
 
+        GhostVoxelRenderParams ghostParams{};
+        if (m_mode == EngineMode::Edit && !m_hudUi.isInventoryOpen()) {
+            const GhostPreviewInfo gp = m_editorSession.queryGhostPreview();
+            if (gp.visible && gp.buffer && !gp.buffer->empty()) {
+                if (gp.revision != m_cachedGhostRev || m_resourcePackEpoch != m_cachedGhostPackEpoch) {
+                    const GhostVoxelMesh ghostMesh = gp.buffer->buildGhostMesh(
+                        m_blockRegistry, Renderer::MAX_GHOST_VOXEL_VERTICES / 6u);
+                    m_renderer.setGhostVoxelMesh(ghostMesh);
+                    m_cachedGhostRev       = gp.revision;
+                    m_cachedGhostPackEpoch = m_resourcePackEpoch;
+                }
+                ghostParams.visible    = true;
+                ghostParams.origin     = gp.origin;
+                ghostParams.stackCount = gp.stackCount;
+                ghostParams.stackStep  = gp.stackStep;
+                ghostParams.opacity    = gp.opacity;
+            }
+        }
+
         const bool ok = m_renderer.renderFrame(
             elapsed, viewProj, m_camera.position(), m_sky, m_renderSettings, m_debugLines.vertices(),
-            heldItemParams,
+            heldItemParams, ghostParams,
             [this](VkCommandBuffer cmd) {
                 m_debugUi.endFrameAndRender(cmd);
             });

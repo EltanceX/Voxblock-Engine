@@ -1,5 +1,7 @@
 #include "voxel/editor/editor_session.h"
 
+#include <cstdio>
+
 namespace voxel {
 
 EditorSession::EditorSession() {
@@ -14,6 +16,10 @@ EditorSession::EditorSession() {
     auto magicSel     = std::make_unique<MagicSelectTool>();
     m_magicSelectTool = magicSel.get();
     m_tools.push_back(std::move(magicSel));
+
+    auto pasteMove  = std::make_unique<PasteMoveTool>();
+    m_pasteMoveTool = pasteMove.get();
+    m_tools.push_back(std::move(pasteMove));
 
     m_activeToolId = EditorToolId::SculptBrush;
 }
@@ -79,7 +85,7 @@ void EditorSession::update(const EditorFrameInput& input,
                            EditHistory&            history) {
     IEditorTool* tool = activeTool();
     if (!tool) return;
-    EditorContext ctx{ world, registry, history, m_mask, m_palette, m_selection };
+    EditorContext ctx{ world, registry, history, m_mask, m_palette, m_selection, m_clipboard };
     tool->onUpdate(input, ctx);
 }
 
@@ -95,6 +101,9 @@ void EditorSession::reset() {
     }
     m_selection.clear();
     m_lastRegionOpResult = {};
+    if (m_activeToolId == EditorToolId::PasteMove) {
+        m_activeToolId = EditorToolId::SculptBrush;
+    }
 }
 
 void EditorSession::clearSelection() {
@@ -112,7 +121,7 @@ bool EditorSession::adjustActiveToolSize(float delta) {
 }
 
 void EditorSession::appendPreviewLines(const World& world, DebugLineBatch& outLines) const {
-    if (!m_selection.empty()) {
+    if (!m_selection.empty() && m_activeToolId != EditorToolId::PasteMove) {
         const bool isSelTool = (m_activeToolId == EditorToolId::BoxSelect ||
                                 m_activeToolId == EditorToolId::MagicSelect);
         m_selection.appendPreviewLines(outLines, isSelTool);
@@ -139,6 +148,142 @@ RegionOpResult EditorSession::executeRegionOp(RegionOpKind         kind,
         world,
         history);
     return m_lastRegionOpResult;
+}
+
+bool EditorSession::copySelection(const World& world, const BlockRegistry& registry, bool ignoreAir) {
+    if (m_selection.empty()) {
+        m_lastClipboardStatus = "Copy failed: no active selection";
+        return false;
+    }
+    if (!m_clipboard.captureFromWorld(world, m_selection, registry, ignoreAir) || m_clipboard.empty()) {
+        m_lastClipboardStatus = "Copy failed: selection empty or exceeds 512k limit";
+        return false;
+    }
+    const glm::ivec3 sz = m_clipboard.size();
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Copied %u block(s) (%dx%dx%d)",
+                  m_clipboard.nonAirCount(), sz.x, sz.y, sz.z);
+    m_lastClipboardStatus = buf;
+    return true;
+}
+
+bool EditorSession::cutSelection(World&               world,
+                                 const BlockRegistry& registry,
+                                 EditHistory&         history,
+                                 bool                 ignoreAir,
+                                 bool                 enterPasteMode) {
+    if (m_selection.empty()) {
+        m_lastClipboardStatus = "Cut failed: no active selection";
+        return false;
+    }
+    const glm::ivec3 origMin = m_selection.minPos();
+    if (!copySelection(world, registry, ignoreAir)) {
+        return false;
+    }
+
+    // Clear source voxels using an unfiltered Delete (preserving atomic Undo)
+    BlockMask noMask{};
+    const RegionOpResult delRes = RegionOps::execute(
+        RegionOpKind::Delete,
+        m_regionOpParams,
+        m_selection,
+        Block::Air,
+        noMask,
+        m_palette,
+        registry,
+        world,
+        history);
+
+    const glm::ivec3 sz = m_clipboard.size();
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Cut %u block(s) (%dx%dx%d); drag Gizmo & Enter to place",
+                  delRes.modifiedVoxels, sz.x, sz.y, sz.z);
+    m_lastClipboardStatus = buf;
+
+    if (enterPasteMode && m_pasteMoveTool) {
+        m_pasteMoveTool->setOrigin(origMin);
+        setActiveTool(EditorToolId::PasteMove, history);
+    }
+    return true;
+}
+
+bool EditorSession::beginPastePreview(const glm::ivec3& suggestedOrigin, EditHistory& history) {
+    if (m_clipboard.empty()) {
+        m_lastClipboardStatus = "Clipboard is empty (Copy or Load a Blueprint first)";
+        return false;
+    }
+    if (m_pasteMoveTool) {
+        m_pasteMoveTool->setOrigin(suggestedOrigin);
+    }
+    setActiveTool(EditorToolId::PasteMove, history);
+    return true;
+}
+
+uint32_t EditorSession::confirmPaste(World& world, const BlockRegistry& registry, EditHistory& history) {
+    if (m_clipboard.empty() || !m_pasteMoveTool || !m_pasteMoveTool->hasOrigin()) {
+        return 0;
+    }
+    const auto&      cfg  = m_pasteMoveTool->settings();
+    const BlockMask* mask = (cfg.respectMask && m_mask.enabled) ? &m_mask : nullptr;
+    const glm::ivec3 step = m_pasteMoveTool->computeStackStep(m_clipboard);
+
+    std::string label = (cfg.stackCount > 1)
+        ? ("Paste Stack x" + std::to_string(cfg.stackCount))
+        : std::string("Paste Clipboard");
+
+    const uint32_t modified = m_clipboard.commitToWorld(
+        world,
+        m_pasteMoveTool->origin(),
+        cfg.ignoreAir,
+        mask,
+        registry,
+        history,
+        label,
+        cfg.stackCount,
+        step);
+
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Stamped %u voxel(s)%s",
+                  modified, (cfg.stackCount > 1) ? " (stacked)" : "");
+    m_lastClipboardStatus = buf;
+
+    if (!cfg.keepActiveAfterPaste) {
+        setActiveTool(EditorToolId::BoxSelect, history);
+    }
+    return modified;
+}
+
+void EditorSession::cancelPastePreview(EditHistory& history) {
+    if (m_activeToolId == EditorToolId::PasteMove) {
+        setActiveTool(EditorToolId::BoxSelect, history);
+    }
+}
+
+void EditorSession::rotateClipboardY90(int quarterTurnsCW) {
+    if (m_clipboard.empty() || !m_pasteMoveTool) return;
+    m_pasteMoveTool->rotateClipboardY90(m_clipboard, quarterTurnsCW);
+}
+
+void EditorSession::flipClipboardAxis(int axis) {
+    if (m_clipboard.empty() || !m_pasteMoveTool) return;
+    m_pasteMoveTool->flipClipboardAxis(m_clipboard, axis);
+}
+
+GhostPreviewInfo EditorSession::queryGhostPreview() const noexcept {
+    GhostPreviewInfo info{};
+    if (m_activeToolId != EditorToolId::PasteMove || m_clipboard.empty() ||
+        !m_pasteMoveTool || !m_pasteMoveTool->hasOrigin()) {
+        return info;
+    }
+    const auto& cfg = m_pasteMoveTool->settings();
+    info.visible    = true;
+    info.buffer     = &m_clipboard;
+    info.origin     = m_pasteMoveTool->origin();
+    info.stackCount = cfg.stackCount;
+    info.stackStep  = m_pasteMoveTool->computeStackStep(m_clipboard);
+    info.opacity    = cfg.previewOpacity;
+    info.revision   = m_clipboard.revision();
+    return info;
 }
 
 } // namespace voxel

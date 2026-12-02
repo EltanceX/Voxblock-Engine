@@ -54,6 +54,12 @@ struct HeldItemPushConstants {
 };
 static_assert(sizeof(HeldItemPushConstants) == 96);
 
+struct GhostVoxelPushConstants {
+    glm::vec4 originAndAlpha;
+    glm::vec4 tintAndTime;
+};
+static_assert(sizeof(GhostVoxelPushConstants) == 32);
+
 inline VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) noexcept {
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
@@ -141,7 +147,8 @@ bool Renderer::init(Window&            window,
         !createVoxelPipelines(m_shaderDir) ||
         !createCullPipeline(m_shaderDir) ||
         !createDebugLinePipeline(m_shaderDir) ||
-        !createHeldItemPipelines(m_shaderDir)) {
+        !createHeldItemPipelines(m_shaderDir) ||
+        !createGhostVoxelPipeline(m_shaderDir)) {
         shutdown();
         return false;
     }
@@ -157,6 +164,7 @@ void Renderer::shutdown() {
         frame.stagedVertexCopies.clear();
     }
 
+    destroyGhostVoxelPipeline();
     destroyHeldItemPipelines();
     destroyDebugLinePipeline();
     destroyCullPipeline();
@@ -198,6 +206,12 @@ void Renderer::setHeldItemMesh(const HeldItemMesh& mesh) {
     m_heldItemVertices.assign(mesh.vertices.begin(), mesh.vertices.begin() + static_cast<ptrdiff_t>(clampedCount));
     m_heldItemIsTransparent = mesh.isTransparent;
     ++m_heldItemMeshRevision;
+}
+
+void Renderer::setGhostVoxelMesh(const GhostVoxelMesh& mesh) {
+    const size_t clampedCount = (std::min<size_t>(mesh.vertices.size(), MAX_GHOST_VOXEL_VERTICES) / 3u) * 3u;
+    m_ghostVoxelVertices.assign(mesh.vertices.begin(), mesh.vertices.begin() + static_cast<ptrdiff_t>(clampedCount));
+    ++m_ghostVoxelMeshRevision;
 }
 
 void Renderer::deferFreeSlice(MegaBufferSlice& slice) {
@@ -504,6 +518,18 @@ bool Renderer::createFrameSyncObjects() {
             return false;
         }
         frame.uploadedHeldItemRev = 0;
+
+        frame.ghostVoxelBuf = createBuffer(
+            m_context.allocator(),
+            static_cast<VkDeviceSize>(MAX_GHOST_VOXEL_VERTICES) * sizeof(GhostVoxelVertex),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            VMA_MEMORY_USAGE_AUTO,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        if (!frame.ghostVoxelBuf.buffer || !frame.ghostVoxelBuf.mapped) {
+            log::error("Failed to create per-frame ghost voxel preview vertex buffer");
+            return false;
+        }
+        frame.uploadedGhostVoxelRev = 0;
     }
     return true;
 }
@@ -513,6 +539,7 @@ void Renderer::destroyFrameSyncObjects() {
     if (dev == VK_NULL_HANDLE) return;
 
     for (auto& frame : m_frames) {
+        destroyBuffer(m_context.allocator(), frame.ghostVoxelBuf);
         destroyBuffer(m_context.allocator(), frame.heldItemBuf);
         destroyBuffer(m_context.allocator(), frame.debugLineBuf);
         destroyBuffer(m_context.allocator(), frame.stagingBuffer);
@@ -1162,6 +1189,79 @@ void Renderer::destroyHeldItemPipelines() {
     }
 }
 
+bool Renderer::createGhostVoxelPipeline(const std::string& shaderDir) {
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule vert = loadShaderModule(m_context.device(), pathToUtf8(dir / "ghost_voxel.vert.spv"));
+    VkShaderModule frag = loadShaderModule(m_context.device(), pathToUtf8(dir / "ghost_voxel.frag.spv"));
+    if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
+        if (vert != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        if (frag != VK_NULL_HANDLE) vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    pushRange.offset     = 0;
+    pushRange.size       = sizeof(GhostVoxelPushConstants);
+
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount         = 1;
+    layoutInfo.pSetLayouts            = &m_globalSetLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges    = &pushRange;
+
+    if (vkCreatePipelineLayout(m_context.device(), &layoutInfo, nullptr, &m_ghostVoxelPipelineLayout) != VK_SUCCESS) {
+        log::error("Failed to create ghost voxel pipeline layout");
+        vkDestroyShaderModule(m_context.device(), vert, nullptr);
+        vkDestroyShaderModule(m_context.device(), frag, nullptr);
+        return false;
+    }
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding   = 0;
+    binding.stride    = sizeof(GhostVoxelVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    std::vector<VkVertexInputAttributeDescription> attrs(5);
+    attrs[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(GhostVoxelVertex, pos)) };
+    attrs[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(GhostVoxelVertex, normal)) };
+    attrs[2] = { 2, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<uint32_t>(offsetof(GhostVoxelVertex, uv)) };
+    attrs[3] = { 3, 0, VK_FORMAT_R32_UINT,         static_cast<uint32_t>(offsetof(GhostVoxelVertex, texLayer)) };
+    attrs[4] = { 4, 0, VK_FORMAT_R32_UINT,         static_cast<uint32_t>(offsetof(GhostVoxelVertex, flags)) };
+
+    GraphicsPipelineBuilder builder;
+    m_ghostVoxelPipeline = builder
+        .setShaders(vert, frag)
+        .setVertexInput({ binding }, attrs)
+        .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+        .setPolygonMode(VK_POLYGON_MODE_FILL)
+        .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+        .setColorAttachmentFormat(m_swapchain.colorFormat())
+        .setDepthFormat(m_swapchain.depthFormat())
+        .enableDepthTest(true, VK_COMPARE_OP_LESS_OR_EQUAL)
+        .enableAlphaBlending()
+        .build(m_context.device(), m_ghostVoxelPipelineLayout);
+
+    vkDestroyShaderModule(m_context.device(), vert, nullptr);
+    vkDestroyShaderModule(m_context.device(), frag, nullptr);
+    return m_ghostVoxelPipeline != VK_NULL_HANDLE;
+}
+
+void Renderer::destroyGhostVoxelPipeline() {
+    VkDevice dev = m_context.device();
+    if (dev == VK_NULL_HANDLE) return;
+
+    if (m_ghostVoxelPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_ghostVoxelPipeline, nullptr);
+        m_ghostVoxelPipeline = VK_NULL_HANDLE;
+    }
+    if (m_ghostVoxelPipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_ghostVoxelPipelineLayout, nullptr);
+        m_ghostVoxelPipelineLayout = VK_NULL_HANDLE;
+    }
+}
+
 bool Renderer::handleSwapchainRecreate() {
     uint32_t width  = 0;
     uint32_t height = 0;
@@ -1191,6 +1291,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
                            const RenderSettings& renderSettings,
                            std::span<const DebugLineVertex> debugLines,
                            const HeldItemRenderParams& heldItem,
+                           const GhostVoxelRenderParams& ghostVoxel,
                            const std::function<void(VkCommandBuffer)>& overlayDraw) {
     if (!m_framePrepared) {
         if (!beginFrame()) {
@@ -1571,7 +1672,47 @@ bool Renderer::renderFrame(float elapsedSeconds,
         }
     }
 
-    // Pass 4: Dynamic 3D debug lines (selection box, Landscape brush rings, 3D spheres)
+    // Pass 4.2: Holographic Ghost Voxel Preview (Phase A2: Paste / Move / Blueprint / Stack preview)
+    // Drawn before Pass 4 DebugLines so Gizmo arrows and selection box wireframes always stay crisp on top.
+    if (ghostVoxel.visible && !m_ghostVoxelVertices.empty() &&
+        m_ghostVoxelPipeline != VK_NULL_HANDLE &&
+        m_textureArray.imageView() != VK_NULL_HANDLE &&
+        frame.ghostVoxelBuf.mapped) {
+        if (frame.uploadedGhostVoxelRev != m_ghostVoxelMeshRevision) {
+            const VkDeviceSize ghostBytes =
+                static_cast<VkDeviceSize>(m_ghostVoxelVertices.size()) * sizeof(GhostVoxelVertex);
+            std::memcpy(frame.ghostVoxelBuf.mapped, m_ghostVoxelVertices.data(), static_cast<size_t>(ghostBytes));
+            vmaFlushAllocation(m_context.allocator(), frame.ghostVoxelBuf.allocation, 0, ghostBytes);
+            frame.uploadedGhostVoxelRev = m_ghostVoxelMeshRevision;
+        }
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ghostVoxelPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ghostVoxelPipelineLayout,
+                                0, 1, &frame.descriptorSet, 0, nullptr);
+        const VkBuffer     ghostVb     = frame.ghostVoxelBuf.buffer;
+        const VkDeviceSize ghostOffset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &ghostVb, &ghostOffset);
+
+        const int copies = std::clamp(ghostVoxel.stackCount, 1, 32);
+        const uint32_t vertCount = static_cast<uint32_t>(m_ghostVoxelVertices.size());
+        for (int i = 0; i < copies; ++i) {
+            const glm::ivec3 instOrigin = ghostVoxel.origin + ghostVoxel.stackStep * i;
+            GhostVoxelPushConstants ghostPc{};
+            ghostPc.originAndAlpha = glm::vec4(
+                static_cast<float>(instOrigin.x),
+                static_cast<float>(instOrigin.y),
+                static_cast<float>(instOrigin.z),
+                std::clamp(ghostVoxel.opacity, 0.12f, 0.95f));
+            ghostPc.tintAndTime = glm::vec4(ghostVoxel.tintColor, elapsedSeconds);
+            vkCmdPushConstants(cmd, m_ghostVoxelPipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(GhostVoxelPushConstants), &ghostPc);
+            vkCmdDraw(cmd, vertCount, 1, 0, 0);
+            drawCalls++;
+        }
+    }
+
+    // Pass 4: Dynamic 3D debug lines (selection box, Gizmo, Landscape brush rings, 3D spheres)
     const uint32_t lineVertCount = static_cast<uint32_t>(
         std::min<size_t>(debugLines.size(), MAX_DEBUG_LINE_VERTICES)) & ~1u;
     if (lineVertCount >= 2u && m_debugLinePipeline != VK_NULL_HANDLE && frame.debugLineBuf.mapped) {

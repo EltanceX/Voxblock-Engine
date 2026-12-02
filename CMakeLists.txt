@@ -30,6 +30,8 @@ set(SHADER_SOURCES
     "${SHADER_SRC_DIR}/debug_line.frag"
     "${SHADER_SRC_DIR}/held_item.vert"
     "${SHADER_SRC_DIR}/held_item.frag"
+    "${SHADER_SRC_DIR}/ghost_voxel.vert"
+    "${SHADER_SRC_DIR}/ghost_voxel.frag"
     "${SHADER_SRC_DIR}/cull_chunks.comp"
 )
 
@@ -69,6 +71,7 @@ add_executable(voxel_engine
     src/io/sc_region.cpp
     src/io/sc_world_codec.cpp
     src/io/world_persistence.cpp
+    src/io/blueprint_codec.cpp
     src/assets/mini_json.cpp
     src/assets/zip_reader.cpp
     src/assets/pack_archive.cpp
@@ -85,6 +88,8 @@ add_executable(voxel_engine
     src/voxel/editor/transform_gizmo.cpp
     src/voxel/editor/select_tools.cpp
     src/voxel/editor/region_ops.cpp
+    src/voxel/editor/voxel_buffer.cpp
+    src/voxel/editor/paste_tool.cpp
     src/voxel/editor/sculpt_brush_tool.cpp
     src/voxel/editor/editor_session.cpp
     src/voxel/landscape_editor.cpp

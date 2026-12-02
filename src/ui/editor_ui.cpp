@@ -37,7 +37,7 @@ const char* toolDescription(LandscapeTool tool, BrushSpaceMode spaceMode) noexce
     return "";
 }
 
-BlockId resolveActiveSolidBlock(const EditorUiContext& ctx, BlockId fallback) noexcept {
+BlockId resolveActivePlaceableBlock(const EditorUiContext& ctx, BlockId fallback) noexcept {
     if (!ctx.itemRegistry || !ctx.blockRegistry) return fallback;
     const ItemDef& def = ctx.itemRegistry->get(ctx.activeHotbarItem);
     if (def.kind == ItemKind::Block && ctx.blockRegistry->get(def.blockId).renderLayer != BlockRenderLayer::None) {
@@ -62,7 +62,7 @@ void drawActiveMaterialPreview(const EditorUiContext& ctx, const char* fallbackN
     const ItemDef& def      = ctx.itemRegistry->get(ctx.activeHotbarItem);
     const bool     hasBlock = (def.kind == ItemKind::Block) &&
                               ctx.blockRegistry &&
-                              ctx.blockRegistry->get(def.blockId).isSolid;
+                              ctx.blockRegistry->get(def.blockId).renderLayer != BlockRenderLayer::None;
     const ImTextureID texId = static_cast<ImTextureID>(ctx.iconAtlasTextureId);
 
     ImGui::Separator();
@@ -79,7 +79,7 @@ void drawActiveMaterialPreview(const EditorUiContext& ctx, const char* fallbackN
         ImGui::Text("%s", def.name.c_str());
         ImGui::TextDisabled("%s", def.namespacedId.c_str());
     } else {
-        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "Non-solid item (%s)", def.name.c_str());
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "Non-block item (%s)", def.name.c_str());
         ImGui::TextDisabled("Fallback: %s (pick a block in Hotbar / E)", fallbackNote);
     }
     ImGui::EndGroup();
@@ -108,7 +108,7 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
     if (ImGui::Begin("Tools##AxiomToolStrip", nullptr, flags)) {
         const float btnW = ImGui::GetContentRegionAvail().x;
 
-        // Selection Tools (Phase A1)
+        // Selection & Clipboard Tools (Phase A1 & A2)
         ImGui::TextDisabled("SELECT");
         {
             const bool isBox = (activeTool == EditorToolId::BoxSelect);
@@ -116,7 +116,7 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
                                   isBox ? ImVec4(0.14f, 0.56f, 0.76f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
                                   isBox ? ImVec4(0.20f, 0.66f, 0.86f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button("Box Sel", ImVec2(btnW, 27.0f))) {
+            if (ImGui::Button("Box Sel", ImVec2(btnW, 26.0f))) {
                 actions.switchTool = true;
                 actions.targetTool = EditorToolId::BoxSelect;
             }
@@ -131,13 +131,32 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
                                   isMagic ? ImVec4(0.56f, 0.28f, 0.78f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
                                   isMagic ? ImVec4(0.66f, 0.36f, 0.88f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button("Magic", ImVec2(btnW, 27.0f))) {
+            if (ImGui::Button("Magic", ImVec2(btnW, 26.0f))) {
                 actions.switchTool = true;
                 actions.targetTool = EditorToolId::MagicSelect;
             }
             ImGui::PopStyleColor(2);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("3D Flood-Fill Magic Wand (Shift: Add | Alt: Subtract)");
+            }
+        }
+        {
+            const bool isPaste = (activeTool == EditorToolId::PasteMove);
+            const bool hasClip = !session.clipboard().empty();
+            ImGui::BeginDisabled(!hasClip && !isPaste);
+            ImGui::PushStyleColor(ImGuiCol_Button,
+                                  isPaste ? ImVec4(0.14f, 0.64f, 0.46f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                  isPaste ? ImVec4(0.20f, 0.76f, 0.56f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
+            if (ImGui::Button("Paste", ImVec2(btnW, 26.0f))) {
+                actions.beginPaste = true;
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip(hasClip
+                                      ? "Holographic Ghost Paste / Move / Stack [Ctrl+V]"
+                                      : "Copy a selection [Ctrl+C] or load a Blueprint first");
             }
         }
 
@@ -170,7 +189,7 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
                                   active ? ImVec4(0.76f, 0.46f, 0.12f, 0.98f) : ImVec4(0.15f, 0.19f, 0.25f, 0.90f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
                                   active ? ImVec4(0.86f, 0.54f, 0.18f, 1.00f) : ImVec4(0.24f, 0.30f, 0.40f, 0.96f));
-            if (ImGui::Button(shortNames[i], ImVec2(btnW, 26.0f))) {
+            if (ImGui::Button(shortNames[i], ImVec2(btnW, 25.0f))) {
                 cfg.tool           = tools[i];
                 actions.switchTool = true;
                 actions.targetTool = EditorToolId::SculptBrush;
@@ -181,7 +200,6 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
         ImGui::Separator();
         ImGui::TextDisabled("GLOBAL");
 
-        // Quick global Mask toggle pill
         auto& mask = session.mask();
         ImGui::PushStyleColor(ImGuiCol_Button,
                               mask.enabled ? ImVec4(0.72f, 0.24f, 0.28f, 0.96f) : ImVec4(0.15f, 0.19f, 0.25f, 0.85f));
@@ -190,8 +208,7 @@ void drawLeftToolStrip(EditorSession& session, const ImGuiViewport* vp, EditorUi
         }
         ImGui::PopStyleColor();
 
-        // Quick Palette mode status indicator
-        auto& pal   = session.palette();
+        auto&      pal   = session.palette();
         const bool mixOn = pal.isMultiBlockActive();
         ImGui::PushStyleColor(ImGuiCol_Button,
                               mixOn ? ImVec4(0.32f, 0.48f, 0.78f, 0.96f) : ImVec4(0.15f, 0.19f, 0.25f, 0.85f));
@@ -239,6 +256,13 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
 
     if (!hasSel) {
         ImGui::TextDisabled("No active selection. Use 'Box Sel' or 'Magic' on the left bar.");
+        if (!session.clipboard().empty()) {
+            const glm::ivec3 csz = session.clipboard().size();
+            ImGui::Text("Clipboard Ready: %dx%dx%d (%u blocks)", csz.x, csz.y, csz.z, session.clipboard().nonAirCount());
+            if (ImGui::Button("Enter Paste Preview [Ctrl+V]", ImVec2(-1.0f, 0.0f))) {
+                actions.beginPaste = true;
+            }
+        }
         return;
     }
 
@@ -251,7 +275,7 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
     if (sel.isBox()) {
         glm::ivec3 lo = sel.minPos();
         glm::ivec3 hi = sel.maxPos();
-        bool changed = false;
+        bool changed  = false;
         if (ImGui::DragInt3("Min XYZ##SelMin", &lo.x, 0.25f)) changed = true;
         if (ImGui::DragInt3("Max XYZ##SelMax", &hi.x, 0.25f)) changed = true;
         if (changed) {
@@ -273,6 +297,32 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
 
     if (ImGui::SmallButton("Clear [Esc]")) {
         actions.clearSelection = true;
+    }
+
+    // Phase A2: Clipboard quick actions (Copy / Cut+Move / Paste)
+    ImGui::Separator();
+    const float clipBtnW = (ImGui::GetContentRegionAvail().x - 12.0f) / 3.0f;
+    if (ImGui::Button("Copy [C]", ImVec2(clipBtnW, 25.0f))) {
+        actions.copySelection = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy selection into Clipboard [Ctrl+C]");
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::Button("Move [X]", ImVec2(clipBtnW, 25.0f))) {
+        actions.cutSelection = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cut selection & float with 3D Gizmo to move [Ctrl+X]");
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::BeginDisabled(session.clipboard().empty());
+    if (ImGui::Button("Paste [V]", ImVec2(clipBtnW, 25.0f))) {
+        actions.beginPaste = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("Float Clipboard hologram for placement [Ctrl+V]");
+    }
+
+    if (!session.lastClipboardStatus().empty()) {
+        ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.78f, 1.0f), "%s", session.lastClipboardStatus().c_str());
     }
 
     ImGui::Separator();
@@ -320,7 +370,6 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
     ImGui::SliderInt("Overlay Depth##RegOvl", &opParams.overlayDepth, 1, 5);
     ImGui::SliderInt("Smooth Iters##RegSm", &opParams.smoothIterations, 1, 5);
 
-    // Replace source picker
     ImGui::Checkbox("Replace Using Global Mask Only##RegRepMask", &opParams.replaceUseMaskOnly);
     if (!opParams.replaceUseMaskOnly) {
         drawBlockIconSmall(opParams.replaceSourceBlock, ctx, 18.0f);
@@ -331,7 +380,7 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
         ImGui::Text("Replace From: %s", srcName);
         ImGui::SameLine();
         if (ImGui::SmallButton("Hotbar##RegRepSrc")) {
-            opParams.replaceSourceBlock = resolveActiveSolidBlock(ctx, Block::Stone);
+            opParams.replaceSourceBlock = resolveActivePlaceableBlock(ctx, Block::Stone);
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Air##RegRepAir")) {
@@ -343,6 +392,66 @@ void drawSelectionAndRegionOpsSection(EditorSession& session, const EditorUiCont
     if (!lastRes.message.empty()) {
         ImGui::TextColored(lastRes.ok ? ImVec4(0.38f, 0.94f, 0.56f, 1.0f) : ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
                            "%s", lastRes.message.c_str());
+    }
+}
+
+void drawBlueprintsSection(EditorSession&         session,
+                           const EditorUiContext& ctx,
+                           char                   (&nameBuf)[64],
+                           EditorUiActions&       actions) {
+    const size_t bpCount = ctx.blueprints ? ctx.blueprints->size() : 0u;
+    char headerLabel[96];
+    std::snprintf(headerLabel, sizeof(headerLabel), "Blueprints  (%zu saved)###AxiomBlueprintsSection", bpCount);
+
+    if (!ImGui::CollapsingHeader(headerLabel)) {
+        return;
+    }
+
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputText("##BpNameInput", nameBuf, sizeof(nameBuf));
+
+    const float halfW = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
+    ImGui::BeginDisabled(session.selection().empty() || nameBuf[0] == '\0');
+    if (ImGui::Button("Save Selection", ImVec2(halfW, 24.0f))) {
+        actions.saveBlueprintFromSelection = true;
+        actions.blueprintName              = nameBuf;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::BeginDisabled(session.clipboard().empty() || nameBuf[0] == '\0');
+    if (ImGui::Button("Save Clipboard", ImVec2(halfW, 24.0f))) {
+        actions.saveBlueprintFromClipboard = true;
+        actions.blueprintName              = nameBuf;
+    }
+    ImGui::EndDisabled();
+
+    if (ImGui::SmallButton("Refresh blueprints/")) {
+        actions.refreshBlueprints = true;
+    }
+    if (!ctx.lastBlueprintStatus.empty()) {
+        ImGui::TextColored(ctx.lastBlueprintOk ? ImVec4(0.38f, 0.94f, 0.56f, 1.0f) : ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
+                           "%s", ctx.lastBlueprintStatus.c_str());
+    }
+
+    if (ctx.blueprints) {
+        if (ImGui::BeginChild("BlueprintsList", ImVec2(0.0f, 118.0f), true)) {
+            if (ctx.blueprints->empty()) {
+                ImGui::TextDisabled("No .vxstruct blueprints yet. Select a build and click Save Selection!");
+            } else {
+                for (size_t i = 0; i < ctx.blueprints->size(); ++i) {
+                    const BlueprintInfo& bp = (*ctx.blueprints)[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::Text("%s (%dx%dx%d, %u)", bp.name.c_str(), bp.size.x, bp.size.y, bp.size.z, bp.nonAirCount);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Place")) {
+                        actions.loadBlueprint       = true;
+                        actions.targetBlueprintPath = bp.path;
+                    }
+                    ImGui::PopID();
+                }
+            }
+        }
+        ImGui::EndChild();
     }
 }
 
@@ -391,7 +500,7 @@ void drawPaletteSection(BlockPalette& palette, const EditorUiContext& ctx) {
         }
         ImGui::InputInt("Seed##PalSeed", &palette.seed);
 
-        const BlockId activeBlock = resolveActiveSolidBlock(ctx, Block::Stone);
+        const BlockId activeBlock = resolveActivePlaceableBlock(ctx, Block::Stone);
         if (ImGui::Button("+ Add Hotbar Block##PalAdd")) {
             palette.addEntry(activeBlock, 0.25f);
         }
@@ -486,7 +595,7 @@ void drawMaskSection(BlockMask& mask, const VoxelSelection& sel, const EditorUiC
     }
 
     if (mask.blockMode == MaskBlockMode::Whitelist || mask.blockMode == MaskBlockMode::Blacklist) {
-        const BlockId activeBlock = resolveActiveSolidBlock(ctx, Block::Stone);
+        const BlockId activeBlock = resolveActivePlaceableBlock(ctx, Block::Stone);
         if (ImGui::SmallButton("+ Add Hotbar Block##MaskAdd")) {
             mask.addBlock(activeBlock);
         }
@@ -558,7 +667,7 @@ void drawMaskSection(BlockMask& mask, const VoxelSelection& sel, const EditorUiC
         ImGui::Text("Near: %s", nbName);
         ImGui::SameLine();
         if (ImGui::SmallButton("Hotbar##MaskNbSet")) {
-            mask.requiredNeighbor = resolveActiveSolidBlock(ctx, Block::Stone);
+            mask.requiredNeighbor = resolveActivePlaceableBlock(ctx, Block::Stone);
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Air##MaskNbAir")) {
@@ -584,8 +693,8 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
     auto&              editor     = session.sculptEditor();
     const EditorToolId activeTool = session.activeToolId();
 
-    constexpr float panelW = 352.0f;
-    const float     panelH = std::min(740.0f, std::max(440.0f, vp->WorkSize.y - 120.0f));
+    constexpr float panelW = 356.0f;
+    const float     panelH = std::min(750.0f, std::max(440.0f, vp->WorkSize.y - 120.0f));
     const float     posX   = vp->WorkPos.x + vp->WorkSize.x - panelW - 14.0f;
     const float     posY   = vp->WorkPos.y + 52.0f;
 
@@ -596,7 +705,84 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.10f, 0.13f, 0.90f));
 
     if (ImGui::Begin("Voxel Editor  [Edit Mode]")) {
-        if (activeTool == EditorToolId::BoxSelect) {
+        if (activeTool == EditorToolId::PasteMove) {
+            auto& pasteTool = session.pasteMoveTool();
+            auto& pcfg      = pasteTool.settings();
+            auto& clip      = session.clipboard();
+            const glm::ivec3 csz = clip.size();
+
+            ImGui::TextColored(ImVec4(0.30f, 0.96f, 0.72f, 1.0f),
+                               "Active Tool: Ghost Paste / Move / Stack");
+            ImGui::Text("Clipboard: %dx%dx%d (%u solid/placeable blocks)", csz.x, csz.y, csz.z, clip.nonAirCount());
+            ImGui::TextDisabled("Drag Gizmo: Move | LMB: Snap | R: Rot90 | F: Flip");
+            ImGui::Separator();
+
+            const float halfTop = (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.62f, 0.42f, 0.98f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.74f, 0.50f, 1.00f));
+            if (ImGui::Button("Stamp [Enter]", ImVec2(halfTop, 28.0f))) {
+                actions.confirmPaste = true;
+            }
+            ImGui::PopStyleColor(2);
+
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.22f, 0.24f, 0.95f));
+            if (ImGui::Button("Exit [Esc]", ImVec2(halfTop, 28.0f))) {
+                actions.cancelPaste = true;
+            }
+            ImGui::PopStyleColor();
+
+            glm::ivec3 orig = pasteTool.origin();
+            if (ImGui::DragInt3("Origin XYZ##PasteOrig", &orig.x, 0.25f)) {
+                pasteTool.setOrigin(orig);
+            }
+
+            // Transform buttons
+            if (ImGui::SmallButton("Rot Y +90 [R]")) {
+                actions.rotatePasteCW = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Flip X [F]")) {
+                actions.flipPaste     = true;
+                actions.flipPasteAxis = 0;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Flip Y")) {
+                actions.flipPaste     = true;
+                actions.flipPasteAxis = 1;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Flip Z")) {
+                actions.flipPaste     = true;
+                actions.flipPasteAxis = 2;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Crop")) {
+                actions.cropClipboard = true;
+            }
+
+            ImGui::Checkbox("Ignore Air##PasteIgnAir", &pcfg.ignoreAir);
+            ImGui::SameLine();
+            ImGui::Checkbox("Use Mask##PasteMask", &pcfg.respectMask);
+            ImGui::Checkbox("Keep Preview After Stamp##PasteKeep", &pcfg.keepActiveAfterPaste);
+            ImGui::SliderFloat("Hologram Opacity##PasteOp", &pcfg.previewOpacity, 0.20f, 0.95f, "%.2f");
+
+            ImGui::Separator();
+            ImGui::TextUnformatted("Stack / Array Copies:");
+            ImGui::SliderInt("Stack Count##PasteStkCnt", &pcfg.stackCount, 1, 32);
+            if (pcfg.stackCount > 1) {
+                const char* dirLabels[6] = { "+X (East)", "-X (West)", "+Y (Up)", "-Y (Down)", "+Z (South)", "-Z (North)" };
+                int dIdx = static_cast<int>(pcfg.stackDirection);
+                if (ImGui::Combo("Stack Dir##PasteStkDir", &dIdx, dirLabels, 6)) {
+                    pcfg.stackDirection = static_cast<FaceDir>(dIdx);
+                }
+                ImGui::SliderInt("Stack Gap##PasteStkGap", &pcfg.stackGap, -8, 32);
+            }
+
+            if (!session.lastClipboardStatus().empty()) {
+                ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.78f, 1.0f), "%s", session.lastClipboardStatus().c_str());
+            }
+        } else if (activeTool == EditorToolId::BoxSelect) {
             auto& boxTool = session.boxSelectTool();
             ImGui::TextColored(ImVec4(0.32f, 0.88f, 1.0f, 1.0f), "Active Tool: Box Select + 3D Gizmo");
             ImGui::TextDisabled("LMB Drag: Sweep Box | Shift+LMB: Set Pos2");
@@ -657,7 +843,7 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
                                     magicTool.lastHitLimit() ? " (limit reached)" : "");
             }
         } else {
-            auto& cfg  = editor.settings();
+            auto&      cfg  = editor.settings();
             const bool is3D = (cfg.spaceMode == BrushSpaceMode::Surface3D);
 
             ImGui::TextUnformatted("Brush Direction Mode");
@@ -757,8 +943,11 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
             }
         }
 
-        // Phase A1: Selection & Region Ops
+        // Phase A1: Selection & Region Ops + Clipboard Row
         drawSelectionAndRegionOpsSection(session, ctx, actions);
+
+        // Phase A2: Blueprints Browser (blueprints/*.vxstruct)
+        drawBlueprintsSection(session, ctx, m_blueprintNameBuf, actions);
 
         // Phase A0: Global Multi-Block Palette & Global Voxel Mask
         drawPaletteSection(session.palette(), ctx);
@@ -807,7 +996,7 @@ EditorUiActions EditorUi::buildWidgets(EditorSession& session, const EditorUiCon
         }
 
         ImGui::Separator();
-        ImGui::TextDisabled("WASD/Space/Q,C: Fly | RMB: Look | Del: Clear Sel");
+        ImGui::TextDisabled("Ctrl+C/X/V: Copy/Move/Paste | R/F/Enter: Ghost");
     }
     ImGui::End();
 

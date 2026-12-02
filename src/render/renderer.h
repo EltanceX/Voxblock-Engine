@@ -10,6 +10,7 @@
 #include "render/vk_buffer.h"
 #include "render/vk_context.h"
 #include "render/vk_swapchain.h"
+#include "voxel/editor/voxel_buffer.h"
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
@@ -88,12 +89,22 @@ struct HeldItemRenderParams {
     float     fovYDeg     = 56.0f;
 };
 
+struct GhostVoxelRenderParams {
+    bool       visible    = false;
+    glm::ivec3 origin{ 0, 0, 0 };
+    int        stackCount = 1;
+    glm::ivec3 stackStep{ 0, 0, 0 };
+    float      opacity    = 0.72f;
+    glm::vec3  tintColor{ 0.28f, 0.86f, 1.00f };
+};
+
 class Renderer {
 public:
-    static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT    = 2;
-    static constexpr VkDeviceSize FRAME_STAGING_BYTES     = 16u * 1024u * 1024u; // 16 MB per frame slot
-    static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES = 65536u;              // Up to 32768 3D line segments/frame (Axiom selections, gizmos, splines)
-    static constexpr uint32_t     MAX_HELD_ITEM_VERTICES  = 32768u;              // Up to 5461 quads (cubes & 1px sprites)
+    static constexpr uint32_t     MAX_FRAMES_IN_FLIGHT     = 2;
+    static constexpr VkDeviceSize FRAME_STAGING_BYTES      = 16u * 1024u * 1024u; // 16 MB per frame slot
+    static constexpr uint32_t     MAX_DEBUG_LINE_VERTICES  = 65536u;              // Up to 32768 3D line segments/frame (Axiom selections, gizmos, splines)
+    static constexpr uint32_t     MAX_HELD_ITEM_VERTICES   = 32768u;              // Up to 5461 quads (cubes & 1px sprites)
+    static constexpr uint32_t     MAX_GHOST_VOXEL_VERTICES = 131072u;             // Up to 21845 exposed ghost quads/preview
 
     Renderer() = default;
     ~Renderer();
@@ -114,6 +125,8 @@ public:
                          const ItemRegistry&    items);
     // Updates the cached first-person held item mesh (zero GPU stall; uploaded lazily per frame slot).
     void setHeldItemMesh(const HeldItemMesh& mesh);
+    // Updates the cached Phase A2 holographic ghost preview mesh (zero GPU stall; uploaded lazily per frame slot).
+    void setGhostVoxelMesh(const GhostVoxelMesh& mesh);
 
     // Waits on the current frame fence, reads back GPU cull stats, frees deferred Mega-Buffer slices,
     // and readies per-frame staging. Must be called before World::update() uploads streaming chunks.
@@ -134,6 +147,7 @@ public:
                      const RenderSettings& renderSettings,
                      std::span<const DebugLineVertex> debugLines,
                      const HeldItemRenderParams& heldItem,
+                     const GhostVoxelRenderParams& ghostVoxel,
                      const std::function<void(VkCommandBuffer)>& overlayDraw);
 
     const VulkanContext&    context() const { return m_context; }
@@ -179,6 +193,8 @@ private:
         AllocatedBuffer              debugLineBuf{};
         AllocatedBuffer              heldItemBuf{};
         uint64_t                     uploadedHeldItemRev     = 0;
+        AllocatedBuffer              ghostVoxelBuf{};
+        uint64_t                     uploadedGhostVoxelRev   = 0;
     };
 
     bool createFrameSyncObjects();
@@ -198,6 +214,8 @@ private:
     void destroyDebugLinePipeline();
     bool createHeldItemPipelines(const std::string& shaderDir);
     void destroyHeldItemPipelines();
+    bool createGhostVoxelPipeline(const std::string& shaderDir);
+    void destroyGhostVoxelPipeline();
     bool handleSwapchainRecreate();
     void updateDescriptorTextureBindings();
     void deferFreeSlice(MegaBufferSlice& slice);
@@ -238,13 +256,19 @@ private:
     VkPipelineLayout m_debugLinePipelineLayout    = VK_NULL_HANDLE;
     VkPipeline       m_debugLinePipeline          = VK_NULL_HANDLE;
 
-    VkPipelineLayout m_heldItemPipelineLayout     = VK_NULL_HANDLE;
-    VkPipeline       m_heldItemOpaquePipeline     = VK_NULL_HANDLE;
+    VkPipelineLayout m_heldItemPipelineLayout      = VK_NULL_HANDLE;
+    VkPipeline       m_heldItemOpaquePipeline      = VK_NULL_HANDLE;
     VkPipeline       m_heldItemTransparentPipeline = VK_NULL_HANDLE;
+
+    VkPipelineLayout m_ghostVoxelPipelineLayout    = VK_NULL_HANDLE;
+    VkPipeline       m_ghostVoxelPipeline          = VK_NULL_HANDLE;
 
     std::vector<HeldItemVertex> m_heldItemVertices;
     bool                        m_heldItemIsTransparent = false;
     uint64_t                    m_heldItemMeshRevision  = 1;
+
+    std::vector<GhostVoxelVertex> m_ghostVoxelVertices;
+    uint64_t                      m_ghostVoxelMeshRevision = 1;
 
     // Reusable per-frame scratch vectors (zero per-frame heap alloc)
     std::vector<uint32_t>     m_dirtyMetaSlotsScratch;

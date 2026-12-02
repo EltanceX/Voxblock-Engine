@@ -5,6 +5,7 @@
 #include "voxel/edit_history.h"
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
+#include "voxel/editor/voxel_buffer.h"
 #include "voxel/editor/voxel_selection.h"
 #include "voxel/raycast.h"
 #include "voxel/world.h"
@@ -18,8 +19,8 @@ namespace voxel {
 enum class EditorToolId : uint8_t {
     SculptBrush = 0, // Phase A0: 3D/2.5D Sculpt, Smooth, Flatten, Paint, Sphere
     BoxSelect   = 1, // Phase A1: 3D Box Selection + Interactive 3D Gizmo
-    MagicSelect = 2  // Phase A1: 3D Flood-Fill Magic Wand Selection
-    // Phase A2+: PasteMove
+    MagicSelect = 2, // Phase A1: 3D Flood-Fill Magic Wand Selection
+    PasteMove   = 3  // Phase A2: Clipboard Paste / Move / Rotate / Mirror / Stack + Ghost Preview
     // Phase A3+: Shape, Spline, Extrude, ErodeRock, Clutter
 };
 
@@ -47,6 +48,7 @@ struct EditorContext {
     BlockMask&           mask;
     BlockPalette&        palette;
     VoxelSelection&      selection;
+    VoxelBuffer&         clipboard;
 };
 
 // Plugin-style Edit-mode tool interface (strictly Vulkan & GLFW agnostic).

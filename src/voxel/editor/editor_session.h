@@ -3,19 +3,32 @@
 #include "voxel/editor/block_mask.h"
 #include "voxel/editor/block_palette.h"
 #include "voxel/editor/editor_tool.h"
+#include "voxel/editor/paste_tool.h"
 #include "voxel/editor/region_ops.h"
 #include "voxel/editor/sculpt_brush_tool.h"
 #include "voxel/editor/select_tools.h"
+#include "voxel/editor/voxel_buffer.h"
 #include "voxel/editor/voxel_selection.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace voxel {
 
+struct GhostPreviewInfo {
+    bool               visible     = false;
+    const VoxelBuffer* buffer      = nullptr;
+    glm::ivec3         origin{ 0, 0, 0 };
+    int                stackCount  = 1;
+    glm::ivec3         stackStep{ 0, 0, 0 };
+    float              opacity     = 0.72f;
+    uint64_t           revision    = 0;
+};
+
 // Central Axiom-style Edit Mode workspace coordinator (strictly Vulkan & GLFW agnostic).
-// Owns shared global editing state (BlockMask, BlockPalette, VoxelSelection; plus Clipboard/Symmetry in A2-A4)
-// and dispatches frame updates, region operations, and 3D preview overlays to the active IEditorTool.
+// Owns shared global editing state (BlockMask, BlockPalette, VoxelSelection, VoxelBuffer Clipboard)
+// and dispatches frame updates, region operations, ghost previews, and 3D overlays to the active IEditorTool.
 class EditorSession {
 public:
     EditorSession();
@@ -36,18 +49,24 @@ public:
     const BlockPalette&   palette() const noexcept { return m_palette; }
     VoxelSelection&       selection() noexcept { return m_selection; }
     const VoxelSelection& selection() const noexcept { return m_selection; }
+    VoxelBuffer&          clipboard() noexcept { return m_clipboard; }
+    const VoxelBuffer&    clipboard() const noexcept { return m_clipboard; }
 
     RegionOpParams&       regionOpParams() noexcept { return m_regionOpParams; }
     const RegionOpParams& regionOpParams() const noexcept { return m_regionOpParams; }
     const RegionOpResult& lastRegionOpResult() const noexcept { return m_lastRegionOpResult; }
+    const std::string&    lastClipboardStatus() const noexcept { return m_lastClipboardStatus; }
+    void                  setLastClipboardStatus(std::string msg) { m_lastClipboardStatus = std::move(msg); }
 
-    // Direct typed access to registered Phase A0 & A1 tools
+    // Direct typed access to registered Phase A0, A1, and A2 tools
     LandscapeEditor&       sculptEditor() noexcept { return m_sculptTool->landscapeEditor(); }
     const LandscapeEditor& sculptEditor() const noexcept { return m_sculptTool->landscapeEditor(); }
     BoxSelectTool&         boxSelectTool() noexcept { return *m_boxSelectTool; }
     const BoxSelectTool&   boxSelectTool() const noexcept { return *m_boxSelectTool; }
     MagicSelectTool&       magicSelectTool() noexcept { return *m_magicSelectTool; }
     const MagicSelectTool& magicSelectTool() const noexcept { return *m_magicSelectTool; }
+    PasteMoveTool&         pasteMoveTool() noexcept { return *m_pasteMoveTool; }
+    const PasteMoveTool&   pasteMoveTool() const noexcept { return *m_pasteMoveTool; }
 
     void update(const EditorFrameInput& input,
                 World&                  world,
@@ -59,11 +78,23 @@ public:
     bool adjustActiveToolSize(float delta);
     void appendPreviewLines(const World& world, DebugLineBatch& outLines) const;
 
+    // Phase A1: Atomic Region Operations
     RegionOpResult executeRegionOp(RegionOpKind         kind,
                                    BlockId              activeHotbarBlock,
                                    World&               world,
                                    const BlockRegistry& registry,
                                    EditHistory&         history);
+
+    // Phase A2: Clipboard, Move/Cut, Rotate/Flip, Stack, and Holographic Ghost Preview
+    bool     copySelection(const World& world, const BlockRegistry& registry, bool ignoreAir = false);
+    bool     cutSelection(World& world, const BlockRegistry& registry, EditHistory& history, bool ignoreAir = false, bool enterPasteMode = true);
+    bool     beginPastePreview(const glm::ivec3& suggestedOrigin, EditHistory& history);
+    uint32_t confirmPaste(World& world, const BlockRegistry& registry, EditHistory& history);
+    void     cancelPastePreview(EditHistory& history);
+    void     rotateClipboardY90(int quarterTurnsCW = 1);
+    void     flipClipboardAxis(int axis);
+
+    GhostPreviewInfo queryGhostPreview() const noexcept;
 
 private:
     IEditorTool*       findTool(EditorToolId id) noexcept;
@@ -72,12 +103,15 @@ private:
     BlockMask                                 m_mask;
     BlockPalette                              m_palette;
     VoxelSelection                            m_selection;
+    VoxelBuffer                               m_clipboard;
     RegionOpParams                            m_regionOpParams{};
     RegionOpResult                            m_lastRegionOpResult{};
+    std::string                               m_lastClipboardStatus;
     std::vector<std::unique_ptr<IEditorTool>> m_tools;
     SculptBrushTool*                          m_sculptTool      = nullptr;
     BoxSelectTool*                            m_boxSelectTool   = nullptr;
     MagicSelectTool*                          m_magicSelectTool = nullptr;
+    PasteMoveTool*                            m_pasteMoveTool   = nullptr;
     EditorToolId                              m_activeToolId    = EditorToolId::SculptBrush;
 };
 
