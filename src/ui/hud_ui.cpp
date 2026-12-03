@@ -23,13 +23,70 @@ struct DragItemPayload {
     int    sourceHotbarSlot = -1; // -1 = from Creative Inventory, 0..8 = from Hotbar slot
 };
 
-bool containsCaseInsensitive(const std::string& haystack, const char* needle) {
-    if (!needle || needle[0] == '\0') return true;
-    std::string h = haystack;
-    std::string n = needle;
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    std::string h(haystack);
+    std::string n(needle);
     for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return h.find(n) != std::string::npos;
+}
+
+bool matchesInventorySearch(const ItemDef& def, const char* rawQuery) {
+    if (!rawQuery || rawQuery[0] == '\0') return true;
+
+    struct BilingualAlias {
+        const char* zh;
+        const char* en;
+    };
+    static constexpr BilingualAlias kAliases[] = {
+        { "楼梯", "stairs" }, { "半砖", "slab" }, { "台阶", "slab" },
+        { "栅栏门", "fence_gate" }, { "栅栏", "fence" }, { "石墙", "wall" }, { "墙", "wall" },
+        { "玻璃板", "pane" }, { "玻璃", "glass" }, { "铁栏杆", "iron_bars" },
+        { "活板门", "trapdoor" }, { "灯笼", "lantern" }, { "火把", "torch" },
+        { "锁链", "chain" }, { "梯子", "ladder" }, { "地毯", "carpet" },
+        { "羊毛", "wool" }, { "混凝土", "concrete" }, { "带釉", "glazed" }, { "陶瓦", "terracotta" },
+        { "原木", "log" }, { "去皮", "stripped" }, { "木板", "planks" }, { "树叶", "leaves" },
+        { "橡木", "oak" }, { "云杉", "spruce" }, { "白桦", "birch" }, { "丛林", "jungle" },
+        { "金合欢", "acacia" }, { "深色橡木", "dark_oak" }, { "红树", "mangrove" },
+        { "樱花", "cherry" }, { "竹", "bamboo" }, { "绯红", "crimson" }, { "诡异", "warped" },
+        { "深板岩", "deepslate" }, { "凝灰岩", "tuff" }, { "黑石", "blackstone" },
+        { "石英", "quartz" }, { "海晶", "prismarine" }, { "紫珀", "purpur" },
+        { "末地", "end_stone" }, { "下界", "nether" }, { "玄武岩", "basalt" },
+        { "砂岩", "sandstone" }, { "泥砖", "mud_brick" }, { "砖", "brick" }, { "铜", "copper" },
+        { "白", "white" }, { "红", "red" }, { "蓝", "blue" }, { "绿", "green" },
+        { "黄", "yellow" }, { "黑", "black" }, { "灰", "gray" }, { "紫", "purple" },
+        { "粉", "pink" }, { "橙", "orange" }, { "青", "cyan" }, { "棕", "brown" }
+    };
+
+    const char* catName = ItemRegistry::categoryName(def.category);
+    const std::string_view qv(rawQuery);
+    size_t pos = 0;
+    while (pos < qv.size()) {
+        while (pos < qv.size() && (qv[pos] == ' ' || qv[pos] == '\t')) ++pos;
+        if (pos >= qv.size()) break;
+        size_t end = pos;
+        while (end < qv.size() && qv[end] != ' ' && qv[end] != '\t') ++end;
+        const std::string_view tok = qv.substr(pos, end - pos);
+        pos = end;
+
+        bool matched = containsCaseInsensitive(def.name, tok) ||
+                       containsCaseInsensitive(def.namespacedId, tok) ||
+                       containsCaseInsensitive(catName, tok);
+        if (!matched) {
+            for (const BilingualAlias& a : kAliases) {
+                if (tok.find(a.zh) != std::string_view::npos) {
+                    if (containsCaseInsensitive(def.name, a.en) ||
+                        containsCaseInsensitive(def.namespacedId, a.en)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!matched) return false;
+    }
+    return true;
 }
 
 const char* itemKindLabel(const ItemDef& def, const BlockRegistry* blocks) {
@@ -516,8 +573,8 @@ void HudUi::drawCreativeInventory(InteractionState&   interaction,
         ImVec2(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y),
         IM_COL32(8, 12, 18, 125));
 
-    const float winW = std::clamp(vp->WorkSize.x * 0.72f, 460.0f, 780.0f);
-    const float winH = std::clamp(vp->WorkSize.y * 0.68f, 340.0f, 540.0f);
+    const float winW = std::clamp(vp->WorkSize.x * 0.80f, 520.0f, 920.0f);
+    const float winH = std::clamp(vp->WorkSize.y * 0.72f, 360.0f, 600.0f);
     const float winX = vp->WorkPos.x + (vp->WorkSize.x - winW) * 0.5f;
     // Keep clear margin above bottom Hotbar so dragging to Hotbar is unobstructed
     const float maxBottom = vp->WorkPos.y + vp->WorkSize.y - 114.0f;
@@ -558,8 +615,8 @@ void HudUi::drawCreativeInventory(InteractionState&   interaction,
 
         ImGui::Spacing();
 
-        // Category tabs: All + 5 ItemCategory groups
-        if (ImGui::BeginTabBar("CreativeInvCategoryTabs")) {
+        // Category tabs: All + 9 ItemCategory groups
+        if (ImGui::BeginTabBar("CreativeInvCategoryTabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
             constexpr int kTabCount = static_cast<int>(ItemCategory::Count) + 1;
             for (int t = 0; t < kTabCount; ++t) {
                 const char* tabLabel = (t == 0)
@@ -585,18 +642,17 @@ void HudUi::drawCreativeInventory(InteractionState&   interaction,
                     const auto wantCat = static_cast<ItemCategory>(m_activeCategoryTab - 1);
                     if (def.category != wantCat) continue;
                 }
-                if (!containsCaseInsensitive(def.name, m_searchFilter) &&
-                    !containsCaseInsensitive(def.namespacedId, m_searchFilter)) {
+                if (!matchesInventorySearch(def, m_searchFilter)) {
                     continue;
                 }
                 filtered.push_back(iid);
             }
         }
 
-        // Scrollable tile grid (EndChild MUST be called unconditionally!)
-        const float footerReserve = 24.0f;
-        const ImVec2 avail        = ImGui::GetContentRegionAvail();
-        const float gridH         = std::max(120.0f, avail.y - footerReserve);
+        // Scrollable tile grid with ImGuiListClipper (O(visible rows) even with 500+ catalog items)
+        const float  footerReserve = 24.0f;
+        const ImVec2 avail         = ImGui::GetContentRegionAvail();
+        const float  gridH         = std::max(120.0f, avail.y - footerReserve);
 
         if (ImGui::BeginChild("CreativeInvGrid", ImVec2(0.0f, gridH), true)) {
             if (filtered.empty()) {
@@ -608,105 +664,115 @@ void HudUi::drawCreativeInventory(InteractionState&   interaction,
                 constexpr float gapY    = 6.0f;
                 const float contentW    = ImGui::GetContentRegionAvail().x;
                 const int   cols        = std::max(1, static_cast<int>((contentW + gapX) / (tileW + gapX)));
+                const int   totalRows   = static_cast<int>((filtered.size() + static_cast<size_t>(cols) - 1u) / static_cast<size_t>(cols));
                 ImDrawList* gdl         = ImGui::GetWindowDrawList();
                 const ItemId activeId   = interaction.activeItem();
 
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gapX, gapY));
-                for (size_t idx = 0; idx < filtered.size(); ++idx) {
-                    const ItemId   iid = filtered[idx];
-                    const ItemDef& def = ctx.itemRegistry->get(iid);
+                ImGuiListClipper clipper;
+                clipper.Begin(totalRows, tileH + gapY);
+                while (clipper.Step()) {
+                    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                        const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(cols);
+                        const size_t rowEnd   = std::min(filtered.size(), rowStart + static_cast<size_t>(cols));
+                        for (size_t idx = rowStart; idx < rowEnd; ++idx) {
+                            const ItemId   iid = filtered[idx];
+                            const ItemDef& def = ctx.itemRegistry->get(iid);
 
-                    if (static_cast<int>(idx) % cols != 0) {
-                        ImGui::SameLine(0.0f, gapX);
+                            if (idx > rowStart) {
+                                ImGui::SameLine(0.0f, gapX);
+                            }
+
+                            ImGui::PushID(static_cast<int>(iid));
+                            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                            const ImVec2 p1(p0.x + tileW, p0.y + tileH);
+
+                            ImGui::InvisibleButton("##InvTile", ImVec2(tileW, tileH));
+                            const bool hovered  = ImGui::IsItemHovered();
+                            const bool isActive = (iid == activeId);
+
+                            if (hovered) {
+                                m_hoveredInventoryItem = iid;
+                            }
+
+                            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                                interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = iid;
+                            }
+
+                            // Drag from inventory to Hotbar
+                            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                                DragItemPayload payload{};
+                                payload.itemId           = iid;
+                                payload.sourceHotbarSlot = -1;
+                                ImGui::SetDragDropPayload(kDragDropItemPayloadType, &payload, sizeof(payload));
+                                drawDragPreview(def, atlasTexId);
+                                ImGui::EndDragDropSource();
+                            }
+
+                            // Tile visuals
+                            ImU32 bgCol = IM_COL32(22, 27, 36, 215);
+                            if (isActive) {
+                                bgCol = IM_COL32(38, 68, 108, 230);
+                            } else if (hovered) {
+                                bgCol = IM_COL32(38, 48, 64, 230);
+                            }
+
+                            ImU32 borderCol = IM_COL32(68, 80, 98, 170);
+                            float borderW   = 1.0f;
+                            if (isActive) {
+                                borderCol = IM_COL32(110, 224, 255, 255);
+                                borderW   = 2.0f;
+                            } else if (hovered) {
+                                borderCol = IM_COL32(155, 190, 230, 235);
+                                borderW   = 1.5f;
+                            }
+
+                            gdl->AddRectFilled(p0, p1, bgCol, 6.0f);
+                            gdl->AddRect(p0, p1, borderCol, 6.0f, 0, borderW);
+
+                            // 3D/2D icon centered in top region of tile
+                            if (atlasTexId != 0) {
+                                const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
+                                constexpr float iconSz = 50.0f;
+                                const float ix0 = p0.x + (tileW - iconSz) * 0.5f;
+                                const float iy0 = p0.y + 6.0f;
+                                gdl->AddImage(atlasTexId,
+                                              ImVec2(ix0, iy0),
+                                              ImVec2(ix0 + iconSz, iy0 + iconSz),
+                                              ImVec2(uv.u0, uv.v0),
+                                              ImVec2(uv.u1, uv.v1));
+                            }
+
+                            // Small 3D/2D/TOOL tag in top-right corner
+                            const char* tag = itemKindShortTag(def, ctx.blockRegistry);
+                            if (tag[0] != '\0') {
+                                const ImU32 tagCol = (def.kind == ItemKind::Block)
+                                    ? IM_COL32(130, 200, 245, 175)
+                                    : IM_COL32(250, 200, 110, 205);
+                                const ImVec2 tsz = ImGui::CalcTextSize(tag);
+                                gdl->AddText(ImVec2(p1.x - tsz.x - 4.0f, p0.y + 2.0f), tagCol, tag);
+                            }
+
+                            // Clipped 1-line item name at bottom of tile
+                            const ImVec2 nameSz = ImGui::CalcTextSize(def.name.c_str());
+                            const float  nx     = (nameSz.x < tileW - 8.0f)
+                                ? (p0.x + (tileW - nameSz.x) * 0.5f)
+                                : (p0.x + 4.0f);
+                            gdl->PushClipRect(ImVec2(p0.x + 3.0f, p1.y - 22.0f), ImVec2(p1.x - 3.0f, p1.y - 2.0f), true);
+                            gdl->AddText(ImVec2(nx, p1.y - 20.0f),
+                                         (isActive || hovered) ? IM_COL32(255, 255, 255, 250) : IM_COL32(210, 218, 230, 225),
+                                         def.name.c_str());
+                            gdl->PopClipRect();
+
+                            if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                                drawItemTooltip(def, ctx.blockRegistry, atlasTexId, true);
+                            }
+
+                            ImGui::PopID();
+                        }
                     }
-
-                    ImGui::PushID(static_cast<int>(iid));
-                    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                    const ImVec2 p1(p0.x + tileW, p0.y + tileH);
-
-                    ImGui::InvisibleButton("##InvTile", ImVec2(tileW, tileH));
-                    const bool hovered  = ImGui::IsItemHovered();
-                    const bool isActive = (iid == activeId);
-
-                    if (hovered) {
-                        m_hoveredInventoryItem = iid;
-                    }
-
-                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                        interaction.hotbar[static_cast<size_t>(interaction.activeSlot)] = iid;
-                    }
-
-                    // Drag from inventory to Hotbar
-                    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-                        DragItemPayload payload{};
-                        payload.itemId           = iid;
-                        payload.sourceHotbarSlot = -1;
-                        ImGui::SetDragDropPayload(kDragDropItemPayloadType, &payload, sizeof(payload));
-                        drawDragPreview(def, atlasTexId);
-                        ImGui::EndDragDropSource();
-                    }
-
-                    // Tile visuals
-                    ImU32 bgCol = IM_COL32(22, 27, 36, 215);
-                    if (isActive) {
-                        bgCol = IM_COL32(38, 68, 108, 230);
-                    } else if (hovered) {
-                        bgCol = IM_COL32(38, 48, 64, 230);
-                    }
-
-                    ImU32 borderCol = IM_COL32(68, 80, 98, 170);
-                    float borderW   = 1.0f;
-                    if (isActive) {
-                        borderCol = IM_COL32(110, 224, 255, 255);
-                        borderW   = 2.0f;
-                    } else if (hovered) {
-                        borderCol = IM_COL32(155, 190, 230, 235);
-                        borderW   = 1.5f;
-                    }
-
-                    gdl->AddRectFilled(p0, p1, bgCol, 6.0f);
-                    gdl->AddRect(p0, p1, borderCol, 6.0f, 0, borderW);
-
-                    // 3D/2D icon centered in top region of tile
-                    if (atlasTexId != 0) {
-                        const IconUvRect uv = IconAtlas::uvRect(def.atlasSlot);
-                        constexpr float iconSz = 50.0f;
-                        const float ix0 = p0.x + (tileW - iconSz) * 0.5f;
-                        const float iy0 = p0.y + 6.0f;
-                        gdl->AddImage(atlasTexId,
-                                      ImVec2(ix0, iy0),
-                                      ImVec2(ix0 + iconSz, iy0 + iconSz),
-                                      ImVec2(uv.u0, uv.v0),
-                                      ImVec2(uv.u1, uv.v1));
-                    }
-
-                    // Small 3D/2D/TOOL tag in top-right corner
-                    const char* tag = itemKindShortTag(def, ctx.blockRegistry);
-                    if (tag[0] != '\0') {
-                        const ImU32 tagCol = (def.kind == ItemKind::Block)
-                            ? IM_COL32(130, 200, 245, 175)
-                            : IM_COL32(250, 200, 110, 205);
-                        const ImVec2 tsz = ImGui::CalcTextSize(tag);
-                        gdl->AddText(ImVec2(p1.x - tsz.x - 4.0f, p0.y + 2.0f), tagCol, tag);
-                    }
-
-                    // Clipped 1-line item name at bottom of tile
-                    const ImVec2 nameSz = ImGui::CalcTextSize(def.name.c_str());
-                    const float  nx     = (nameSz.x < tileW - 8.0f)
-                        ? (p0.x + (tileW - nameSz.x) * 0.5f)
-                        : (p0.x + 4.0f);
-                    gdl->PushClipRect(ImVec2(p0.x + 3.0f, p1.y - 22.0f), ImVec2(p1.x - 3.0f, p1.y - 2.0f), true);
-                    gdl->AddText(ImVec2(nx, p1.y - 20.0f),
-                                 (isActive || hovered) ? IM_COL32(255, 255, 255, 250) : IM_COL32(210, 218, 230, 225),
-                                 def.name.c_str());
-                    gdl->PopClipRect();
-
-                    if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                        drawItemTooltip(def, ctx.blockRegistry, atlasTexId, true);
-                    }
-
-                    ImGui::PopID();
                 }
+                clipper.End();
                 ImGui::PopStyleVar();
             }
         }

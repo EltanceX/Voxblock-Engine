@@ -57,9 +57,9 @@ inline uint32_t computeVertexAO(bool side1, bool side2, bool corner) noexcept {
 
 inline uint32_t blockVertexFlags(const BlockDef& def) noexcept {
     uint32_t f = 0u;
-    if (def.renderLayer == BlockRenderLayer::AlphaTest)   f |= VERTEX_FLAG_ALPHA_TEST;
-    if (def.renderLayer == BlockRenderLayer::Transparent) f |= VERTEX_FLAG_WATER;
-    if (def.emission > 0)                                 f |= VERTEX_FLAG_EMISSIVE;
+    if (def.renderLayer == BlockRenderLayer::AlphaTest) f |= VERTEX_FLAG_ALPHA_TEST;
+    if (def.baseStateId == Block::Water)                f |= VERTEX_FLAG_WATER;
+    if (def.emission > 0)                               f |= VERTEX_FLAG_EMISSIVE;
     return f;
 }
 

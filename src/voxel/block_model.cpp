@@ -584,9 +584,9 @@ void getTrapdoorBox16(const BlockDef& def, glm::vec3& outFrom16, glm::vec3& outT
 
 uint32_t BlockModel::vertexFlagsForBlock(const BlockDef& def) noexcept {
     uint32_t f = 0u;
-    if (def.renderLayer == BlockRenderLayer::AlphaTest)   f |= VERTEX_FLAG_ALPHA_TEST;
-    if (def.renderLayer == BlockRenderLayer::Transparent) f |= VERTEX_FLAG_WATER;
-    if (def.emission > 0)                                 f |= VERTEX_FLAG_EMISSIVE;
+    if (def.renderLayer == BlockRenderLayer::AlphaTest) f |= VERTEX_FLAG_ALPHA_TEST;
+    if (def.baseStateId == Block::Water)                f |= VERTEX_FLAG_WATER;
+    if (def.emission > 0)                               f |= VERTEX_FLAG_EMISSIVE;
     return f;
 }
 
@@ -699,7 +699,8 @@ BlockModelContext BlockModel::computeContext(const BlockDef&            def,
         auto connects = [&](BlockId nid) noexcept -> bool {
             const BlockDef& nd = registry.get(nid);
             return nd.isSolid || nd.shape == BlockShape::Pane || nd.shape == BlockShape::Wall ||
-                   nd.baseStateId == Block::Glass;
+                   nd.baseStateId == Block::Glass ||
+                   (nd.shape == BlockShape::Cube && nd.renderLayer == BlockRenderLayer::Transparent && nd.selectable);
         };
         if (connects(nb.north)) ctx.connectMask |= BlockModelContext::CONNECT_NORTH;
         if (connects(nb.east))  ctx.connectMask |= BlockModelContext::CONNECT_EAST;

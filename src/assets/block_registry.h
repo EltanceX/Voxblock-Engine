@@ -147,6 +147,17 @@ enum class BlockRenderLayer : uint8_t {
     Transparent
 };
 
+enum class BlockCatalogGroup : uint8_t {
+    Terrain = 0,
+    GeologyOres,
+    WoodFlora,
+    Building,
+    StairsSlabs,
+    FencesWalls,
+    Colors,
+    LightingDecor
+};
+
 enum class BlockShape : uint8_t {
     Cube = 0,
     CrossQuad,
@@ -228,6 +239,7 @@ struct BlockDef {
     BlockRenderLayer        renderLayer  = BlockRenderLayer::None;
     BlockShape              shape        = BlockShape::Cube;
     BlockStateKind          stateKind    = BlockStateKind::None;
+    BlockCatalogGroup       catalogGroup = BlockCatalogGroup::Building;
     BlockStateProps         state{};
     bool                    isSolid      = false; // Culls adjacent solid full-cube faces
     bool                    castsAO      = false; // Contributes to vertex AO

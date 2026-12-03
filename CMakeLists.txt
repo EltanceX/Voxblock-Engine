@@ -78,6 +78,7 @@ add_executable(voxel_engine
     src/assets/pack_archive.cpp
     src/assets/block_registry.cpp
     src/assets/item_registry.cpp
+    src/assets/mc_block_catalog.cpp
     src/assets/texture_pack.cpp
     src/assets/resource_pack_manager.cpp
     src/voxel/block_model.cpp

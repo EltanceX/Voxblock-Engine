@@ -15,19 +15,16 @@ namespace voxel {
 
 namespace {
 
-ItemCategory classifyBlockCategory(BlockId id) noexcept {
-    if (id <= Block::Gravel || (id >= Block::Snow && id <= Block::Lava) ||
-        id == Block::Clay || id == Block::Mud || id == Block::MossBlock) {
-        return ItemCategory::Terrain;
-    }
-    if ((id >= Block::Deepslate && id <= Block::Calcite) ||
-        (id >= Block::CoalOre && id <= Block::DeepslateEmeraldOre)) {
-        return ItemCategory::GeologyOres;
-    }
-    if ((id >= Block::OakLog && id <= Block::DarkOakPlanks) ||
-        id == Block::Cactus ||
-        (id >= Block::ShortGrass && id <= Block::SugarCane)) {
-        return ItemCategory::WoodFlora;
+ItemCategory categoryFromCatalogGroup(BlockCatalogGroup grp) noexcept {
+    switch (grp) {
+        case BlockCatalogGroup::Terrain:       return ItemCategory::Terrain;
+        case BlockCatalogGroup::GeologyOres:   return ItemCategory::GeologyOres;
+        case BlockCatalogGroup::WoodFlora:     return ItemCategory::WoodFlora;
+        case BlockCatalogGroup::Building:      return ItemCategory::Building;
+        case BlockCatalogGroup::StairsSlabs:   return ItemCategory::StairsSlabs;
+        case BlockCatalogGroup::FencesWalls:   return ItemCategory::FencesWalls;
+        case BlockCatalogGroup::Colors:        return ItemCategory::Colors;
+        case BlockCatalogGroup::LightingDecor: return ItemCategory::LightingDecor;
     }
     return ItemCategory::Building;
 }
@@ -258,7 +255,7 @@ void ItemRegistry::buildFromBlocksAndArchives(const BlockRegistry& blocks,
         if (!bdef.isDefaultState() || bdef.renderLayer == BlockRenderLayer::None) continue;
         ItemDef idef{};
         idef.kind         = ItemKind::Block;
-        idef.category     = classifyBlockCategory(bid);
+        idef.category     = categoryFromCatalogGroup(bdef.catalogGroup);
         idef.blockId      = bid;
         idef.name         = bdef.name;
         idef.namespacedId = bdef.namespacedId;
@@ -382,12 +379,16 @@ uint32_t ItemRegistry::iconSize2D(ItemId id) const noexcept {
 
 const char* ItemRegistry::categoryName(ItemCategory cat) noexcept {
     switch (cat) {
-        case ItemCategory::Terrain:     return "Terrain";
-        case ItemCategory::GeologyOres: return "Geology & Ores";
-        case ItemCategory::WoodFlora:   return "Wood & Flora";
-        case ItemCategory::Building:    return "Building";
-        case ItemCategory::ToolsItems:  return "Tools & Items";
-        case ItemCategory::Count:       return "All";
+        case ItemCategory::Terrain:       return "Terrain";
+        case ItemCategory::GeologyOres:   return "Ores & Stone";
+        case ItemCategory::WoodFlora:     return "Wood & Flora";
+        case ItemCategory::Building:      return "Building";
+        case ItemCategory::StairsSlabs:   return "Stairs & Slabs";
+        case ItemCategory::FencesWalls:   return "Fences & Walls";
+        case ItemCategory::Colors:        return "Colors";
+        case ItemCategory::LightingDecor: return "Light & Decor";
+        case ItemCategory::ToolsItems:    return "Tools & Items";
+        case ItemCategory::Count:         return "All";
     }
     return "All";
 }

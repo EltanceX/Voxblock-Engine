@@ -32,6 +32,10 @@ enum class ItemCategory : uint8_t {
     GeologyOres,
     WoodFlora,
     Building,
+    StairsSlabs,
+    FencesWalls,
+    Colors,
+    LightingDecor,
     ToolsItems,
     Count
 };

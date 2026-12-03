@@ -256,6 +256,9 @@ std::string MinecraftAnvilCodec::toMinecraftBlockName(BlockId id, const BlockReg
     if (def.stateKind == BlockStateKind::Torch && def.state.wallMounted) {
         return "minecraft:wall_torch";
     }
+    if (def.namespacedId == "engine:redstone_lamp_lit") {
+        return "minecraft:redstone_lamp";
+    }
 
     const std::string& ns = def.namespacedId;
     if (ns.empty()) {
@@ -288,6 +291,9 @@ void MinecraftAnvilCodec::toMinecraftBlockState(BlockId              id,
     }
 
     const BlockDef& def = registry.get(id);
+    if (def.namespacedId == "engine:redstone_lamp_lit" || def.namespacedId == "engine:copper_bulb") {
+        outProperties["lit"] = NbtValue::makeString("true");
+    }
     switch (def.stateKind) {
         case BlockStateKind::None:
             break;
@@ -447,12 +453,17 @@ BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
         return ok(Block::Air);
     }
 
-    // 2. Property-aware snow grass
+    // 2. Property-aware blocks (snowy grass_block, lit redstone_lamp)
     if (mcName == "minecraft:grass_block") {
         if (properties && properties->getString("snowy", "false") == "true") {
             return ok(Block::SnowGrass);
         }
         return ok(Block::Grass);
+    }
+    if (mcName == "minecraft:redstone_lamp" && properties && properties->getString("lit", "false") == "true") {
+        if (auto lit = registry.findByNamespace("engine:redstone_lamp_lit")) {
+            return ok(*lit);
+        }
     }
 
     // 3. Underwater flora/columns -> Water (prevents underwater air pockets in MC oceans/rivers!)
@@ -462,9 +473,24 @@ BlockId MinecraftAnvilCodec::mapMinecraftBlockState(std::string_view     mcName,
         return ok(Block::Water);
     }
 
-    // 4. Direct canonical hit in engine BlockRegistry (81 blocks + registered MC aliases)
+    // 4. Direct canonical hit in engine BlockRegistry (450+ blocks + registered MC aliases)
     if (auto found = registry.findByNamespace(mcName)) {
         return ok(*found);
+    }
+
+    // 4b. Prefix-stripped canonical aliases (waxed_* copper & infested_* stone)
+    if (mcName.starts_with("minecraft:waxed_")) {
+        std::string unwaxed = "minecraft:";
+        unwaxed.append(mcName.substr(16));
+        if (auto found = registry.findByNamespace(unwaxed)) {
+            return ok(*found);
+        }
+    } else if (mcName.starts_with("minecraft:infested_")) {
+        std::string clean = "minecraft:";
+        clean.append(mcName.substr(19));
+        if (auto found = registry.findByNamespace(clean)) {
+            return ok(*found);
+        }
     }
 
     // 5. High-coverage Minecraft 1.20.1 semantic fallbacks for terrain, caves, flora, and villages

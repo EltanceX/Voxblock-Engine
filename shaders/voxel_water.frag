@@ -22,12 +22,16 @@ layout(location = 6) flat in vec2 inQuadSize;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    float t = ubo.cameraPos.w;
-    vec2 rippleUV = inUV + vec2(sin(inWorldPos.z * 1.4 + t * 1.8), cos(inWorldPos.x * 1.4 + t * 1.5)) * 0.03;
-    vec4 texel = texture(uBlockTextures, vec3(rippleUV, float(inTexLayer)));
-
-    float shimmer = 0.94 + 0.06 * sin(inWorldPos.x * 2.1 + inWorldPos.z * 1.7 + t * 2.4);
-    vec3 lit = texel.rgb * inShade * shimmer;
+    vec2  uv      = inUV;
+    float shimmer = 1.0;
+    if ((inFlags & 2u) != 0u) {
+        // Animated water ripple & shimmer (skipped for stationary translucent blocks like Ice & Stained Glass)
+        float t = ubo.cameraPos.w;
+        uv     += vec2(sin(inWorldPos.z * 1.4 + t * 1.8), cos(inWorldPos.x * 1.4 + t * 1.5)) * 0.03;
+        shimmer = 0.94 + 0.06 * sin(inWorldPos.x * 2.1 + inWorldPos.z * 1.7 + t * 2.4);
+    }
+    vec4  texel = texture(uBlockTextures, vec3(uv, float(inTexLayer)));
+    vec3  lit   = texel.rgb * inShade * shimmer;
     float alpha = texel.a;
 
     uint debugFlags = uint(ubo.fogParams.w + 0.5);

@@ -1,4 +1,5 @@
 #include "assets/texture_pack.h"
+#include "assets/mc_block_catalog.h"
 #include "assets/mini_json.h"
 #include "assets/pack_archive.h"
 #include "core/log.h"
@@ -24,37 +25,9 @@ namespace {
 constexpr const char* ENGINE_BLOCK_PREFIX = "textures/blocks/";
 constexpr const char* MC_BLOCK_PREFIX     = "assets/minecraft/textures/block/";
 
-struct RgbaColor {
-    uint8_t r = 255;
-    uint8_t g = 255;
-    uint8_t b = 255;
-    uint8_t a = 255;
-};
-
-struct FaceTexSpec {
-    std::string png;
-    std::string overlayPng;       // Optional overlay PNG (e.g. grass_block_side_overlay.png)
-    bool        mcDefaultTint  = false; // Apply defaultTint only when effective pack tint mode is McGrayscale
-    bool        explicitTint   = false; // Apply tint unconditionally (from blocks.json)
-    RgbaColor   tint           = { 255, 255, 255, 255 };
-    bool        overrideAlpha  = false;
-    bool        isAlphaTest    = false;
-};
-
-struct BlockSpec {
-    BlockId                     id           = Block::Air;
-    std::string                 name;
-    std::string                 namespacedId;
-    BlockRenderLayer            renderLayer  = BlockRenderLayer::Opaque;
-    BlockShape                  shape        = BlockShape::Cube;
-    BlockStateKind              stateKind    = BlockStateKind::None;
-    bool                        isSolid      = true;
-    bool                        castsAO      = true;
-    bool                        selectable   = true;
-    bool                        cullSameType = false;
-    uint8_t                     emission     = 0;
-    std::array<FaceTexSpec, 6>  faces{}; // FaceDir: +X, -X, +Y, -Y, +Z (front), -Z
-};
+using RgbaColor   = CatalogRgba;
+using FaceTexSpec = CatalogFaceSpec;
+using BlockSpec   = CatalogBlockSpec;
 
 const char* blockPrefixForFormat(ResourcePackFormat fmt) noexcept {
     return (fmt == ResourcePackFormat::EngineNativeV1) ? ENGINE_BLOCK_PREFIX : MC_BLOCK_PREFIX;
@@ -759,6 +732,36 @@ std::vector<BlockSpec> buildDefaultBlockSpecs() {
                                     BlockShape::Carpet, BlockStateKind::None, BlockRenderLayer::Opaque,
                                     allFaces(simpleFace("red_wool.png"))));
 
+    // Assign Creative Inventory catalog groups for the fixed canonical blocks (0..104)
+    for (BlockSpec& s : specs) {
+        if (s.id <= Block::Gravel || (s.id >= Block::Snow && s.id <= Block::Lava) ||
+            s.id == Block::Clay || s.id == Block::Mud || s.id == Block::MossBlock) {
+            s.catalogGroup = BlockCatalogGroup::Terrain;
+        } else if ((s.id >= Block::Deepslate && s.id <= Block::Calcite) ||
+                   (s.id >= Block::CoalOre && s.id <= Block::DeepslateEmeraldOre)) {
+            s.catalogGroup = BlockCatalogGroup::GeologyOres;
+        } else if ((s.id >= Block::OakLog && s.id <= Block::DarkOakPlanks) ||
+                   s.id == Block::Cactus ||
+                   (s.id >= Block::ShortGrass && s.id <= Block::SugarCane)) {
+            s.catalogGroup = BlockCatalogGroup::WoodFlora;
+        } else if (s.id >= Block::OakStairs && s.id <= Block::StoneBrickSlab) {
+            s.catalogGroup = BlockCatalogGroup::StairsSlabs;
+        } else if (s.id >= Block::OakFence && s.id <= Block::SpruceTrapdoor) {
+            s.catalogGroup = BlockCatalogGroup::FencesWalls;
+        } else if (s.id == Block::WhiteCarpet || s.id == Block::RedCarpet) {
+            s.catalogGroup = BlockCatalogGroup::Colors;
+        } else if (s.id == Block::Torch || s.id == Block::Glowstone ||
+                   (s.id >= Block::Bookshelf && s.id <= Block::TNT) ||
+                   (s.id >= Block::Lantern && s.id <= Block::Ladder)) {
+            s.catalogGroup = BlockCatalogGroup::LightingDecor;
+        } else {
+            s.catalogGroup = BlockCatalogGroup::Building;
+        }
+    }
+
+    // Phase B2: Append full data-driven Minecraft material family catalog (~350+ additional blocks)
+    appendMcCatalogBlockSpecs(specs);
+
     return specs;
 }
 
@@ -963,6 +966,9 @@ uint32_t detectArchiveBlockTileSize(const IPackArchive& archive, ResourcePackFor
 bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
                                  BlockRegistry&             outRegistry,
                                  TexturePackData&           outTextures) {
+    // Reset registry cleanly so runtime resource-pack switches never retain stale state-variant texture layers!
+    outRegistry = BlockRegistry{};
+
     // Determine target tileSize (requested -> primary auto-detect -> fallback auto-detect -> 16)
     uint32_t tileSize = (desc.requestedTileSize > 0) ? normalizePackTileSize(desc.requestedTileSize) : 0u;
     if (tileSize == 0 && desc.primaryArchive && desc.primaryArchive->isOpen()) {
@@ -996,6 +1002,7 @@ bool loadTexturePackFromArchives(const PackArchiveLoadDesc& desc,
         def.renderLayer  = s.renderLayer;
         def.shape        = s.shape;
         def.stateKind    = s.stateKind;
+        def.catalogGroup = s.catalogGroup;
         def.isSolid      = s.isSolid;
         def.castsAO      = s.castsAO;
         def.selectable   = s.selectable;
