@@ -8,7 +8,7 @@ namespace voxel {
 struct EngineConfig {
     uint32_t    windowWidth      = 1280;
     uint32_t    windowHeight     = 720;
-    std::string windowTitle      = "Voxel Engine (Vulkan 1.3)";
+    std::string windowTitle      = "Voxblock Engine (Vulkan 1.3)";
     std::string packsRootDir     = "packs";
     std::string resourcePackPath; // Empty = auto-pick first loadable pack in packsRootDir (else missing-texture fallback)
     std::string shaderDir        = VOXEL_SHADER_DIR;

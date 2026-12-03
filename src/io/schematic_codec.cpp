@@ -631,7 +631,7 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
     NbtCompound   meta;
     meta["Name"]          = NbtValue::makeString(regTitle);
     meta["Author"]        = NbtValue::makeString(author.empty() ? "Player" : author);
-    meta["Description"]   = NbtValue::makeString("Exported from Voxel Engine");
+    meta["Description"]   = NbtValue::makeString("Exported from Voxblock Engine");
     meta["EnclosingSize"] = makeVec3Comp(sz.x, sz.y, sz.z);
     meta["RegionCount"]   = NbtValue::makeInt(1);
     meta["TotalBlocks"]   = NbtValue::makeInt(static_cast<int32_t>(totalBlocks));

@@ -268,7 +268,7 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(415.0f, 690.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("Voxel Engine Debug (v3 / MC + SC)  [F1 Toggle]")) {
+    if (ImGui::Begin("Voxblock Engine Debug (v3 / MC + SC)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
             ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s | OIT: %s",

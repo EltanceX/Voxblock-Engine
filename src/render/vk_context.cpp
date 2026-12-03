@@ -42,8 +42,8 @@ bool VulkanContext::init(GLFWwindow* window, bool enableValidation) {
 
     vkb::InstanceBuilder instanceBuilder;
     instanceBuilder
-        .set_app_name("Voxel Engine")
-        .set_engine_name("VoxelEngine")
+        .set_app_name("Voxblock Engine")
+        .set_engine_name("VoxblockEngine")
         .require_api_version(1, 3, 0);
 
     if (enableValidation) {
