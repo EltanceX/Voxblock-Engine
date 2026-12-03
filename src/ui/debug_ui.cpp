@@ -271,9 +271,12 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
     if (ImGui::Begin("Voxel Engine Debug (v3 / MC + SC)  [F1 Toggle]")) {
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const ImGuiIO& io = ImGui::GetIO();
-            ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s",
+            ImGui::Text("FPS: %.1f (%.2f ms) | Mode: %s | OIT: %s",
                         io.Framerate, frameMs,
-                        stats.usingGpuIndirect ? "GPU Indirect" : "CPU Direct (A/B)");
+                        stats.usingGpuIndirect ? "GPU Indirect" : "CPU Direct (A/B)",
+                        stats.oitActive
+                            ? (stats.oitFloat32Bounds ? "16-Bin (RG32F)" : "16-Bin (RG16F)")
+                            : "OFF");
             ImGui::PlotLines("Frame ms",
                              m_frameTimesMs.data(),
                              static_cast<int>(FRAME_HISTORY_SIZE),
@@ -834,6 +837,10 @@ DebugUiActions DebugUi::buildWidgets(Renderer&             renderer,
             ImGui::Checkbox("Enable AO", &renderSettings.enableAO);
             ImGui::SameLine();
             ImGui::Checkbox("Render Water", &renderSettings.renderWater);
+            ImGui::Checkbox("OIT Translucency (MC 26.3 16-Bin) [F3+X]", &renderSettings.enableOIT);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("4-pass Depth-Bounds + 16-Bin Transmittance OIT.\nEliminates stained glass / water flicker & overlap order glitches without CPU sorting.");
+            }
             ImGui::SliderFloat("AO Strength", &renderSettings.aoStrength, 0.0f, 1.5f);
             ImGui::SliderFloat("Sun Azimuth", &renderSettings.sunAzimuthDeg, -180.0f, 180.0f);
             ImGui::SliderFloat("Sun Elevation", &renderSettings.sunElevationDeg, 5.0f, 88.0f);

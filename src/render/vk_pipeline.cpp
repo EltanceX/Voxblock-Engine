@@ -98,7 +98,12 @@ GraphicsPipelineBuilder& GraphicsPipelineBuilder::setCullMode(VkCullModeFlags cu
 }
 
 GraphicsPipelineBuilder& GraphicsPipelineBuilder::setColorAttachmentFormat(VkFormat format) {
-    m_colorAttachmentFormat = format;
+    m_colorAttachmentFormats = { format };
+    return *this;
+}
+
+GraphicsPipelineBuilder& GraphicsPipelineBuilder::setColorAttachmentFormats(const std::vector<VkFormat>& formats) {
+    m_colorAttachmentFormats = formats;
     return *this;
 }
 
@@ -148,6 +153,48 @@ GraphicsPipelineBuilder& GraphicsPipelineBuilder::enableAlphaBlending() {
     return *this;
 }
 
+GraphicsPipelineBuilder& GraphicsPipelineBuilder::enableAdditiveBlending() {
+    m_colorBlendAttachment                     = {};
+    m_colorBlendAttachment.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    m_colorBlendAttachment.blendEnable         = VK_TRUE;
+    m_colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.colorBlendOp        = VK_BLEND_OP_ADD;
+    m_colorBlendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.alphaBlendOp        = VK_BLEND_OP_ADD;
+    return *this;
+}
+
+GraphicsPipelineBuilder& GraphicsPipelineBuilder::enableMaxBlending() {
+    m_colorBlendAttachment                     = {};
+    m_colorBlendAttachment.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    m_colorBlendAttachment.blendEnable         = VK_TRUE;
+    m_colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.colorBlendOp        = VK_BLEND_OP_MAX;
+    m_colorBlendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.alphaBlendOp        = VK_BLEND_OP_MAX;
+    return *this;
+}
+
+GraphicsPipelineBuilder& GraphicsPipelineBuilder::enablePremultipliedAlphaBlending() {
+    m_colorBlendAttachment                     = {};
+    m_colorBlendAttachment.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    m_colorBlendAttachment.blendEnable         = VK_TRUE;
+    m_colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    m_colorBlendAttachment.colorBlendOp        = VK_BLEND_OP_ADD;
+    m_colorBlendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    m_colorBlendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    m_colorBlendAttachment.alphaBlendOp        = VK_BLEND_OP_ADD;
+    return *this;
+}
+
 GraphicsPipelineBuilder& GraphicsPipelineBuilder::setVertexInput(
     const std::vector<VkVertexInputBindingDescription>&   bindings,
     const std::vector<VkVertexInputAttributeDescription>& attributes) {
@@ -169,11 +216,14 @@ VkPipeline GraphicsPipelineBuilder::build(VkDevice device, VkPipelineLayout layo
     viewportState.viewportCount = 1;
     viewportState.scissorCount  = 1;
 
+    std::vector<VkPipelineColorBlendAttachmentState> blendAttachments(
+        m_colorAttachmentFormats.size(), m_colorBlendAttachment);
+
     VkPipelineColorBlendStateCreateInfo colorBlending{};
     colorBlending.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlending.logicOpEnable   = VK_FALSE;
-    colorBlending.attachmentCount = 1;
-    colorBlending.pAttachments    = &m_colorBlendAttachment;
+    colorBlending.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
+    colorBlending.pAttachments    = blendAttachments.empty() ? nullptr : blendAttachments.data();
 
     const VkDynamicState dynamicStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dynamicState{};
@@ -183,8 +233,8 @@ VkPipeline GraphicsPipelineBuilder::build(VkDevice device, VkPipelineLayout layo
 
     VkPipelineRenderingCreateInfo renderingInfo{};
     renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-    renderingInfo.colorAttachmentCount    = 1;
-    renderingInfo.pColorAttachmentFormats = &m_colorAttachmentFormat;
+    renderingInfo.colorAttachmentCount    = static_cast<uint32_t>(m_colorAttachmentFormats.size());
+    renderingInfo.pColorAttachmentFormats = m_colorAttachmentFormats.empty() ? nullptr : m_colorAttachmentFormats.data();
     renderingInfo.depthAttachmentFormat   = m_depthFormat;
 
     VkGraphicsPipelineCreateInfo pipelineInfo{};

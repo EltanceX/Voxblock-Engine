@@ -142,9 +142,11 @@ bool Renderer::init(Window&            window,
         !createFrameSyncObjects() ||
         !createPresentSemaphores() ||
         !createDescriptors() ||
+        !createOitResources() ||
         !createSharedIndexBuffer() ||
         !createSkyPipeline(m_shaderDir) ||
         !createVoxelPipelines(m_shaderDir) ||
+        !createOitPipelines(m_shaderDir) ||
         !createCullPipeline(m_shaderDir) ||
         !createDebugLinePipeline(m_shaderDir) ||
         !createHeldItemPipelines(m_shaderDir) ||
@@ -168,9 +170,11 @@ void Renderer::shutdown() {
     destroyHeldItemPipelines();
     destroyDebugLinePipeline();
     destroyCullPipeline();
+    destroyOitPipelines();
     destroyVoxelPipelines();
     destroySkyPipeline();
     destroyBuffer(m_context.allocator(), m_sharedIndexBuffer);
+    destroyOitResources();
     m_iconAtlas.shutdown();
     m_textureArray.shutdown();
     destroyDescriptors();
@@ -629,21 +633,91 @@ bool Renderer::createDescriptors() {
         return false;
     }
 
-    // 3. Descriptor Pool for both Graphics Global Sets and Compute Cull Sets
+    // 2b. OIT Per-Pass Descriptor Set Layouts (strictly separated so no bound descriptor ever aliases an active attachment)
+    //     Pass 2 Set: binding 0 = uOitDepthBounds
+    //     Pass 3 Set: binding 0 = uOitDepthBounds, bindings 1..4 = uOitTransBins[0..3]
+    //     Pass 4 Set: bindings 0..3 = uOitTransBins[0..3], binding 4 = uOitColorAccum
+    {
+        const VkDescriptorSetLayoutBinding pass2Binding{
+            0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr
+        };
+        VkDescriptorSetLayoutCreateInfo pass2Info{};
+        pass2Info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        pass2Info.bindingCount = 1;
+        pass2Info.pBindings    = &pass2Binding;
+        if (vkCreateDescriptorSetLayout(m_context.device(), &pass2Info, nullptr, &m_oitPass2SetLayout) != VK_SUCCESS) {
+            log::error("Failed to create OIT Pass 2 descriptor set layout");
+            return false;
+        }
+
+        const VkDescriptorSetLayoutBinding pass34Bindings[5] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }
+        };
+        VkDescriptorSetLayoutCreateInfo pass34Info{};
+        pass34Info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        pass34Info.bindingCount = 5;
+        pass34Info.pBindings    = pass34Bindings;
+        if (vkCreateDescriptorSetLayout(m_context.device(), &pass34Info, nullptr, &m_oitPass3SetLayout) != VK_SUCCESS ||
+            vkCreateDescriptorSetLayout(m_context.device(), &pass34Info, nullptr, &m_oitPass4SetLayout) != VK_SUCCESS) {
+            log::error("Failed to create OIT Pass 3/4 descriptor set layouts");
+            return false;
+        }
+
+        VkSamplerCreateInfo samplerInfo{};
+        samplerInfo.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        samplerInfo.magFilter    = VK_FILTER_NEAREST;
+        samplerInfo.minFilter    = VK_FILTER_NEAREST;
+        samplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.minLod       = 0.0f;
+        samplerInfo.maxLod       = 0.0f;
+        if (vkCreateSampler(m_context.device(), &samplerInfo, nullptr, &m_oitSampler) != VK_SUCCESS) {
+            log::error("Failed to create OIT nearest sampler");
+            return false;
+        }
+    }
+
+    // 3. Descriptor Pool for Graphics Global Sets, Compute Cull Sets, and OIT Pass 2/3/4 Sets
     const VkDescriptorPoolSize poolSizes[3] = {
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT * 2u },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT + 11u },
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_FRAMES_IN_FLIGHT * 5u }
     };
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets       = MAX_FRAMES_IN_FLIGHT * 2u;
+    poolInfo.maxSets       = MAX_FRAMES_IN_FLIGHT * 2u + 3u;
     poolInfo.poolSizeCount = 3;
     poolInfo.pPoolSizes    = poolSizes;
 
     if (vkCreateDescriptorPool(m_context.device(), &poolInfo, nullptr, &m_descriptorPool) != VK_SUCCESS) {
         log::error("Failed to create descriptor pool");
         return false;
+    }
+
+    // Allocate OIT Pass 2 / 3 / 4 Descriptor Sets
+    {
+        const VkDescriptorSetLayout oitLayouts[3] = {
+            m_oitPass2SetLayout, m_oitPass3SetLayout, m_oitPass4SetLayout
+        };
+        VkDescriptorSetAllocateInfo oitAlloc{};
+        oitAlloc.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        oitAlloc.descriptorPool     = m_descriptorPool;
+        oitAlloc.descriptorSetCount = 3;
+        oitAlloc.pSetLayouts        = oitLayouts;
+        VkDescriptorSet oitSets[3]{};
+        if (vkAllocateDescriptorSets(m_context.device(), &oitAlloc, oitSets) != VK_SUCCESS) {
+            log::error("Failed to allocate OIT descriptor sets");
+            return false;
+        }
+        m_oitPass2Set = oitSets[0];
+        m_oitPass3Set = oitSets[1];
+        m_oitPass4Set = oitSets[2];
     }
 
     // Allocate Graphics Global Sets
@@ -740,9 +814,25 @@ void Renderer::destroyDescriptors() {
     VkDevice dev = m_context.device();
     if (dev == VK_NULL_HANDLE) return;
 
+    if (m_oitSampler != VK_NULL_HANDLE) {
+        vkDestroySampler(dev, m_oitSampler, nullptr);
+        m_oitSampler = VK_NULL_HANDLE;
+    }
     if (m_descriptorPool != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(dev, m_descriptorPool, nullptr);
         m_descriptorPool = VK_NULL_HANDLE;
+    }
+    if (m_oitPass4SetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(dev, m_oitPass4SetLayout, nullptr);
+        m_oitPass4SetLayout = VK_NULL_HANDLE;
+    }
+    if (m_oitPass3SetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(dev, m_oitPass3SetLayout, nullptr);
+        m_oitPass3SetLayout = VK_NULL_HANDLE;
+    }
+    if (m_oitPass2SetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(dev, m_oitPass2SetLayout, nullptr);
+        m_oitPass2SetLayout = VK_NULL_HANDLE;
     }
     if (m_cullSetLayout != VK_NULL_HANDLE) {
         vkDestroyDescriptorSetLayout(dev, m_cullSetLayout, nullptr);
@@ -752,10 +842,166 @@ void Renderer::destroyDescriptors() {
         vkDestroyDescriptorSetLayout(dev, m_globalSetLayout, nullptr);
         m_globalSetLayout = VK_NULL_HANDLE;
     }
+    m_oitPass2Set = VK_NULL_HANDLE;
+    m_oitPass3Set = VK_NULL_HANDLE;
+    m_oitPass4Set = VK_NULL_HANDLE;
     for (auto& frame : m_frames) {
         frame.descriptorSet     = VK_NULL_HANDLE;
         frame.cullDescriptorSet = VK_NULL_HANDLE;
     }
+}
+
+bool Renderer::createOitResources() {
+    destroyOitResources();
+
+    const VkExtent2D ext = m_swapchain.extent();
+    if (ext.width == 0u || ext.height == 0u) {
+        return true;
+    }
+
+    // Probe RG32F color-attachment blend support; fall back to mandatory RG16F on devices without FP32 blend.
+    VkFormatProperties fmtProps{};
+    vkGetPhysicalDeviceFormatProperties(m_context.physicalDevice(), VK_FORMAT_R32G32_SFLOAT, &fmtProps);
+    const VkFormatFeatureFlags requiredFeatures =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    m_oitDepthBoundsFormat = ((fmtProps.optimalTilingFeatures & requiredFeatures) == requiredFeatures)
+        ? VK_FORMAT_R32G32_SFLOAT
+        : VK_FORMAT_R16G16_SFLOAT;
+
+    auto createOitImage = [&](VkFormat format, OitImage& outImg) -> bool {
+        VkImageCreateInfo imgInfo{};
+        imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imgInfo.imageType     = VK_IMAGE_TYPE_2D;
+        imgInfo.format        = format;
+        imgInfo.extent        = { ext.width, ext.height, 1 };
+        imgInfo.mipLevels     = 1;
+        imgInfo.arrayLayers   = 1;
+        imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+        imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+        imgInfo.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        imgInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+        imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+        VmaAllocationCreateInfo allocInfo{};
+        allocInfo.usage         = VMA_MEMORY_USAGE_AUTO;
+        allocInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+        if (vmaCreateImage(m_context.allocator(), &imgInfo, &allocInfo,
+                           &outImg.image, &outImg.allocation, nullptr) != VK_SUCCESS) {
+            log::error("Failed to create OIT offscreen image (format=%d, %ux%u)",
+                       static_cast<int>(format), ext.width, ext.height);
+            return false;
+        }
+
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image                           = outImg.image;
+        viewInfo.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format                          = format;
+        viewInfo.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel   = 0;
+        viewInfo.subresourceRange.levelCount     = 1;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount     = 1;
+
+        if (vkCreateImageView(m_context.device(), &viewInfo, nullptr, &outImg.view) != VK_SUCCESS) {
+            log::error("Failed to create OIT image view");
+            vmaDestroyImage(m_context.allocator(), outImg.image, outImg.allocation);
+            outImg = {};
+            return false;
+        }
+        return true;
+    };
+
+    if (!createOitImage(m_oitDepthBoundsFormat, m_oitDepthBounds)) {
+        destroyOitResources();
+        return false;
+    }
+    for (auto& binImg : m_oitTransBins) {
+        if (!createOitImage(VK_FORMAT_R16G16B16A16_SFLOAT, binImg)) {
+            destroyOitResources();
+            return false;
+        }
+    }
+    if (!createOitImage(VK_FORMAT_R16G16B16A16_SFLOAT, m_oitColorAccum)) {
+        destroyOitResources();
+        return false;
+    }
+
+    updateOitDescriptorBindings();
+    m_oitReady = true;
+    log::info("OIT offscreen targets ready: %ux%u (DepthBounds=%s, 16 Depth-Bins in 4xRGBA16F, ColorAccum=RGBA16F)",
+              ext.width, ext.height,
+              m_oitDepthBoundsFormat == VK_FORMAT_R32G32_SFLOAT ? "RG32F" : "RG16F");
+    return true;
+}
+
+void Renderer::destroyOitResources() {
+    m_oitReady = false;
+    VkDevice dev = m_context.device();
+    if (dev == VK_NULL_HANDLE) return;
+
+    auto destroyImg = [&](OitImage& img) {
+        if (img.view != VK_NULL_HANDLE) {
+            vkDestroyImageView(dev, img.view, nullptr);
+            img.view = VK_NULL_HANDLE;
+        }
+        if (img.image != VK_NULL_HANDLE) {
+            vmaDestroyImage(m_context.allocator(), img.image, img.allocation);
+            img.image      = VK_NULL_HANDLE;
+            img.allocation = VK_NULL_HANDLE;
+        }
+    };
+
+    destroyImg(m_oitColorAccum);
+    for (auto& binImg : m_oitTransBins) {
+        destroyImg(binImg);
+    }
+    destroyImg(m_oitDepthBounds);
+}
+
+void Renderer::updateOitDescriptorBindings() {
+    if (m_oitSampler == VK_NULL_HANDLE || m_oitDepthBounds.view == VK_NULL_HANDLE ||
+        m_oitColorAccum.view == VK_NULL_HANDLE || m_oitPass2Set == VK_NULL_HANDLE ||
+        m_oitPass3Set == VK_NULL_HANDLE || m_oitPass4Set == VK_NULL_HANDLE) {
+        return;
+    }
+
+    const VkDescriptorImageInfo boundsInfo{
+        m_oitSampler, m_oitDepthBounds.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    std::array<VkDescriptorImageInfo, 4> binInfos{};
+    for (size_t i = 0; i < 4; ++i) {
+        binInfos[i] = { m_oitSampler, m_oitTransBins[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    }
+    const VkDescriptorImageInfo accumInfo{
+        m_oitSampler, m_oitColorAccum.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+
+    std::array<VkWriteDescriptorSet, 11> writes{};
+    // Pass 2 Set: binding 0 = uOitDepthBounds
+    writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_oitPass2Set, 0, 0, 1,
+                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &boundsInfo, nullptr, nullptr };
+
+    // Pass 3 Set: binding 0 = uOitDepthBounds, bindings 1..4 = uOitTransBins[0..3]
+    writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_oitPass3Set, 0, 0, 1,
+                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &boundsInfo, nullptr, nullptr };
+    for (uint32_t i = 0; i < 4; ++i) {
+        writes[2 + i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_oitPass3Set, 1u + i, 0, 1,
+                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &binInfos[i], nullptr, nullptr };
+    }
+
+    // Pass 4 Set: bindings 0..3 = uOitTransBins[0..3], binding 4 = uOitColorAccum
+    for (uint32_t i = 0; i < 4; ++i) {
+        writes[6 + i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_oitPass4Set, i, 0, 1,
+                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &binInfos[i], nullptr, nullptr };
+    }
+    writes[10] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_oitPass4Set, 4, 0, 1,
+                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &accumInfo, nullptr, nullptr };
+
+    vkUpdateDescriptorSets(m_context.device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 bool Renderer::createSharedIndexBuffer() {
@@ -944,7 +1190,7 @@ bool Renderer::createVoxelPipelines(const std::string& shaderDir) {
             .setVertexInput({ binding }, attrs)
             .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
             .setPolygonMode(VK_POLYGON_MODE_FILL)
-            .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
             .setColorAttachmentFormat(m_swapchain.colorFormat())
             .setDepthFormat(m_swapchain.depthFormat())
             .enableDepthTest(false, VK_COMPARE_OP_LESS)
@@ -975,6 +1221,196 @@ void Renderer::destroyVoxelPipelines() {
     if (m_voxelPipelineLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(dev, m_voxelPipelineLayout, nullptr);
         m_voxelPipelineLayout = VK_NULL_HANDLE;
+    }
+}
+
+bool Renderer::createOitPipelines(const std::string& shaderDir) {
+    const std::filesystem::path dir = pathFromUtf8(shaderDir);
+    VkShaderModule voxelVert     = loadShaderModule(m_context.device(), pathToUtf8(dir / "voxel.vert.spv"));
+    VkShaderModule alphaVert     = loadShaderModule(m_context.device(), pathToUtf8(dir / "voxel_oit_alpha.vert.spv"));
+    VkShaderModule boundsFrag    = loadShaderModule(m_context.device(), pathToUtf8(dir / "oit_depth_bounds.frag.spv"));
+    VkShaderModule transFrag     = loadShaderModule(m_context.device(), pathToUtf8(dir / "oit_transmittance.frag.spv"));
+    VkShaderModule accumFrag     = loadShaderModule(m_context.device(), pathToUtf8(dir / "oit_accumulate.frag.spv"));
+    VkShaderModule compVert      = loadShaderModule(m_context.device(), pathToUtf8(dir / "oit_composite.vert.spv"));
+    VkShaderModule compFrag      = loadShaderModule(m_context.device(), pathToUtf8(dir / "oit_composite.frag.spv"));
+
+    auto cleanupModules = [&]() {
+        VkDevice dev = m_context.device();
+        if (voxelVert  != VK_NULL_HANDLE) vkDestroyShaderModule(dev, voxelVert, nullptr);
+        if (alphaVert  != VK_NULL_HANDLE) vkDestroyShaderModule(dev, alphaVert, nullptr);
+        if (boundsFrag != VK_NULL_HANDLE) vkDestroyShaderModule(dev, boundsFrag, nullptr);
+        if (transFrag  != VK_NULL_HANDLE) vkDestroyShaderModule(dev, transFrag, nullptr);
+        if (accumFrag  != VK_NULL_HANDLE) vkDestroyShaderModule(dev, accumFrag, nullptr);
+        if (compVert   != VK_NULL_HANDLE) vkDestroyShaderModule(dev, compVert, nullptr);
+        if (compFrag   != VK_NULL_HANDLE) vkDestroyShaderModule(dev, compFrag, nullptr);
+    };
+
+    if (voxelVert == VK_NULL_HANDLE || alphaVert == VK_NULL_HANDLE || boundsFrag == VK_NULL_HANDLE ||
+        transFrag == VK_NULL_HANDLE || accumFrag == VK_NULL_HANDLE || compVert == VK_NULL_HANDLE ||
+        compFrag == VK_NULL_HANDLE) {
+        cleanupModules();
+        return false;
+    }
+
+    // Pipeline layouts:
+    //   Pass 1 (Depth Bounds): reuses m_voxelPipelineLayout (Set 0 = Global)
+    //   Pass 2 (Transmittance): Set 0 = Global, Set 1 = m_oitPass2SetLayout
+    //   Pass 3 (Accumulate):    Set 0 = Global, Set 1 = m_oitPass3SetLayout
+    //   Pass 4 (Composite):     Set 0 = m_oitPass4SetLayout
+    {
+        const VkDescriptorSetLayout transSets[2] = { m_globalSetLayout, m_oitPass2SetLayout };
+        VkPipelineLayoutCreateInfo info{};
+        info.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        info.setLayoutCount = 2;
+        info.pSetLayouts    = transSets;
+        if (vkCreatePipelineLayout(m_context.device(), &info, nullptr, &m_oitTransmittancePipelineLayout) != VK_SUCCESS) {
+            log::error("Failed to create OIT transmittance pipeline layout");
+            cleanupModules();
+            return false;
+        }
+    }
+    {
+        const VkDescriptorSetLayout accumSets[2] = { m_globalSetLayout, m_oitPass3SetLayout };
+        VkPipelineLayoutCreateInfo info{};
+        info.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        info.setLayoutCount = 2;
+        info.pSetLayouts    = accumSets;
+        if (vkCreatePipelineLayout(m_context.device(), &info, nullptr, &m_oitAccumulatePipelineLayout) != VK_SUCCESS) {
+            log::error("Failed to create OIT accumulate pipeline layout");
+            cleanupModules();
+            return false;
+        }
+    }
+    {
+        VkPipelineLayoutCreateInfo info{};
+        info.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        info.setLayoutCount = 1;
+        info.pSetLayouts    = &m_oitPass4SetLayout;
+        if (vkCreatePipelineLayout(m_context.device(), &info, nullptr, &m_oitCompositePipelineLayout) != VK_SUCCESS) {
+            log::error("Failed to create OIT composite pipeline layout");
+            cleanupModules();
+            return false;
+        }
+    }
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding   = 0;
+    binding.stride    = sizeof(PackedVoxelVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    std::vector<VkVertexInputAttributeDescription> attrs(4);
+    attrs[0] = { 0, 0, VK_FORMAT_R32_UINT, static_cast<uint32_t>(offsetof(PackedVoxelVertex, word0)) };
+    attrs[1] = { 1, 0, VK_FORMAT_R32_UINT, static_cast<uint32_t>(offsetof(PackedVoxelVertex, word1)) };
+    attrs[2] = { 2, 0, VK_FORMAT_R32_UINT, static_cast<uint32_t>(offsetof(PackedVoxelVertex, word2)) };
+    attrs[3] = { 3, 0, VK_FORMAT_R32_UINT, static_cast<uint32_t>(offsetof(PackedVoxelVertex, word3)) };
+
+    // Pass 1: Depth Bounds (RG32F / RG16F, MAX blend, depth test LESS, no depth write)
+    {
+        GraphicsPipelineBuilder builder;
+        m_oitDepthBoundsPipeline = builder
+            .setShaders(alphaVert, boundsFrag)
+            .setVertexInput({ binding }, attrs)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormat(m_oitDepthBoundsFormat)
+            .setDepthFormat(m_swapchain.depthFormat())
+            .enableDepthTest(false, VK_COMPARE_OP_LESS)
+            .enableMaxBlending()
+            .build(m_context.device(), m_voxelPipelineLayout);
+    }
+
+    // Pass 2: 16 Depth-Bin Transmittance (4x RGBA16F MRT, ADD blend, depth test LESS, no depth write)
+    {
+        const std::vector<VkFormat> binFormats = {
+            VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_FORMAT_R16G16B16A16_SFLOAT
+        };
+        GraphicsPipelineBuilder builder;
+        m_oitTransmittancePipeline = builder
+            .setShaders(alphaVert, transFrag)
+            .setVertexInput({ binding }, attrs)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormats(binFormats)
+            .setDepthFormat(m_swapchain.depthFormat())
+            .enableDepthTest(false, VK_COMPARE_OP_LESS)
+            .enableAdditiveBlending()
+            .build(m_context.device(), m_oitTransmittancePipelineLayout);
+    }
+
+    // Pass 3: Front-Transmittance Weighted Color Accumulation (RGBA16F, ADD blend, depth test LESS, no depth write)
+    {
+        GraphicsPipelineBuilder builder;
+        m_oitAccumulatePipeline = builder
+            .setShaders(voxelVert, accumFrag)
+            .setVertexInput({ binding }, attrs)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormat(VK_FORMAT_R16G16B16A16_SFLOAT)
+            .setDepthFormat(m_swapchain.depthFormat())
+            .enableDepthTest(false, VK_COMPARE_OP_LESS)
+            .enableAdditiveBlending()
+            .build(m_context.device(), m_oitAccumulatePipelineLayout);
+    }
+
+    // Pass 4: Fullscreen Composite onto swapchain (Premultiplied alpha ONE, ONE_MINUS_SRC_ALPHA)
+    {
+        GraphicsPipelineBuilder builder;
+        m_oitCompositePipeline = builder
+            .setShaders(compVert, compFrag)
+            .setInputTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+            .setPolygonMode(VK_POLYGON_MODE_FILL)
+            .setCullMode(VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+            .setColorAttachmentFormat(m_swapchain.colorFormat())
+            .setDepthFormat(m_swapchain.depthFormat())
+            .disableDepthTest()
+            .enablePremultipliedAlphaBlending()
+            .build(m_context.device(), m_oitCompositePipelineLayout);
+    }
+
+    cleanupModules();
+    return (m_oitDepthBoundsPipeline != VK_NULL_HANDLE) &&
+           (m_oitTransmittancePipeline != VK_NULL_HANDLE) &&
+           (m_oitAccumulatePipeline != VK_NULL_HANDLE) &&
+           (m_oitCompositePipeline != VK_NULL_HANDLE);
+}
+
+void Renderer::destroyOitPipelines() {
+    VkDevice dev = m_context.device();
+    if (dev == VK_NULL_HANDLE) return;
+
+    if (m_oitCompositePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_oitCompositePipeline, nullptr);
+        m_oitCompositePipeline = VK_NULL_HANDLE;
+    }
+    if (m_oitCompositePipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_oitCompositePipelineLayout, nullptr);
+        m_oitCompositePipelineLayout = VK_NULL_HANDLE;
+    }
+    if (m_oitAccumulatePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_oitAccumulatePipeline, nullptr);
+        m_oitAccumulatePipeline = VK_NULL_HANDLE;
+    }
+    if (m_oitAccumulatePipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_oitAccumulatePipelineLayout, nullptr);
+        m_oitAccumulatePipelineLayout = VK_NULL_HANDLE;
+    }
+    if (m_oitTransmittancePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_oitTransmittancePipeline, nullptr);
+        m_oitTransmittancePipeline = VK_NULL_HANDLE;
+    }
+    if (m_oitTransmittancePipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, m_oitTransmittancePipelineLayout, nullptr);
+        m_oitTransmittancePipelineLayout = VK_NULL_HANDLE;
+    }
+    if (m_oitDepthBoundsPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(dev, m_oitDepthBoundsPipeline, nullptr);
+        m_oitDepthBoundsPipeline = VK_NULL_HANDLE;
     }
 }
 
@@ -1307,6 +1743,9 @@ bool Renderer::handleSwapchainRecreate() {
     if (!createPresentSemaphores()) {
         return false;
     }
+    if (!createOitResources()) {
+        return false;
+    }
     m_swapchainDirty = false;
     return true;
 }
@@ -1550,6 +1989,15 @@ bool Renderer::renderFrame(float elapsedSeconds,
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
+    const bool hasVoxelDraws = (highWaterSlot > 0u && m_textureArray.imageView() != VK_NULL_HANDLE);
+    const bool useWire       = renderSettings.wireframe && (m_voxelWireframePipeline != VK_NULL_HANDLE);
+    const bool runOit        = renderSettings.enableOIT && renderSettings.renderWater &&
+                               !useWire && hasVoxelDraws && m_oitReady &&
+                               (m_oitDepthBoundsPipeline != VK_NULL_HANDLE) &&
+                               (m_oitTransmittancePipeline != VK_NULL_HANDLE) &&
+                               (m_oitAccumulatePipeline != VK_NULL_HANDLE) &&
+                               (m_oitCompositePipeline != VK_NULL_HANDLE);
+
     VkRenderingAttachmentInfo colorAttachment{};
     colorAttachment.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     colorAttachment.imageView        = m_swapchain.imageView(imageIndex);
@@ -1563,7 +2011,7 @@ bool Renderer::renderFrame(float elapsedSeconds,
     depthAttachment.imageView               = m_swapchain.depthImageView();
     depthAttachment.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depthAttachment.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depthAttachment.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.storeOp                 = runOit ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     depthAttachment.clearValue.depthStencil = { 1.0f, 0 };
 
     VkRenderingInfo renderingInfo{};
@@ -1610,19 +2058,16 @@ bool Renderer::renderFrame(float elapsedSeconds,
     uint32_t opaqueTris     = 0;
     uint32_t waterTris      = 0;
 
-    // Pass 2 & 3: Voxel Chunks (Opaque -> Water) using single Mega-Buffer + Shared Index Buffer
-    if (highWaterSlot > 0u && m_textureArray.imageView() != VK_NULL_HANDLE) {
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_voxelPipelineLayout,
-                                0, 1, &frame.descriptorSet, 0, nullptr);
+    // Pass 2 & 3: Voxel Chunks (Opaque -> Translucent [MC 26.3 Depth-Bin OIT or Legacy Single-Pass])
+    if (hasVoxelDraws) {
         const VkBuffer     megaVb   = m_chunkPool.megaVertexBuffer();
         const VkDeviceSize vbOffset = 0;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_voxelPipelineLayout,
+                                0, 1, &frame.descriptorSet, 0, nullptr);
         vkCmdBindVertexBuffers(cmd, 0, 1, &megaVb, &vbOffset);
         vkCmdBindIndexBuffer(cmd, m_sharedIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
 
-        const bool useWire = renderSettings.wireframe && (m_voxelWireframePipeline != VK_NULL_HANDLE);
-
         if (renderSettings.useGpuIndirect) {
-            // M6 GPU Indirect Path: 1 draw call for all opaque chunks + 1 draw call for all water chunks!
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               useWire ? m_voxelWireframePipeline : m_voxelOpaquePipeline);
             vkCmdDrawIndexedIndirectCount(
@@ -1632,18 +2077,6 @@ bool Renderer::renderFrame(float elapsedSeconds,
                 m_chunkPool.maxSlots(),
                 sizeof(VkDrawIndexedIndirectCommand));
             drawCalls++;
-
-            if (renderSettings.renderWater) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  useWire ? m_voxelWireframePipeline : m_voxelWaterPipeline);
-                vkCmdDrawIndexedIndirectCount(
-                    cmd,
-                    frame.waterIndirectBuf.buffer, 0,
-                    frame.drawCountBuf.buffer, sizeof(uint32_t),
-                    m_chunkPool.maxSlots(),
-                    sizeof(VkDrawIndexedIndirectCommand));
-                drawCalls++;
-            }
 
             visibleCount   = m_lastGpuCullStats.visibleChunks;
             culledCount    = m_lastGpuCullStats.culledChunks;
@@ -1683,19 +2116,239 @@ bool Renderer::renderFrame(float elapsedSeconds,
                 gpuOpaqueDraws++;
                 opaqueTris += m.opaqueIndexCnt / 3u;
             }
+        }
 
-            if (renderSettings.renderWater) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  useWire ? m_voxelWireframePipeline : m_voxelWaterPipeline);
+        auto drawTranslucentChunks = [&](bool recordCpuStats) {
+            if (renderSettings.useGpuIndirect) {
+                vkCmdDrawIndexedIndirectCount(
+                    cmd,
+                    frame.waterIndirectBuf.buffer, 0,
+                    frame.drawCountBuf.buffer, sizeof(uint32_t),
+                    m_chunkPool.maxSlots(),
+                    sizeof(VkDrawIndexedIndirectCommand));
+                drawCalls++;
+            } else {
                 for (uint32_t slot : m_cpuVisibleSlotsScratch) {
                     const ChunkGpuMeta& m = m_chunkPool.slotMeta(slot);
                     if (m.waterIndexCnt == 0u) continue;
                     vkCmdDrawIndexed(cmd, m.waterIndexCnt, 1, 0,
                                      static_cast<int32_t>(m.waterVertOff), slot);
                     drawCalls++;
-                    gpuWaterDraws++;
-                    waterTris += m.waterIndexCnt / 3u;
+                    if (recordCpuStats) {
+                        gpuWaterDraws++;
+                        waterTris += m.waterIndexCnt / 3u;
+                    }
                 }
+            }
+        };
+
+        if (renderSettings.renderWater) {
+            if (!runOit) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  useWire ? m_voxelWireframePipeline : m_voxelWaterPipeline);
+                drawTranslucentChunks(true);
+            } else {
+                // Close Main Pass A (Sky + Opaque) so depth buffer is flushed for read-only OIT passes
+                vkCmdEndRendering(cmd);
+
+                // Barrier 1: Opaque depth write -> OIT depth read; OIT DepthBounds WAR -> clear/write
+                transitionImageLayout(
+                    cmd, m_swapchain.depthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+
+                transitionImageLayout(
+                    cmd, m_oitDepthBounds.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+                VkRenderingAttachmentInfo oitDepthAtt{};
+                oitDepthAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                oitDepthAtt.imageView   = m_swapchain.depthImageView();
+                oitDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                oitDepthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+                oitDepthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+
+                // OIT Pass 1: Tight Per-Pixel Depth Bounds (-zMin, +zMax) via MAX blend
+                {
+                    VkRenderingAttachmentInfo boundsAtt{};
+                    boundsAtt.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                    boundsAtt.imageView        = m_oitDepthBounds.view;
+                    boundsAtt.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    boundsAtt.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    boundsAtt.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+                    boundsAtt.clearValue.color = { { -1000.0f, -1000.0f, 0.0f, 0.0f } };
+
+                    VkRenderingInfo pass1Info{};
+                    pass1Info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    pass1Info.renderArea.extent    = m_swapchain.extent();
+                    pass1Info.layerCount           = 1;
+                    pass1Info.colorAttachmentCount = 1;
+                    pass1Info.pColorAttachments    = &boundsAtt;
+                    pass1Info.pDepthAttachment     = &oitDepthAtt;
+
+                    vkCmdBeginRendering(cmd, &pass1Info);
+                    vkCmdSetViewport(cmd, 0, 1, &viewport);
+                    vkCmdSetScissor(cmd, 0, 1, &scissor);
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &megaVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cmd, m_sharedIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitDepthBoundsPipeline);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_voxelPipelineLayout,
+                                            0, 1, &frame.descriptorSet, 0, nullptr);
+                    drawTranslucentChunks(false);
+                    vkCmdEndRendering(cmd);
+                }
+
+                // Barrier 2: DepthBounds write -> shader read; TransBins[0..3] WAR -> clear/write
+                transitionImageLayout(
+                    cmd, m_oitDepthBounds.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                for (const auto& binImg : m_oitTransBins) {
+                    transitionImageLayout(
+                        cmd, binImg.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                }
+
+                // OIT Pass 2: 16 Log-Depth Bin Absorbance Accumulation (4x RGBA16F MRT, ADD blend)
+                {
+                    std::array<VkRenderingAttachmentInfo, 4> binAtts{};
+                    for (size_t i = 0; i < 4; ++i) {
+                        binAtts[i].sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                        binAtts[i].imageView        = m_oitTransBins[i].view;
+                        binAtts[i].imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                        binAtts[i].loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                        binAtts[i].storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+                        binAtts[i].clearValue.color = { { 0.0f, 0.0f, 0.0f, 0.0f } };
+                    }
+
+                    VkRenderingInfo pass2Info{};
+                    pass2Info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    pass2Info.renderArea.extent    = m_swapchain.extent();
+                    pass2Info.layerCount           = 1;
+                    pass2Info.colorAttachmentCount = 4;
+                    pass2Info.pColorAttachments    = binAtts.data();
+                    pass2Info.pDepthAttachment     = &oitDepthAtt;
+
+                    vkCmdBeginRendering(cmd, &pass2Info);
+                    vkCmdSetViewport(cmd, 0, 1, &viewport);
+                    vkCmdSetScissor(cmd, 0, 1, &scissor);
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &megaVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cmd, m_sharedIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitTransmittancePipeline);
+                    const VkDescriptorSet pass2Sets[2] = { frame.descriptorSet, m_oitPass2Set };
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitTransmittancePipelineLayout,
+                                            0, 2, pass2Sets, 0, nullptr);
+                    drawTranslucentChunks(false);
+                    vkCmdEndRendering(cmd);
+                }
+
+                // Barrier 3: TransBins[0..3] write -> shader read; ColorAccum WAR -> clear/write
+                for (const auto& binImg : m_oitTransBins) {
+                    transitionImageLayout(
+                        cmd, binImg.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                }
+                transitionImageLayout(
+                    cmd, m_oitColorAccum.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+                // OIT Pass 3: Front-Transmittance Weighted Color Accumulation (RGBA16F, ADD blend)
+                {
+                    VkRenderingAttachmentInfo accumAtt{};
+                    accumAtt.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                    accumAtt.imageView        = m_oitColorAccum.view;
+                    accumAtt.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    accumAtt.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    accumAtt.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+                    accumAtt.clearValue.color = { { 0.0f, 0.0f, 0.0f, 0.0f } };
+
+                    VkRenderingInfo pass3Info{};
+                    pass3Info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    pass3Info.renderArea.extent    = m_swapchain.extent();
+                    pass3Info.layerCount           = 1;
+                    pass3Info.colorAttachmentCount = 1;
+                    pass3Info.pColorAttachments    = &accumAtt;
+                    pass3Info.pDepthAttachment     = &oitDepthAtt;
+
+                    vkCmdBeginRendering(cmd, &pass3Info);
+                    vkCmdSetViewport(cmd, 0, 1, &viewport);
+                    vkCmdSetScissor(cmd, 0, 1, &scissor);
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &megaVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cmd, m_sharedIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitAccumulatePipeline);
+                    const VkDescriptorSet pass3Sets[2] = { frame.descriptorSet, m_oitPass3Set };
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitAccumulatePipelineLayout,
+                                            0, 2, pass3Sets, 0, nullptr);
+                    drawTranslucentChunks(true);
+                    vkCmdEndRendering(cmd);
+                }
+
+                // Barrier 4: ColorAccum write -> shader read; Swapchain color & depth ready for Main Pass B
+                transitionImageLayout(
+                    cmd, m_oitColorAccum.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+                transitionImageLayout(
+                    cmd, m_swapchain.image(imageIndex), VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+                transitionImageLayout(
+                    cmd, m_swapchain.depthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, 0,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+
+                // Resume Main Pass B on swapchain (LOAD opaque color & depth), composite OIT, then overlays
+                VkRenderingAttachmentInfo resumeColorAtt{};
+                resumeColorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                resumeColorAtt.imageView   = m_swapchain.imageView(imageIndex);
+                resumeColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                resumeColorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+                resumeColorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingAttachmentInfo resumeDepthAtt{};
+                resumeDepthAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                resumeDepthAtt.imageView   = m_swapchain.depthImageView();
+                resumeDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                resumeDepthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+                resumeDepthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
+                VkRenderingInfo passBInfo{};
+                passBInfo.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                passBInfo.renderArea.extent    = m_swapchain.extent();
+                passBInfo.layerCount           = 1;
+                passBInfo.colorAttachmentCount = 1;
+                passBInfo.pColorAttachments    = &resumeColorAtt;
+                passBInfo.pDepthAttachment     = &resumeDepthAtt;
+
+                vkCmdBeginRendering(cmd, &passBInfo);
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+                // OIT Pass 4: Fullscreen Energy-Conserving Composite onto Swapchain
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitCompositePipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_oitCompositePipelineLayout,
+                                        0, 1, &m_oitPass4Set, 0, nullptr);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                drawCalls++;
             }
         }
     }
@@ -1849,6 +2502,8 @@ bool Renderer::renderFrame(float elapsedSeconds,
     m_stats.opaqueTriangles   = opaqueTris;
     m_stats.waterTriangles    = waterTris;
     m_stats.usingGpuIndirect  = renderSettings.useGpuIndirect;
+    m_stats.oitActive         = runOit;
+    m_stats.oitFloat32Bounds  = (m_oitDepthBoundsFormat == VK_FORMAT_R32G32_SFLOAT);
     m_stats.poolUsedBytes     = poolStats.poolUsedBytes;
     m_stats.poolCapacityBytes = poolStats.poolCapacityBytes;
     m_stats.poolAllocations   = poolStats.allocationCount;

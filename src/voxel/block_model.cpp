@@ -94,6 +94,10 @@ ModelBox boxFrom16(const glm::vec3& from16, const glm::vec3& to16) noexcept {
     return ModelBox{ from16 / 16.0f, to16 / 16.0f };
 }
 
+constexpr uint8_t faceBit(FaceDir dir) noexcept {
+    return static_cast<uint8_t>(1u << static_cast<uint8_t>(dir));
+}
+
 // Emits an axis-aligned Minecraft-style 0..16 pixel box with automatic per-face UV cropping & optional tilt.
 void appendElementBox(std::vector<ModelQuad>&        out,
                       const glm::vec3&               from16,
@@ -102,9 +106,10 @@ void appendElementBox(std::vector<ModelQuad>&        out,
                       const std::array<uint8_t, 6>&  faceUvRot,
                       uint32_t                       flags,
                       bool                           allowFaceCull,
-                      const glm::vec3*               optPivot16 = nullptr,
-                      const glm::vec3*               optAxis    = nullptr,
-                      float                          angleDeg   = 0.0f) {
+                      const glm::vec3*               optPivot16   = nullptr,
+                      const glm::vec3*               optAxis      = nullptr,
+                      float                          angleDeg     = 0.0f,
+                      uint8_t                        skipFaceMask = 0u) {
     const float x0 = from16.x / 16.0f, y0 = from16.y / 16.0f, z0 = from16.z / 16.0f;
     const float x1 = to16.x / 16.0f,   y1 = to16.y / 16.0f,   z1 = to16.z / 16.0f;
     const bool  hasRot = (optPivot16 != nullptr && optAxis != nullptr && std::abs(angleDeg) > 1e-3f);
@@ -121,6 +126,9 @@ void appendElementBox(std::vector<ModelQuad>&        out,
                         float            u1,
                         float            v1,
                         bool             flushOuter) {
+        if ((skipFaceMask & faceBit(dir)) != 0u) {
+            return;
+        }
         ModelQuad q{};
         q.pos[0]   = hasRot ? rotateAroundPivot(p0, pivot, *optAxis, angleDeg) : p0;
         q.pos[1]   = hasRot ? rotateAroundPivot(p1, pivot, *optAxis, angleDeg) : p1;
@@ -825,18 +833,41 @@ void BlockModel::buildQuads(const BlockDef&          def,
         case BlockShape::Pane: {
             const uint8_t m = optCtx ? optCtx->connectMask
                                      : (BlockModelContext::CONNECT_EAST | BlockModelContext::CONNECT_WEST);
-            appendElementBox(outQuads, { 7, 0, 7 }, { 9, 16, 9 }, def.faceLayers, kNoRot, flags, true);
-            if ((m & BlockModelContext::CONNECT_NORTH) != 0u) {
-                appendElementBox(outQuads, { 7, 0, 0 }, { 9, 16, 7 }, def.faceLayers, kNoRot, flags, true);
-            }
-            if ((m & BlockModelContext::CONNECT_SOUTH) != 0u) {
-                appendElementBox(outQuads, { 7, 0, 9 }, { 9, 16, 16 }, def.faceLayers, kNoRot, flags, true);
-            }
-            if ((m & BlockModelContext::CONNECT_WEST) != 0u) {
-                appendElementBox(outQuads, { 0, 0, 7 }, { 7, 16, 9 }, def.faceLayers, kNoRot, flags, true);
-            }
-            if ((m & BlockModelContext::CONNECT_EAST) != 0u) {
-                appendElementBox(outQuads, { 9, 0, 7 }, { 16, 16, 9 }, def.faceLayers, kNoRot, flags, true);
+            const bool hasN = (m & BlockModelContext::CONNECT_NORTH) != 0u;
+            const bool hasS = (m & BlockModelContext::CONNECT_SOUTH) != 0u;
+            const bool hasW = (m & BlockModelContext::CONNECT_WEST)  != 0u;
+            const bool hasE = (m & BlockModelContext::CONNECT_EAST)  != 0u;
+
+            // Merge straight N-S or E-W panes into a single box to eliminate internal coplanar seams
+            // on translucent stained glass panes while keeping full 0..1 texture continuity.
+            if (hasN && hasS && !hasE && !hasW) {
+                appendElementBox(outQuads, { 7, 0, 0 }, { 9, 16, 16 }, def.faceLayers, kNoRot, flags, true);
+            } else if (hasE && hasW && !hasN && !hasS) {
+                appendElementBox(outQuads, { 0, 0, 7 }, { 16, 16, 9 }, def.faceLayers, kNoRot, flags, true);
+            } else {
+                uint8_t postSkip = 0u;
+                if (hasN) postSkip |= faceBit(FaceDir::NegZ);
+                if (hasS) postSkip |= faceBit(FaceDir::PosZ);
+                if (hasW) postSkip |= faceBit(FaceDir::NegX);
+                if (hasE) postSkip |= faceBit(FaceDir::PosX);
+                appendElementBox(outQuads, { 7, 0, 7 }, { 9, 16, 9 }, def.faceLayers, kNoRot, flags, true,
+                                 nullptr, nullptr, 0.0f, postSkip);
+                if (hasN) {
+                    appendElementBox(outQuads, { 7, 0, 0 }, { 9, 16, 7 }, def.faceLayers, kNoRot, flags, true,
+                                     nullptr, nullptr, 0.0f, faceBit(FaceDir::PosZ));
+                }
+                if (hasS) {
+                    appendElementBox(outQuads, { 7, 0, 9 }, { 9, 16, 16 }, def.faceLayers, kNoRot, flags, true,
+                                     nullptr, nullptr, 0.0f, faceBit(FaceDir::NegZ));
+                }
+                if (hasW) {
+                    appendElementBox(outQuads, { 0, 0, 7 }, { 7, 16, 9 }, def.faceLayers, kNoRot, flags, true,
+                                     nullptr, nullptr, 0.0f, faceBit(FaceDir::PosX));
+                }
+                if (hasE) {
+                    appendElementBox(outQuads, { 9, 0, 7 }, { 16, 16, 9 }, def.faceLayers, kNoRot, flags, true,
+                                     nullptr, nullptr, 0.0f, faceBit(FaceDir::NegX));
+                }
             }
             break;
         }

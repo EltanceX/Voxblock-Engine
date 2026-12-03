@@ -45,6 +45,10 @@ void main() {
         alpha = max(alpha, border * 0.95);
     }
 
+    if (alpha < 0.004) {
+        discard;
+    }
+
     vec3 finalRgb = mix(lit, ubo.fogColor.rgb, inFogFactor);
     outColor = vec4(finalRgb, alpha);
 }

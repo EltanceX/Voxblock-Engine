@@ -103,16 +103,18 @@ void fillPaddedVolume(std::array<BlockId, PAD_VOLUME>& padded,
 }
 
 struct GreedyCell {
-    uint16_t texLayer = 0;
-    uint8_t  flags    = 0;
-    uint8_t  aoPacked = 0;
-    uint8_t  uvRot    = 0;
-    bool     visible  = false;
-    bool     isWater  = false;
+    uint16_t texLayer    = 0;
+    uint8_t  flags       = 0;
+    uint8_t  aoPacked    = 0;
+    uint8_t  uvRot       = 0;
+    bool     visible     = false;
+    bool     isWater     = false;
+    bool     doubleSided = false;
 
     bool operator==(const GreedyCell& o) const noexcept {
         return visible == o.visible &&
                isWater == o.isWater &&
+               doubleSided == o.doubleSided &&
                texLayer == o.texLayer &&
                flags == o.flags &&
                aoPacked == o.aoPacked &&
@@ -141,7 +143,8 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
               uint16_t                        texLayer,
               uint32_t                        vFlags,
               const uint32_t                  ao[4],
-              uint8_t                         uvRot = 0) {
+              uint8_t                         uvRot       = 0,
+              bool                            reverseWind = false) {
     const int bx = x0 + face.corners[0][0];
     const int by = y0 + face.corners[0][1];
     const int bz = z0 + face.corners[0][2];
@@ -182,7 +185,14 @@ void emitQuad(std::vector<PackedVoxelVertex>& outVerts,
             uvRot);
     }
 
-    if (ao[0] + ao[2] > ao[1] + ao[3]) {
+    if (reverseWind) {
+        // Reversed winding so inward water surfaces are CCW front-facing from underwater
+        // under hardware VK_CULL_MODE_BACK_BIT without double-blending from outside.
+        outVerts.push_back(verts[3]);
+        outVerts.push_back(verts[2]);
+        outVerts.push_back(verts[1]);
+        outVerts.push_back(verts[0]);
+    } else if (ao[0] + ao[2] > ao[1] + ao[3]) {
         outVerts.push_back(verts[0]);
         outVerts.push_back(verts[1]);
         outVerts.push_back(verts[2]);
@@ -261,9 +271,37 @@ void emitAllNonCubeModels(const std::array<BlockId, PAD_VOLUME>& padded,
                     if (q.cullable) {
                         int dx = 0, dy = 0, dz = 0;
                         faceDirStep(q.cullFace, dx, dy, dz);
-                        const BlockId nbId = padded[padIndex(px + dx, py + dy, pz + dz)];
-                        if (registry.get(nbId).isSolid) {
+                        const BlockId   nbId  = padded[padIndex(px + dx, py + dy, pz + dz)];
+                        const BlockDef& nbDef = registry.get(nbId);
+                        if (nbDef.isSolid) {
                             continue;
+                        }
+                        if (def.shape == BlockShape::Pane) {
+                            const bool isHoriz = (q.cullFace == FaceDir::PosX || q.cullFace == FaceDir::NegX ||
+                                                  q.cullFace == FaceDir::PosZ || q.cullFace == FaceDir::NegZ);
+                            if (isHoriz) {
+                                // Cull flush end caps against identical panes or connected glass/translucent cubes
+                                // so stained glass pane walls and pane-to-glass joints have zero coplanar seams.
+                                const bool connectsGlassCube =
+                                    (nbDef.shape == BlockShape::Cube &&
+                                     (nbDef.baseStateId == Block::Glass ||
+                                      (nbDef.renderLayer == BlockRenderLayer::Transparent && nbDef.selectable)));
+                                if (nbId == id || connectsGlassCube) {
+                                    continue;
+                                }
+                            } else if (nbId == id) {
+                                // Vertical pane seam culling when vertically adjacent identical pane has matching arms.
+                                BlockModelNeighbors vNb{};
+                                const int vpy = py + dy;
+                                vNb.north = padded[padIndex(px, vpy, pz - 1)];
+                                vNb.east  = padded[padIndex(px + 1, vpy, pz)];
+                                vNb.south = padded[padIndex(px, vpy, pz + 1)];
+                                vNb.west  = padded[padIndex(px - 1, vpy, pz)];
+                                const BlockModelContext vCtx = BlockModel::computeContext(nbDef, vNb, registry);
+                                if (vCtx.connectMask == ctx.connectMask) {
+                                    continue;
+                                }
+                            }
                         }
                     }
 
@@ -327,7 +365,8 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     const int npx = px + face.nx;
                     const int npy = py + face.ny;
                     const int npz = pz + face.nz;
-                    if (!registry.shouldRenderFace(selfId, padded[padIndex(npx, npy, npz)])) {
+                    const BlockId nbId = padded[padIndex(npx, npy, npz)];
+                    if (!registry.shouldRenderFace(selfId, nbId)) {
                         continue;
                     }
 
@@ -347,7 +386,11 @@ void buildNaiveMesh(const std::array<BlockId, PAD_VOLUME>& padded,
 
                     const uint16_t texLayer = selfDef.faceLayers[static_cast<size_t>(face.dir)];
                     const uint8_t  uvRot    = selfDef.faceUvRot[static_cast<size_t>(face.dir)];
-                    emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao, uvRot);
+                    emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao, uvRot, false);
+                    if (selfDef.baseStateId == Block::Water &&
+                        registry.get(nbId).renderLayer != BlockRenderLayer::Transparent) {
+                        emitQuad(target, face, x, y, z, 1, 1, texLayer, vFlags, ao, uvRot, true);
+                    }
                 }
             }
         }
@@ -386,12 +429,15 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     const int npx = px + face.nx;
                     const int npy = py + face.ny;
                     const int npz = pz + face.nz;
-                    if (!registry.shouldRenderFace(selfId, padded[padIndex(npx, npy, npz)])) {
+                    const BlockId nbId = padded[padIndex(npx, npy, npz)];
+                    if (!registry.shouldRenderFace(selfId, nbId)) {
                         continue;
                     }
 
-                    const bool    isWater = (selfDef.renderLayer == BlockRenderLayer::Transparent);
-                    const uint8_t vFlags  = static_cast<uint8_t>(blockVertexFlags(selfDef));
+                    const bool    isWater     = (selfDef.renderLayer == BlockRenderLayer::Transparent);
+                    const bool    doubleSided = (selfDef.baseStateId == Block::Water) &&
+                                                (registry.get(nbId).renderLayer != BlockRenderLayer::Transparent);
+                    const uint8_t vFlags      = static_cast<uint8_t>(blockVertexFlags(selfDef));
 
                     uint32_t ao[4] = { 3u, 3u, 3u, 3u };
                     if (!isWater && selfDef.emission == 0) {
@@ -407,13 +453,14 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                         }
                     }
 
-                    cell.visible  = true;
-                    cell.isWater  = isWater;
-                    cell.texLayer = selfDef.faceLayers[static_cast<size_t>(face.dir)];
-                    cell.flags    = vFlags;
-                    cell.aoPacked = static_cast<uint8_t>(ao[0] | (ao[1] << 2) | (ao[2] << 4) | (ao[3] << 6));
-                    cell.uvRot    = selfDef.faceUvRot[static_cast<size_t>(face.dir)];
-                    sliceHasVisible = true;
+                    cell.visible     = true;
+                    cell.isWater     = isWater;
+                    cell.doubleSided = doubleSided;
+                    cell.texLayer    = selfDef.faceLayers[static_cast<size_t>(face.dir)];
+                    cell.flags       = vFlags;
+                    cell.aoPacked    = static_cast<uint8_t>(ao[0] | (ao[1] << 2) | (ao[2] << 4) | (ao[3] << 6));
+                    cell.uvRot       = selfDef.faceUvRot[static_cast<size_t>(face.dir)];
+                    sliceHasVisible  = true;
                 }
             }
 
@@ -470,7 +517,10 @@ void buildGreedyMesh(const std::array<BlockId, PAD_VOLUME>& padded,
                     sliceUVToVoxel(face.dir, s, u, v, x0, y0, z0);
 
                     auto& targetVerts = start.isWater ? out.waterVertices : out.opaqueVertices;
-                    emitQuad(targetVerts, face, x0, y0, z0, w, h, start.texLayer, start.flags, ao, start.uvRot);
+                    emitQuad(targetVerts, face, x0, y0, z0, w, h, start.texLayer, start.flags, ao, start.uvRot, false);
+                    if (start.doubleSided) {
+                        emitQuad(targetVerts, face, x0, y0, z0, w, h, start.texLayer, start.flags, ao, start.uvRot, true);
+                    }
 
                     u += w;
                 }

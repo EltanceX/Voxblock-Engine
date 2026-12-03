@@ -51,6 +51,7 @@ struct RenderSettings {
     bool      enableAO             = true;
     float     aoStrength           = 1.0f;
     bool      renderWater          = true;
+    bool      enableOIT            = true; // MC 26.3-style Depth-Bounds + 16-Bin Transmittance OIT
     bool      enableFog            = true;
     float     fogStart             = 110.0f;
     float     fogEnd               = 210.0f;
@@ -71,6 +72,8 @@ struct RenderFrameStats {
     uint32_t waterTriangles     = 0;
     uint32_t stagedBytesLast    = 0;
     bool     usingGpuIndirect   = true;
+    bool     oitActive          = false;
+    bool     oitFloat32Bounds   = false;
     uint64_t poolUsedBytes      = 0;
     uint64_t poolCapacityBytes  = 0;
     uint32_t poolAllocations    = 0;
@@ -198,17 +201,28 @@ private:
         uint64_t                     uploadedGhostVoxelRev   = 0;
     };
 
+    struct OitImage {
+        VkImage       image      = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        VkImageView   view       = VK_NULL_HANDLE;
+    };
+
     bool createFrameSyncObjects();
     void destroyFrameSyncObjects();
     bool createPresentSemaphores();
     void destroyPresentSemaphores();
     bool createDescriptors();
     void destroyDescriptors();
+    bool createOitResources();
+    void destroyOitResources();
+    void updateOitDescriptorBindings();
     bool createSharedIndexBuffer();
     bool createSkyPipeline(const std::string& shaderDir);
     void destroySkyPipeline();
     bool createVoxelPipelines(const std::string& shaderDir);
     void destroyVoxelPipelines();
+    bool createOitPipelines(const std::string& shaderDir);
+    void destroyOitPipelines();
     bool createCullPipeline(const std::string& shaderDir);
     void destroyCullPipeline();
     bool createDebugLinePipeline(const std::string& shaderDir);
@@ -238,7 +252,20 @@ private:
 
     VkDescriptorSetLayout m_globalSetLayout      = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_cullSetLayout        = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_oitPass2SetLayout    = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_oitPass3SetLayout    = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_oitPass4SetLayout    = VK_NULL_HANDLE;
     VkDescriptorPool      m_descriptorPool       = VK_NULL_HANDLE;
+    VkDescriptorSet       m_oitPass2Set          = VK_NULL_HANDLE;
+    VkDescriptorSet       m_oitPass3Set          = VK_NULL_HANDLE;
+    VkDescriptorSet       m_oitPass4Set          = VK_NULL_HANDLE;
+    VkSampler             m_oitSampler           = VK_NULL_HANDLE;
+
+    VkFormat                m_oitDepthBoundsFormat = VK_FORMAT_R32G32_SFLOAT;
+    OitImage                m_oitDepthBounds{};
+    std::array<OitImage, 4> m_oitTransBins{};
+    OitImage                m_oitColorAccum{};
+    bool                    m_oitReady             = false;
 
     AllocatedBuffer m_sharedIndexBuffer{};
     uint32_t        m_maxIndexedQuads = 0;
@@ -250,6 +277,14 @@ private:
     VkPipeline       m_voxelOpaquePipeline     = VK_NULL_HANDLE;
     VkPipeline       m_voxelWireframePipeline  = VK_NULL_HANDLE;
     VkPipeline       m_voxelWaterPipeline      = VK_NULL_HANDLE;
+
+    VkPipeline       m_oitDepthBoundsPipeline        = VK_NULL_HANDLE;
+    VkPipelineLayout m_oitTransmittancePipelineLayout = VK_NULL_HANDLE;
+    VkPipeline       m_oitTransmittancePipeline      = VK_NULL_HANDLE;
+    VkPipelineLayout m_oitAccumulatePipelineLayout   = VK_NULL_HANDLE;
+    VkPipeline       m_oitAccumulatePipeline         = VK_NULL_HANDLE;
+    VkPipelineLayout m_oitCompositePipelineLayout    = VK_NULL_HANDLE;
+    VkPipeline       m_oitCompositePipeline          = VK_NULL_HANDLE;
 
     VkPipelineLayout m_cullPipelineLayout      = VK_NULL_HANDLE;
     VkPipeline       m_cullPipeline            = VK_NULL_HANDLE;

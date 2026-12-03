@@ -18,11 +18,15 @@ public:
     GraphicsPipelineBuilder& setPolygonMode(VkPolygonMode mode);
     GraphicsPipelineBuilder& setCullMode(VkCullModeFlags cullMode, VkFrontFace frontFace);
     GraphicsPipelineBuilder& setColorAttachmentFormat(VkFormat format);
+    GraphicsPipelineBuilder& setColorAttachmentFormats(const std::vector<VkFormat>& formats);
     GraphicsPipelineBuilder& setDepthFormat(VkFormat format);
     GraphicsPipelineBuilder& disableDepthTest();
     GraphicsPipelineBuilder& enableDepthTest(bool depthWriteEnable, VkCompareOp op);
     GraphicsPipelineBuilder& disableBlending();
     GraphicsPipelineBuilder& enableAlphaBlending();
+    GraphicsPipelineBuilder& enableAdditiveBlending();
+    GraphicsPipelineBuilder& enableMaxBlending();
+    GraphicsPipelineBuilder& enablePremultipliedAlphaBlending();
     GraphicsPipelineBuilder& setVertexInput(
         const std::vector<VkVertexInputBindingDescription>&   bindings,
         const std::vector<VkVertexInputAttributeDescription>& attributes);
@@ -39,7 +43,7 @@ private:
     VkPipelineMultisampleStateCreateInfo   m_multisampling{};
     VkPipelineColorBlendAttachmentState    m_colorBlendAttachment{};
     VkPipelineDepthStencilStateCreateInfo  m_depthStencil{};
-    VkFormat                               m_colorAttachmentFormat = VK_FORMAT_UNDEFINED;
+    std::vector<VkFormat>                  m_colorAttachmentFormats;
     VkFormat                               m_depthFormat           = VK_FORMAT_UNDEFINED;
 };
 

@@ -904,6 +904,11 @@ bool Application::init(const EngineConfig& config) {
             } else if (key == GLFW_KEY_T && !m_debugUi.wantsTextInput() &&
                        glfwGetKey(m_window.handle(), GLFW_KEY_F3) == GLFW_PRESS) {
                 m_pendingReloadPack = true;
+            } else if (key == GLFW_KEY_X && !m_debugUi.wantsTextInput() &&
+                       glfwGetKey(m_window.handle(), GLFW_KEY_F3) == GLFW_PRESS) {
+                m_renderSettings.enableOIT = !m_renderSettings.enableOIT;
+                log::info("OIT Translucency toggled: %s [F3+X]",
+                          m_renderSettings.enableOIT ? "ON (MC 26.3 16-Bin)" : "OFF (Legacy Single-Pass)");
             } else if (key == GLFW_KEY_E) {
                 if (!m_debugUi.wantsTextInput()) {
                     m_editorSession.finishActiveAction(m_editHistory);

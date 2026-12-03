@@ -1,5 +1,7 @@
 #version 460
 
+invariant gl_Position;
+
 layout(location = 0) in uint inWord0;
 layout(location = 1) in uint inWord1;
 layout(location = 2) in uint inWord2;
