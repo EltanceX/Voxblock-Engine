@@ -131,6 +131,22 @@ void packLitematicIndex(std::vector<int64_t>& longs, uint64_t voxelIndex, int bi
     }
 }
 
+BlockModelNeighbors sampleBufferNeighbors(const VoxelBuffer& buffer, int x, int y, int z) noexcept {
+    auto at = [&](int nx, int ny, int nz) noexcept -> BlockId {
+        const glm::ivec3 p{ nx, ny, nz };
+        if (!buffer.inBounds(p) || !buffer.isPresent(p)) return Block::Air;
+        return buffer.getVoxel(p);
+    };
+    BlockModelNeighbors nb{};
+    nb.north = at(x, y, z - 1);
+    nb.east  = at(x + 1, y, z);
+    nb.south = at(x, y, z + 1);
+    nb.west  = at(x - 1, y, z);
+    nb.up    = at(x, y + 1, z);
+    nb.down  = at(x, y - 1, z);
+    return nb;
+}
+
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -230,6 +246,8 @@ bool SchematicCodec::loadSchem(const std::filesystem::path& filePath,
                     outBuffer.setVoxel({ x, y, z }, bid, true);
                     if (palMapped[palIdx]) stats.mappedBlocks++;
                     else stats.unmappedBlocks++;
+                } else if (!palMapped[palIdx]) {
+                    stats.unmappedBlocks++;
                 }
             }
         }
@@ -296,7 +314,12 @@ bool SchematicCodec::saveSchem(const std::filesystem::path& filePath,
                 if (buffer.isPresent({ x, y, z })) {
                     const BlockId bid = buffer.getVoxel({ x, y, z });
                     if (bid != Block::Air) {
-                        palIdx = internMcName(MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry));
+                        if (MinecraftAnvilCodec::needsDynamicExportNeighbors(bid, registry)) {
+                            const BlockModelNeighbors nb = sampleBufferNeighbors(buffer, x, y, z);
+                            palIdx = internMcName(MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry, &nb));
+                        } else {
+                            palIdx = internMcName(MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry));
+                        }
                     }
                 }
                 encodeVarInt(palIdx, blockData);
@@ -482,6 +505,8 @@ bool SchematicCodec::loadLitematic(const std::filesystem::path& filePath,
                         outBuffer.setVoxel(relOff + glm::ivec3(x, y, z), bid, true);
                         if (pr.palMapped[palIdx]) stats.mappedBlocks++;
                         else stats.unmappedBlocks++;
+                    } else if (!pr.palMapped[palIdx]) {
+                        stats.unmappedBlocks++;
                     }
                 }
             }
@@ -525,24 +550,22 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
 
     std::unordered_map<std::string, uint32_t> stateKeyToPalIdx;
     std::vector<NbtValue>                     palEntries;
-    auto internBlockState = [&](BlockId bid) -> uint32_t {
+    auto internBlockState = [&](BlockId bid, const BlockModelNeighbors* optNb) -> uint32_t {
         std::string mcName;
         NbtCompound props;
         if (bid == Block::Air) {
             mcName = "minecraft:air";
         } else {
-            MinecraftAnvilCodec::toMinecraftBlockState(bid, registry, mcName, props);
+            MinecraftAnvilCodec::toMinecraftBlockState(bid, registry, mcName, props, optNb);
         }
-        const std::string key = (bid == Block::Air)
-                                    ? std::string("minecraft:air")
-                                    : MinecraftAnvilCodec::toMinecraftBlockStateString(bid, registry);
+        const std::string key = MinecraftAnvilCodec::formatMinecraftBlockStateString(mcName, props);
         auto it = stateKeyToPalIdx.find(key);
         if (it != stateKeyToPalIdx.end()) return it->second;
 
         const uint32_t idx    = static_cast<uint32_t>(palEntries.size());
         stateKeyToPalIdx[key] = idx;
         NbtCompound entry;
-        entry["Name"] = NbtValue::makeString(mcName);
+        entry["Name"] = NbtValue::makeString(std::move(mcName));
         if (!props.empty()) {
             entry["Properties"] = NbtValue::makeCompound(std::move(props));
         }
@@ -550,9 +573,9 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
         return idx;
     };
 
-    const uint32_t airIdx = internBlockState(Block::Air);
+    const uint32_t airIdx = internBlockState(Block::Air, nullptr);
 
-    // Pre-pass to discover full palette so bitsPerEntry is exact
+    // Pre-pass to discover full neighbor-aware palette so bitsPerEntry is exact
     std::vector<uint32_t> voxelPalIndices(static_cast<size_t>(vol), airIdx);
     uint32_t              totalBlocks = 0u;
     for (int y = 0; y < sz.y; ++y) {
@@ -564,7 +587,12 @@ bool SchematicCodec::saveLitematic(const std::filesystem::path& filePath,
                 const uint64_t idx = (static_cast<uint64_t>(y) * static_cast<uint64_t>(sz.z) +
                                       static_cast<uint64_t>(z)) * static_cast<uint64_t>(sz.x) +
                                      static_cast<uint64_t>(x);
-                voxelPalIndices[static_cast<size_t>(idx)] = internBlockState(bid);
+                if (MinecraftAnvilCodec::needsDynamicExportNeighbors(bid, registry)) {
+                    const BlockModelNeighbors nb = sampleBufferNeighbors(buffer, x, y, z);
+                    voxelPalIndices[static_cast<size_t>(idx)] = internBlockState(bid, &nb);
+                } else {
+                    voxelPalIndices[static_cast<size_t>(idx)] = internBlockState(bid, nullptr);
+                }
                 ++totalBlocks;
             }
         }

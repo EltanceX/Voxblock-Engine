@@ -77,13 +77,13 @@
      - **照明与古建装饰件**：`Lantern` / `SoulLantern` / `Chain` / `IronBars` / `SeaLantern` / `Shroomlight` / `Ladder` / `HayBale` / `Barrel` / `Chiseled` 等；
   2. 创造背包扩展分类标签（`Building / Stairs & Slabs / Fences & Walls / Wood & Flora / Colors / Lighting & Decor`）与中文/英文关键词搜索。
 
-### Phase B3：完整 MC 1.20.1 状态双向互通与古建 `.litematic` 无损闭环
+### Phase B3：完整 MC 1.20.1 状态双向互通与古建 `.litematic` 无损闭环（已完成）
 - **核心目标**：实现复杂 Minecraft `.litematic` / `.schem` / `.mca` 建筑的高保真导入导出。
 - **交付内容**：
-  1. `MinecraftAnvilCodec` 全量属性解析与反写（`facing`、`half`、`type`、`axis`、`shape`、`open`、`hanging`、`wall_torch` 等）；
-  2. `SchematicCodec`（`.schem` v2/v3 与 `.litematic` v6）完整 `Properties` 导出与导入；
-  3. `.vxstruct` v2 状态串兼容与旧存档无损迁移；
-  4. 实测验证复杂古建 `.litematic`（屋檐楼梯、栏杆、吊灯笼、墙火把）导入、对称复制、旋转摆放与导回 Minecraft 的完整闭环。
+  1. `MinecraftAnvilCodec` 全量属性解析与反写（`facing`、`half`、`type`、`axis`、`shape`、`open`、`in_wall`、`hanging`、`north/east/south/west`、`up`、`persistent`/`distance`、`level`、`lit`、`snowy`、`waterlogged`、`wall_torch` 等），支持基于 6 邻居的动态属性导出与跨 32³ 区块边界缓存采样（`CachedExportWorldSampler`）；
+  2. `SchematicCodec`（`.schem` v2/v3 与 `.litematic` v6）完整邻居感知 `Properties` 导出、去重与导入统计修复；
+  3. `.vxstruct` 状态串全量兼容与旧存档无损迁移；
+  4. 全量校验 **1,378 / 1,378 BlockState 1:1 MC 往返**，以及实测古建 `湖中建筑2亭1阁楼.litematic`（`73×37×132`, `15,920` 方块, `99.11%` 映射率）经 `.litematic` / `.schem` / `.vxstruct` / 90° 旋转 / X 镜像 / 多区块 `.mca` 导出与重导入全部 **0 偏差无损闭环**。
 
 ---
 

@@ -278,27 +278,107 @@ std::string MinecraftAnvilCodec::toMinecraftBlockName(BlockId id, const BlockReg
     return ns;
 }
 
-void MinecraftAnvilCodec::toMinecraftBlockState(BlockId              id,
-                                                const BlockRegistry& registry,
-                                                std::string&         outMcName,
-                                                NbtCompound&         outProperties) {
+bool MinecraftAnvilCodec::needsDynamicExportNeighbors(BlockId id, const BlockRegistry& registry) noexcept {
+    if (id == Block::Air) return false;
+    const BlockDef& def = registry.get(id);
+    return BlockModel::needsNeighborContext(def.shape) || def.shape == BlockShape::FenceGate;
+}
+
+namespace {
+
+const char* stairShapeMcName(StairShape shape) noexcept {
+    switch (shape) {
+        case StairShape::Straight:   return "straight";
+        case StairShape::InnerLeft:  return "inner_left";
+        case StairShape::InnerRight: return "inner_right";
+        case StairShape::OuterLeft:  return "outer_left";
+        case StairShape::OuterRight: return "outer_right";
+    }
+    return "straight";
+}
+
+} // namespace
+
+void MinecraftAnvilCodec::toMinecraftBlockState(BlockId                    id,
+                                                const BlockRegistry&       registry,
+                                                std::string&               outMcName,
+                                                NbtCompound&               outProperties,
+                                                const BlockModelNeighbors* optNeighbors) {
     outProperties.clear();
     outMcName = toMinecraftBlockName(id, registry);
 
+    if (id == Block::Air) {
+        return;
+    }
+    if (id == Block::Grass) {
+        outProperties["snowy"] = NbtValue::makeString("false");
+        return;
+    }
     if (id == Block::SnowGrass) {
         outProperties["snowy"] = NbtValue::makeString("true");
         return;
     }
+    if (id == Block::Water || id == Block::Lava) {
+        outProperties["level"] = NbtValue::makeString("0");
+        return;
+    }
 
     const BlockDef& def = registry.get(id);
-    if (def.namespacedId == "engine:redstone_lamp_lit" || def.namespacedId == "engine:copper_bulb") {
-        outProperties["lit"] = NbtValue::makeString("true");
+
+    // All foliage leaves (both base 6 species & B2 mangrove/cherry/azalea) export persistent=true
+    // so imported/exported trees never decay in vanilla Minecraft.
+    if (endsWith(outMcName, "_leaves")) {
+        outProperties["distance"]    = NbtValue::makeString("1");
+        outProperties["persistent"]  = NbtValue::makeString("true");
+        outProperties["waterlogged"] = NbtValue::makeString("false");
+        return;
     }
+
+    if (def.namespacedId == "engine:redstone_lamp") {
+        outProperties["lit"] = NbtValue::makeString("false");
+    } else if (def.namespacedId == "engine:redstone_lamp_lit") {
+        outProperties["lit"] = NbtValue::makeString("true");
+    } else if (def.namespacedId == "engine:copper_bulb") {
+        outProperties["lit"]     = NbtValue::makeString("true");
+        outProperties["powered"] = NbtValue::makeString("false");
+    }
+
+    // Dynamic neighbor-connected non-stateful architectural shapes (Fence, Wall, Pane)
+    if (def.shape == BlockShape::Fence || def.shape == BlockShape::Pane) {
+        const uint8_t m = optNeighbors
+                              ? BlockModel::computeContext(def, *optNeighbors, registry).connectMask
+                              : 0u;
+        outProperties["north"]       = NbtValue::makeString((m & BlockModelContext::CONNECT_NORTH) != 0u ? "true" : "false");
+        outProperties["east"]        = NbtValue::makeString((m & BlockModelContext::CONNECT_EAST)  != 0u ? "true" : "false");
+        outProperties["south"]       = NbtValue::makeString((m & BlockModelContext::CONNECT_SOUTH) != 0u ? "true" : "false");
+        outProperties["west"]        = NbtValue::makeString((m & BlockModelContext::CONNECT_WEST)  != 0u ? "true" : "false");
+        outProperties["waterlogged"] = NbtValue::makeString("false");
+        return;
+    }
+
+    if (def.shape == BlockShape::Wall) {
+        BlockModelContext ctx{};
+        if (optNeighbors) {
+            ctx = BlockModel::computeContext(def, *optNeighbors, registry);
+        }
+        const char* sideVal = ctx.wallTall ? "tall" : "low";
+        outProperties["north"]       = NbtValue::makeString((ctx.connectMask & BlockModelContext::CONNECT_NORTH) != 0u ? sideVal : "none");
+        outProperties["east"]        = NbtValue::makeString((ctx.connectMask & BlockModelContext::CONNECT_EAST)  != 0u ? sideVal : "none");
+        outProperties["south"]       = NbtValue::makeString((ctx.connectMask & BlockModelContext::CONNECT_SOUTH) != 0u ? sideVal : "none");
+        outProperties["west"]        = NbtValue::makeString((ctx.connectMask & BlockModelContext::CONNECT_WEST)  != 0u ? sideVal : "none");
+        outProperties["up"]          = NbtValue::makeString(ctx.wallUp ? "true" : "false");
+        outProperties["waterlogged"] = NbtValue::makeString("false");
+        return;
+    }
+
     switch (def.stateKind) {
         case BlockStateKind::None:
             break;
         case BlockStateKind::Axis:
             outProperties["axis"] = NbtValue::makeString(BlockRegistry::axisName(def.state.axis));
+            if (def.shape == BlockShape::Chain) {
+                outProperties["waterlogged"] = NbtValue::makeString("false");
+            }
             break;
         case BlockStateKind::Torch:
             if (def.state.wallMounted) {
@@ -306,41 +386,64 @@ void MinecraftAnvilCodec::toMinecraftBlockState(BlockId              id,
             }
             break;
         case BlockStateKind::Slab:
-            outProperties["type"] = NbtValue::makeString(BlockRegistry::slabTypeName(def.state.slabType));
+            outProperties["type"]        = NbtValue::makeString(BlockRegistry::slabTypeName(def.state.slabType));
+            outProperties["waterlogged"] = NbtValue::makeString("false");
             break;
-        case BlockStateKind::Stairs:
-            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
-            outProperties["half"]   = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
-            outProperties["shape"]  = NbtValue::makeString("straight");
+        case BlockStateKind::Stairs: {
+            const StairShape shape = optNeighbors
+                                         ? BlockModel::computeContext(def, *optNeighbors, registry).stairShape
+                                         : def.state.stairShape;
+            outProperties["facing"]      = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["half"]        = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
+            outProperties["shape"]       = NbtValue::makeString(stairShapeMcName(shape));
+            outProperties["waterlogged"] = NbtValue::makeString("false");
             break;
-        case BlockStateKind::FenceGate:
-            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
-            outProperties["open"]   = NbtValue::makeString(def.state.open ? "true" : "false");
+        }
+        case BlockStateKind::FenceGate: {
+            bool inWall = false;
+            if (optNeighbors) {
+                const bool facesNS = (def.state.facing == HorizontalFacing::North ||
+                                      def.state.facing == HorizontalFacing::South);
+                if (facesNS) {
+                    inWall = (registry.get(optNeighbors->east).shape == BlockShape::Wall) ||
+                             (registry.get(optNeighbors->west).shape == BlockShape::Wall);
+                } else {
+                    inWall = (registry.get(optNeighbors->north).shape == BlockShape::Wall) ||
+                             (registry.get(optNeighbors->south).shape == BlockShape::Wall);
+                }
+            }
+            outProperties["facing"]  = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["in_wall"] = NbtValue::makeString(inWall ? "true" : "false");
+            outProperties["open"]    = NbtValue::makeString(def.state.open ? "true" : "false");
+            outProperties["powered"] = NbtValue::makeString("false");
             break;
+        }
         case BlockStateKind::Trapdoor:
-            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
-            outProperties["half"]   = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
-            outProperties["open"]   = NbtValue::makeString(def.state.open ? "true" : "false");
+            outProperties["facing"]      = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["half"]        = NbtValue::makeString(BlockRegistry::halfName(def.state.half));
+            outProperties["open"]        = NbtValue::makeString(def.state.open ? "true" : "false");
+            outProperties["powered"]     = NbtValue::makeString("false");
+            outProperties["waterlogged"] = NbtValue::makeString("false");
             break;
         case BlockStateKind::Lantern:
-            outProperties["hanging"] = NbtValue::makeString(def.state.hanging ? "true" : "false");
+            outProperties["hanging"]     = NbtValue::makeString(def.state.hanging ? "true" : "false");
+            outProperties["waterlogged"] = NbtValue::makeString("false");
             break;
         case BlockStateKind::Ladder:
-            outProperties["facing"] = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["facing"]      = NbtValue::makeString(BlockRegistry::facingName(def.state.facing));
+            outProperties["waterlogged"] = NbtValue::makeString("false");
             break;
     }
 }
 
-std::string MinecraftAnvilCodec::toMinecraftBlockStateString(BlockId id, const BlockRegistry& registry) {
-    std::string mcName;
-    NbtCompound props;
-    toMinecraftBlockState(id, registry, mcName, props);
-    if (props.empty()) return mcName;
+std::string MinecraftAnvilCodec::formatMinecraftBlockStateString(std::string_view   mcName,
+                                                                 const NbtCompound& properties) {
+    if (properties.empty()) return std::string(mcName);
 
-    std::string out = mcName;
+    std::string out(mcName);
     out.push_back('[');
     bool first = true;
-    for (const auto& [k, v] : props) {
+    for (const auto& [k, v] : properties) {
         if (!first) out.push_back(',');
         first = false;
         out.append(k);
@@ -351,6 +454,15 @@ std::string MinecraftAnvilCodec::toMinecraftBlockStateString(BlockId id, const B
     }
     out.push_back(']');
     return out;
+}
+
+std::string MinecraftAnvilCodec::toMinecraftBlockStateString(BlockId                    id,
+                                                             const BlockRegistry&       registry,
+                                                             const BlockModelNeighbors* optNeighbors) {
+    std::string mcName;
+    NbtCompound props;
+    toMinecraftBlockState(id, registry, mcName, props, optNeighbors);
+    return formatMinecraftBlockStateString(mcName, props);
 }
 
 namespace {
@@ -1251,28 +1363,91 @@ std::vector<int64_t> packMc116LongArray(const uint32_t* values, size_t count, in
     return out;
 }
 
-NbtValue makeMcBlockStateNbt(BlockId id, const BlockRegistry& registry) {
+NbtValue makeMcBlockStateNbt(BlockId                    id,
+                             const BlockRegistry&       registry,
+                             const BlockModelNeighbors* optNeighbors = nullptr) {
     NbtCompound state;
     std::string mcName;
     NbtCompound props;
 
-    // MC 1.20.1 (DataVersion 3465) canonical blockstate names & full B0 properties
-    MinecraftAnvilCodec::toMinecraftBlockState(id, registry, mcName, props);
+    // MC 1.20.1 (DataVersion 3465) canonical blockstate names & full B3 neighbor-aware properties
+    MinecraftAnvilCodec::toMinecraftBlockState(id, registry, mcName, props, optNeighbors);
     state["Name"] = NbtValue::makeString(std::move(mcName));
-
-    if (id == Block::Water || id == Block::Lava) {
-        props["level"] = NbtValue::makeString("0");
-    } else if (id == Block::OakLeaves || id == Block::BirchLeaves || id == Block::SpruceLeaves ||
-               id == Block::JungleLeaves || id == Block::AcaciaLeaves || id == Block::DarkOakLeaves) {
-        props["persistent"] = NbtValue::makeString("true");
-        props["distance"]   = NbtValue::makeString("1");
-    }
-
     if (!props.empty()) {
         state["Properties"] = NbtValue::makeCompound(std::move(props));
     }
     return NbtValue::makeCompound(std::move(state));
 }
+
+class CachedExportWorldSampler {
+public:
+    CachedExportWorldSampler(const MinecraftAnvilCodec::ChunkLookupFn& readChunk,
+                             bool                                      fallbackMissingColumnLayer)
+        : m_readChunk(readChunk), m_fallbackMissingLayer(fallbackMissingColumnLayer) {}
+
+    void bindColumn(int32_t                                      cx,
+                    int32_t                                      cz,
+                    const std::array<const ChunkVoxelData*, 12>& layers) noexcept {
+        m_colCx  = cx;
+        m_colCz  = cz;
+        m_layers = layers;
+    }
+
+    BlockId sample(int wx, int wy, int wz) const {
+        const int cx = floorDiv(wx, CHUNK_SIZE);
+        const int cy = floorDiv(wy, CHUNK_SIZE);
+        const int cz = floorDiv(wz, CHUNK_SIZE);
+        if (cy < MinecraftAnvilCodec::ENGINE_MIN_CY || cy > MinecraftAnvilCodec::ENGINE_MAX_CY) {
+            return Block::Air;
+        }
+        const int lx = floorMod(wx, CHUNK_SIZE);
+        const int ly = floorMod(wy, CHUNK_SIZE);
+        const int lz = floorMod(wz, CHUNK_SIZE);
+
+        if (cx == m_colCx && cz == m_colCz) {
+            const ChunkVoxelData* ch = m_layers[static_cast<size_t>(cy - MinecraftAnvilCodec::ENGINE_MIN_CY)];
+            if (ch) {
+                return ch->get(lx, ly, lz);
+            }
+            if (!m_fallbackMissingLayer) {
+                return Block::Air;
+            }
+        }
+
+        const ChunkCoord key{ cx, cy, cz };
+        auto it = m_neighborCache.find(key);
+        if (it == m_neighborCache.end()) {
+            if (m_neighborCache.size() >= 64u) {
+                m_neighborCache.clear();
+            }
+            auto ch = std::make_unique<ChunkVoxelData>();
+            if (!m_readChunk || !m_readChunk(key, *ch) || ch->nonAirCount == 0) {
+                ch.reset();
+            }
+            it = m_neighborCache.emplace(key, std::move(ch)).first;
+        }
+        return it->second ? it->second->get(lx, ly, lz) : Block::Air;
+    }
+
+    BlockModelNeighbors sampleNeighbors(int wx, int wy, int wz) const {
+        BlockModelNeighbors nb{};
+        nb.north = sample(wx, wy, wz - 1);
+        nb.east  = sample(wx + 1, wy, wz);
+        nb.south = sample(wx, wy, wz + 1);
+        nb.west  = sample(wx - 1, wy, wz);
+        nb.up    = sample(wx, wy + 1, wz);
+        nb.down  = sample(wx, wy - 1, wz);
+        return nb;
+    }
+
+private:
+    const MinecraftAnvilCodec::ChunkLookupFn&                                               m_readChunk;
+    bool                                                                                    m_fallbackMissingLayer = false;
+    int32_t                                                                                 m_colCx                = 0;
+    int32_t                                                                                 m_colCz                = 0;
+    std::array<const ChunkVoxelData*, 12>                                                   m_layers{};
+    mutable std::unordered_map<ChunkCoord, std::unique_ptr<ChunkVoxelData>, ChunkCoordHash> m_neighborCache;
+};
 
 bool isAirBlockName(std::string_view name) noexcept {
     return name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air";
@@ -1285,7 +1460,8 @@ bool isNonMotionBlockingName(std::string_view name) noexcept {
            name == "minecraft:poppy" || name == "minecraft:dandelion" ||
            name == "minecraft:blue_orchid" || name == "minecraft:oxeye_daisy" ||
            name == "minecraft:sugar_cane" || name == "minecraft:torch" ||
-           name == "minecraft:wall_torch";
+           name == "minecraft:wall_torch" || name == "minecraft:soul_torch" ||
+           name == "minecraft:soul_wall_torch" || name == "minecraft:ladder";
 }
 
 NbtValue makeDefaultPlainsBiomesNbt() {
@@ -1296,13 +1472,16 @@ NbtValue makeDefaultPlainsBiomesNbt() {
     return NbtValue::makeCompound(std::move(biomes));
 }
 
-NbtValue buildStandaloneSectionNbt(int                   secY,
-                                   const ChunkVoxelData* chunk32,
-                                   int                   sx,
-                                   int                   sy,
-                                   int                   sz,
-                                   const BlockRegistry&  registry,
-                                   uint64_t&             outNonAirCount) {
+NbtValue buildStandaloneSectionNbt(int                             mcX,
+                                   int                             secY,
+                                   int                             mcZ,
+                                   const ChunkVoxelData*           chunk32,
+                                   int                             sx,
+                                   int                             sy,
+                                   int                             sz,
+                                   const BlockRegistry&            registry,
+                                   const CachedExportWorldSampler* worldSampler,
+                                   uint64_t&                       outNonAirCount) {
     NbtCompound sec;
     sec["Y"]      = NbtValue::makeByte(static_cast<int8_t>(secY));
     sec["biomes"] = makeDefaultPlainsBiomesNbt();
@@ -1316,13 +1495,17 @@ NbtValue buildStandaloneSectionNbt(int                   secY,
         return NbtValue::makeCompound(std::move(sec));
     }
 
-    const int baseX = sx * 16;
-    const int baseY = sy * 16;
-    const int baseZ = sz * 16;
+    const int baseX      = sx * 16;
+    const int baseY      = sy * 16;
+    const int baseZ      = sz * 16;
+    const int secWorldX  = mcX * 16;
+    const int secWorldY  = secY * 16;
+    const int secWorldZ  = mcZ * 16;
 
-    std::vector<uint32_t> idToPal(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
-    std::vector<BlockId>  paletteIds;
-    paletteIds.reserve(16);
+    std::vector<uint32_t>                    staticIdToPal(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
+    std::unordered_map<std::string, uint32_t> dynamicKeyToPal;
+    std::vector<NbtValue>                    palNbt;
+    palNbt.reserve(16);
     std::array<uint32_t, 4096> indices{};
 
     for (int ly = 0; ly < 16; ++ly) {
@@ -1331,28 +1514,48 @@ NbtValue buildStandaloneSectionNbt(int                   secY,
                 const BlockId bid = chunk32->get(baseX + lx, baseY + ly, baseZ + lz);
                 if (bid != Block::Air) outNonAirCount++;
 
-                uint32_t pIdx = (bid < idToPal.size()) ? idToPal[bid] : UINT32_MAX;
-                if (pIdx == UINT32_MAX) {
-                    pIdx = static_cast<uint32_t>(paletteIds.size());
-                    paletteIds.push_back(bid);
-                    if (bid < idToPal.size()) idToPal[bid] = pIdx;
+                uint32_t pIdx = UINT32_MAX;
+                if (worldSampler && MinecraftAnvilCodec::needsDynamicExportNeighbors(bid, registry)) {
+                    const BlockModelNeighbors nb = worldSampler->sampleNeighbors(
+                        secWorldX + lx, secWorldY + ly, secWorldZ + lz);
+                    std::string mcName;
+                    NbtCompound props;
+                    MinecraftAnvilCodec::toMinecraftBlockState(bid, registry, mcName, props, &nb);
+                    const std::string key = MinecraftAnvilCodec::formatMinecraftBlockStateString(mcName, props);
+                    auto it = dynamicKeyToPal.find(key);
+                    if (it != dynamicKeyToPal.end()) {
+                        pIdx = it->second;
+                    } else {
+                        pIdx = static_cast<uint32_t>(palNbt.size());
+                        dynamicKeyToPal.emplace(key, pIdx);
+                        NbtCompound entry;
+                        entry["Name"] = NbtValue::makeString(std::move(mcName));
+                        if (!props.empty()) {
+                            entry["Properties"] = NbtValue::makeCompound(std::move(props));
+                        }
+                        palNbt.push_back(NbtValue::makeCompound(std::move(entry)));
+                    }
+                } else {
+                    pIdx = (bid < staticIdToPal.size()) ? staticIdToPal[bid] : UINT32_MAX;
+                    if (pIdx == UINT32_MAX) {
+                        pIdx = static_cast<uint32_t>(palNbt.size());
+                        palNbt.push_back(makeMcBlockStateNbt(bid, registry));
+                        if (bid < staticIdToPal.size()) staticIdToPal[bid] = pIdx;
+                    }
                 }
+
                 const size_t mcIdx = static_cast<size_t>((ly << 8) | (lz << 4) | lx);
                 indices[mcIdx] = pIdx;
             }
         }
     }
 
-    std::vector<NbtValue> palNbt;
-    palNbt.reserve(paletteIds.size());
-    for (BlockId bid : paletteIds) {
-        palNbt.push_back(makeMcBlockStateNbt(bid, registry));
-    }
     blockStates["palette"] = NbtValue::makeList(NbtTagType::Compound, std::move(palNbt));
 
-    if (paletteIds.size() > 1u) {
+    if (blockStates["palette"].asList()->elements.size() > 1u) {
+        const size_t palSz = blockStates["palette"].asList()->elements.size();
         int bits = 4;
-        while ((1ULL << bits) < paletteIds.size() && bits < 16) bits++;
+        while ((1ULL << bits) < palSz && bits < 16) bits++;
         blockStates["data"] = NbtValue::makeLongArray(packMc116LongArray(indices.data(), 4096u, bits));
     }
 
@@ -1361,14 +1564,19 @@ NbtValue buildStandaloneSectionNbt(int                   secY,
 }
 
 // Voxel-level diff patcher: preserves every original MC blockstate verbatim (stairs orientation,
-// beds, chests, rails, unmapped blocks) wherever engine BlockId matches the original mapped BlockId!
-void patchMcSectionNbt(NbtValue&             sectionTag,
-                       const ChunkVoxelData& chunk32,
-                       int                   sx,
-                       int                   sy,
-                       int                   sz,
-                       const BlockRegistry&  registry,
-                       uint64_t&             outChangedVoxels) {
+// beds, chests, rails, unmapped blocks) wherever engine BlockId matches the original mapped BlockId,
+// while newly edited voxels receive full B3 neighbor-aware MC 1.20.1 Properties!
+void patchMcSectionNbt(NbtValue&                       sectionTag,
+                       int                             mcX,
+                       int                             secY,
+                       int                             mcZ,
+                       const ChunkVoxelData&           chunk32,
+                       int                             sx,
+                       int                             sy,
+                       int                             sz,
+                       const BlockRegistry&            registry,
+                       const CachedExportWorldSampler* worldSampler,
+                       uint64_t&                       outChangedVoxels) {
     NbtCompound* secComp = sectionTag.asCompound();
     if (!secComp) return;
 
@@ -1414,14 +1622,18 @@ void patchMcSectionNbt(NbtValue&             sectionTag,
         }
     }
 
-    const int baseX = sx * 16;
-    const int baseY = sy * 16;
-    const int baseZ = sz * 16;
+    const int baseX     = sx * 16;
+    const int baseY     = sy * 16;
+    const int baseZ     = sz * 16;
+    const int secWorldX = mcX * 16;
+    const int secWorldY = secY * 16;
+    const int secWorldZ = mcZ * 16;
 
-    std::vector<NbtValue>      newPalette;
-    std::vector<uint32_t>      origToNew(origPalette.size(), UINT32_MAX);
-    std::vector<uint32_t>      engineToNew(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
-    std::array<uint32_t, 4096> newIndices{};
+    std::vector<NbtValue>                    newPalette;
+    std::vector<uint32_t>                    origToNew(origPalette.size(), UINT32_MAX);
+    std::vector<uint32_t>                    engineToNew(std::max<size_t>(registry.count(), 256u), UINT32_MAX);
+    std::unordered_map<std::string, uint32_t> dynamicKeyToNew;
+    std::array<uint32_t, 4096>               newIndices{};
 
     for (int ly = 0; ly < 16; ++ly) {
         for (int lz = 0; lz < 16; ++lz) {
@@ -1444,11 +1656,34 @@ void patchMcSectionNbt(NbtValue&             sectionTag,
                 }
 
                 outChangedVoxels++;
-                uint32_t dstIdx = (newBid < engineToNew.size()) ? engineToNew[newBid] : UINT32_MAX;
-                if (dstIdx == UINT32_MAX) {
-                    dstIdx = static_cast<uint32_t>(newPalette.size());
-                    newPalette.push_back(makeMcBlockStateNbt(newBid, registry));
-                    if (newBid < engineToNew.size()) engineToNew[newBid] = dstIdx;
+                uint32_t dstIdx = UINT32_MAX;
+                if (worldSampler && MinecraftAnvilCodec::needsDynamicExportNeighbors(newBid, registry)) {
+                    const BlockModelNeighbors nb = worldSampler->sampleNeighbors(
+                        secWorldX + lx, secWorldY + ly, secWorldZ + lz);
+                    std::string mcName;
+                    NbtCompound props;
+                    MinecraftAnvilCodec::toMinecraftBlockState(newBid, registry, mcName, props, &nb);
+                    const std::string key = MinecraftAnvilCodec::formatMinecraftBlockStateString(mcName, props);
+                    auto it = dynamicKeyToNew.find(key);
+                    if (it != dynamicKeyToNew.end()) {
+                        dstIdx = it->second;
+                    } else {
+                        dstIdx = static_cast<uint32_t>(newPalette.size());
+                        dynamicKeyToNew.emplace(key, dstIdx);
+                        NbtCompound entry;
+                        entry["Name"] = NbtValue::makeString(std::move(mcName));
+                        if (!props.empty()) {
+                            entry["Properties"] = NbtValue::makeCompound(std::move(props));
+                        }
+                        newPalette.push_back(NbtValue::makeCompound(std::move(entry)));
+                    }
+                } else {
+                    dstIdx = (newBid < engineToNew.size()) ? engineToNew[newBid] : UINT32_MAX;
+                    if (dstIdx == UINT32_MAX) {
+                        dstIdx = static_cast<uint32_t>(newPalette.size());
+                        newPalette.push_back(makeMcBlockStateNbt(newBid, registry));
+                        if (newBid < engineToNew.size()) engineToNew[newBid] = dstIdx;
+                    }
                 }
                 newIndices[mcIdx] = dstIdx;
             }
@@ -1541,13 +1776,14 @@ void recomputeChunkHeightmapsFromSections(NbtCompound& chunkComp) {
     chunkComp["Heightmaps"]       = NbtValue::makeCompound(std::move(heightmaps));
 }
 
-NbtValue buildStandaloneChunkNbt(int                                           mcX,
-                                 int                                           mcZ,
-                                 const std::array<const ChunkVoxelData*, 12>&  layers,
-                                 int                                           sx,
-                                 int                                           sz,
-                                 const BlockRegistry&                          registry,
-                                 uint64_t&                                     outNonAirCount) {
+NbtValue buildStandaloneChunkNbt(int                                          mcX,
+                                 int                                          mcZ,
+                                 const std::array<const ChunkVoxelData*, 12>& layers,
+                                 int                                          sx,
+                                 int                                          sz,
+                                 const BlockRegistry&                         registry,
+                                 const CachedExportWorldSampler*              worldSampler,
+                                 uint64_t&                                    outNonAirCount) {
     NbtCompound chunk;
     chunk["DataVersion"]    = NbtValue::makeInt(MinecraftAnvilCodec::MC_1_20_1_DATA_VERSION);
     chunk["xPos"]           = NbtValue::makeInt(mcX);
@@ -1575,7 +1811,7 @@ NbtValue buildStandaloneChunkNbt(int                                           m
         const ChunkVoxelData* ch = (layerIdx >= 0 && layerIdx < 12)
             ? layers[static_cast<size_t>(layerIdx)]
             : nullptr;
-        sections.push_back(buildStandaloneSectionNbt(secY, ch, sx, sy, sz, registry, outNonAirCount));
+        sections.push_back(buildStandaloneSectionNbt(mcX, secY, mcZ, ch, sx, sy, sz, registry, worldSampler, outNonAirCount));
     }
     chunk["sections"] = NbtValue::makeList(NbtTagType::Compound, std::move(sections));
 
@@ -1820,6 +2056,7 @@ bool MinecraftAnvilCodec::exportStandaloneSave(const std::vector<ChunkCoord>& ch
 
     uint32_t mcColumnsExported = 0;
     uint64_t totalNonAirBlocks = 0;
+    CachedExportWorldSampler worldSampler(readChunk, false);
 
     for (const auto& [rKey, colMap] : regionMap) {
         std::array<McaColumnBlob, 1024> mcaCols{};
@@ -1842,6 +2079,7 @@ bool MinecraftAnvilCodec::exportStandaloneSave(const std::vector<ChunkCoord>& ch
             }
             if (!anyLayerNonEmpty) continue;
 
+            worldSampler.bindColumn(cKey.cx, cKey.cz, layerPtrs);
             const int localBaseX = floorMod(cKey.cx, 16) * 2;
             const int localBaseZ = floorMod(cKey.cz, 16) * 2;
 
@@ -1850,7 +2088,7 @@ bool MinecraftAnvilCodec::exportStandaloneSave(const std::vector<ChunkCoord>& ch
                     const int mcX = cKey.cx * 2 + sx;
                     const int mcZ = cKey.cz * 2 + sz;
                     uint64_t colBlocks = 0;
-                    NbtValue chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, layerPtrs, sx, sz, registry, colBlocks);
+                    NbtValue chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, layerPtrs, sx, sz, registry, &worldSampler, colBlocks);
 
                     std::vector<uint8_t> rawNbt;
                     std::vector<uint8_t> compressed;
@@ -1985,6 +2223,7 @@ bool MinecraftAnvilCodec::exportPatchSave(const std::filesystem::path&   srcMcSa
 
     uint32_t mcColumnsPatched = 0;
     uint64_t voxelsChanged    = 0;
+    CachedExportWorldSampler patchSampler(readChunk, true);
 
     for (const auto& [rKey, colMap] : regionMap) {
         const std::filesystem::path mcaPath =
@@ -1998,15 +2237,18 @@ bool MinecraftAnvilCodec::exportPatchSave(const std::filesystem::path&   srcMcSa
 
         for (const auto& [cKey, cyList] : colMap) {
             std::array<std::unique_ptr<ChunkVoxelData>, 12> editedLayers;
+            std::array<const ChunkVoxelData*, 12>           editedPtrs{};
             for (int32_t cy : cyList) {
                 const int li = cy - ENGINE_MIN_CY;
                 if (li < 0 || li >= 12 || editedLayers[static_cast<size_t>(li)]) continue;
                 auto ch = std::make_unique<ChunkVoxelData>();
                 if (readChunk(ChunkCoord{ cKey.cx, cy, cKey.cz }, *ch)) {
+                    editedPtrs[static_cast<size_t>(li)]   = ch.get();
                     editedLayers[static_cast<size_t>(li)] = std::move(ch);
                 }
             }
 
+            patchSampler.bindColumn(cKey.cx, cKey.cz, editedPtrs);
             const int localBaseX = floorMod(cKey.cx, 16) * 2;
             const int localBaseZ = floorMod(cKey.cz, 16) * 2;
 
@@ -2036,10 +2278,8 @@ bool MinecraftAnvilCodec::exportPatchSave(const std::filesystem::path&   srcMcSa
                     }
 
                     if (!hadExisting) {
-                        std::array<const ChunkVoxelData*, 12> ptrs{};
-                        for (size_t i = 0; i < 12; ++i) ptrs[i] = editedLayers[i].get();
                         uint64_t newBlocks = 0;
-                        chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, ptrs, sx, sz, registry, newBlocks);
+                        chunkNbt = buildStandaloneChunkNbt(mcX, mcZ, editedPtrs, sx, sz, registry, &patchSampler, newBlocks);
                         voxelsChanged += newBlocks;
                     } else {
                         NbtCompound* chunkComp = chunkNbt.asCompound();
@@ -2067,11 +2307,11 @@ bool MinecraftAnvilCodec::exportPatchSave(const std::filesystem::path&   srcMcSa
                                     }
                                 }
                                 if (existingSec) {
-                                    patchMcSectionNbt(*existingSec, *ch, sx, sy, sz, registry, voxelsChanged);
+                                    patchMcSectionNbt(*existingSec, mcX, targetSecY, mcZ, *ch, sx, sy, sz, registry, &patchSampler, voxelsChanged);
                                 } else {
                                     uint64_t addedBlocks = 0;
                                     secList->elements.push_back(
-                                        buildStandaloneSectionNbt(targetSecY, ch, sx, sy, sz, registry, addedBlocks));
+                                        buildStandaloneSectionNbt(mcX, targetSecY, mcZ, ch, sx, sy, sz, registry, &patchSampler, addedBlocks));
                                     voxelsChanged += addedBlocks;
                                 }
                             }

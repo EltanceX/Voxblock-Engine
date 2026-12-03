@@ -3,6 +3,7 @@
 #include "assets/block_registry.h"
 #include "io/nbt.h"
 #include "io/world_codec.h"
+#include "voxel/block_model.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -76,12 +77,24 @@ public:
     // Translates an engine BlockId (engine:*) to a canonical Minecraft 1.20.1 (DV 3465) blockstate name (minecraft:*).
     static std::string toMinecraftBlockName(BlockId id, const BlockRegistry& registry);
 
-    // Phase B0: Full MC 1.20.1 blockstate export (base name + NBT Properties compound, or bracketed string for .schem).
-    static void        toMinecraftBlockState(BlockId              id,
-                                             const BlockRegistry& registry,
-                                             std::string&         outMcName,
-                                             NbtCompound&         outProperties);
-    static std::string toMinecraftBlockStateString(BlockId id, const BlockRegistry& registry);
+    // Phase B3: Returns true if canonical MC 1.20.1 export Properties depend on 6 surrounding neighbors
+    // (stairs corner shape, fence/wall/pane connections, fence_gate in_wall).
+    static bool needsDynamicExportNeighbors(BlockId id, const BlockRegistry& registry) noexcept;
+
+    // Phase B3: Full MC 1.20.1 bidirectional blockstate export (base name + NBT Properties compound,
+    // or canonical bracketed string for .schem). When optNeighbors is supplied, dynamic neighbor properties
+    // (stairs[shape], fence/pane[north/east/south/west], wall[north/east/south/west/up], fence_gate[in_wall])
+    // are computed to match vanilla Minecraft 1.20.1 exactly.
+    static void        toMinecraftBlockState(BlockId                    id,
+                                             const BlockRegistry&       registry,
+                                             std::string&               outMcName,
+                                             NbtCompound&               outProperties,
+                                             const BlockModelNeighbors* optNeighbors = nullptr);
+    static std::string formatMinecraftBlockStateString(std::string_view   mcName,
+                                                       const NbtCompound& properties);
+    static std::string toMinecraftBlockStateString(BlockId                    id,
+                                                   const BlockRegistry&       registry,
+                                                   const BlockModelNeighbors* optNeighbors = nullptr);
 
     // Fast multithreaded bulk importer: converts all region/*.mca into engine native .vxr save,
     // preserving sourceArchiveDir in world.meta for M9 non-destructive patch export.
