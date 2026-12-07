@@ -9,8 +9,9 @@ struct EngineConfig {
     uint32_t    windowWidth      = 1280;
     uint32_t    windowHeight     = 720;
     std::string windowTitle      = "Voxblock Engine (Vulkan 1.3)";
-    std::string packsRootDir     = "packs";
-    std::string resourcePackPath; // Empty = auto-pick first loadable pack in packsRootDir (else missing-texture fallback)
+    std::string packsRootDir          = "packs";
+    std::string defaultResourcePackId = "amethyst_atelier_32";
+    std::string resourcePackPath; // Empty = prefer defaultResourcePackId in packsRootDir, else first loadable pack
     std::string shaderDir        = VOXEL_SHADER_DIR;
 
 #ifndef NDEBUG

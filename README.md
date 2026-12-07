@@ -1,4 +1,8 @@
-# Voxblock Engine
+<p align="center">
+  <img src="assets/voxblock_icon.png" alt="Voxblock Engine Icon" width="128" height="128" />
+</p>
+
+<h1 align="center">Voxblock Engine</h1>
 
 > **名称与协议说明**：项目名暂定为 **Voxblock Engine**，开源协议暂定为 **GNU General Public License v3.0 (GPLv3)**，详见 [LICENSE](LICENSE)。
 
@@ -37,6 +41,7 @@
 - **引擎原生格式**：支持 `.vxr` 区域持久化存档与 `.vxstruct`（RLE + Deflate + 状态串调色板）结构蓝图库。
 
 ### 5. 多格式资源包管理与运行时热切换
+- **开箱即用默认 32× 材质包**：内置原创 **Amethyst Atelier 32x（紫晶工坊，`packs/amethyst_atelier_32`）**，完整覆盖全部 399 种方块贴图图层与 16 种 2D 工具物品图标，零外部依赖即可直接运行。
 - 同时兼容引擎原生 **Engine Pack v1**（目录 / `.zip` / `.vxpack`）与 **Minecraft Java 资源包**（已完整验证 Quadral 1.21.4，400 GPU 图层、0 缺失贴图）。
 - 自动处理灰度草叶生物群系着色、草方块侧面双层预合成、动画条首帧裁剪、Mipmap 生成，支持运行时热切换、`F3 + T` 重载与模板包导出。
 
@@ -108,6 +113,7 @@ src/
 ├── ui/        # Dear ImGui 调试面板、HUD/创造背包、Edit 模式工具面板
 └── app/       # 窗口、摄像机与主循环调度
 shaders/       # GLSL 460 着色器（Compute 剔除、Voxel、4-Pass OIT、Ghost、HeldItem、Sky、DebugLine）
+assets/        # 程序图标（voxblock_icon.png / 多尺寸 voxblock_icon.ico）与 Windows 资源脚本（.rc）
 ```
 
 ---

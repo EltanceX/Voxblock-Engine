@@ -143,6 +143,7 @@ target_link_libraries(voxel_engine PRIVATE
     miniz::miniz
 )
 if(WIN32)
+    target_sources(voxel_engine PRIVATE assets/voxblock_engine.rc)
     target_link_libraries(voxel_engine PRIVATE shell32)
 endif()
 

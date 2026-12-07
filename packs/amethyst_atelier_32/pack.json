@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "amethyst_atelier_32",
+  "name": "Amethyst Atelier 32x | 紫晶工坊",
+  "author": "Voxblock Engine",
+  "version": "1.0.0",
+  "description": "Original 32x pixel materials with cool mineral shadows, warm timber and cut gemstones.",
+  "tileSize": 32,
+  "filter": "nearest",
+  "tintMode": "none",
+  "fallbackPack": ""
+}

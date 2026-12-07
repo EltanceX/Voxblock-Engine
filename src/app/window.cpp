@@ -3,6 +3,11 @@
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#include <windows.h>
+#endif
 
 namespace voxel {
 
@@ -38,6 +43,23 @@ bool Window::init(uint32_t width, uint32_t height, const std::string& title) {
     glfwSetKeyCallback(m_window, keyCallback);
     glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
     glfwSetScrollCallback(m_window, scrollCallback);
+
+#ifdef _WIN32
+    if (HWND hwnd = glfwGetWin32Window(m_window)) {
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        constexpr WORD kAppIconResourceId = 101;
+        if (auto hBig = static_cast<HICON>(LoadImageW(
+                hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED))) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+        }
+        if (auto hSmall = static_cast<HICON>(LoadImageW(
+                hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED))) {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+        }
+    }
+#endif
 
     log::info("GLFW window created (%ux%u)", width, height);
     return true;

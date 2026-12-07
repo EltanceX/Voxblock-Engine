@@ -1044,9 +1044,18 @@ bool Application::init(const EngineConfig& config) {
 
     // Startup pack resolution:
     // 1. Explicit --pack path from CLI if specified
-    // 2. Otherwise, first valid loadable pack discovered in packsRootDir (e.g. packs/)
-    // 3. If none exists or none can load, fall back to missing magenta/black checkerboard for all textures
+    // 2. Otherwise, preferred default pack (defaultResourcePackId = "amethyst_atelier_32") in packsRootDir
+    // 3. Otherwise, first valid loadable pack discovered in packsRootDir (e.g. packs/)
+    // 4. If none exists or none can load, fall back to missing magenta/black checkerboard for all textures
     refreshResourcePacksList();
+    if (!m_config.defaultResourcePackId.empty()) {
+        for (const ResourcePackInfo& candidate : m_availablePacks) {
+            if (candidate.id == m_config.defaultResourcePackId) {
+                m_defaultFallbackPackPath = candidate.path;
+                break;
+            }
+        }
+    }
     bool startupPackUploaded = false;
 
     if (!m_config.resourcePackPath.empty()) {
@@ -1058,15 +1067,26 @@ bool Application::init(const EngineConfig& config) {
         }
         startupPackUploaded = true;
     } else {
-        for (const ResourcePackInfo& candidate : m_availablePacks) {
-            if (!switchResourcePack(candidate.path, true)) {
-                log::error("Failed to upload initial resource pack GPU resources");
+        if (!m_defaultFallbackPackPath.empty()) {
+            if (!switchResourcePack(m_defaultFallbackPackPath, true)) {
+                log::error("Failed to upload default resource pack GPU resources");
                 shutdown();
                 return false;
             }
             startupPackUploaded = true;
-            if (m_resourcePackLoaded) {
-                break;
+        }
+        if (!m_resourcePackLoaded) {
+            for (const ResourcePackInfo& candidate : m_availablePacks) {
+                if (candidate.path == m_defaultFallbackPackPath) continue;
+                if (!switchResourcePack(candidate.path, true)) {
+                    log::error("Failed to upload initial resource pack GPU resources");
+                    shutdown();
+                    return false;
+                }
+                startupPackUploaded = true;
+                if (m_resourcePackLoaded) {
+                    break;
+                }
             }
         }
         if (!startupPackUploaded) {
